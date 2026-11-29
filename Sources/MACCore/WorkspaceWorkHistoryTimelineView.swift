@@ -254,6 +254,7 @@ public struct WorkspaceWorkHistoryTimelineView: View {
             headerBar
 
             Divider()
+                .padding(.horizontal, 14)
 
             // Main timeline list or empty state
             if vm.items.isEmpty {
@@ -342,57 +343,12 @@ public struct WorkspaceWorkHistoryTimelineView: View {
             // Buffer limit menu aligned left directly beside stats pills
             bufferLimitMenu
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            // Refresh button (fixed width + 2-digit 01, 02, 03...60 counter, same height: 26 as filter input)
-            Button {
-                vm.resetCountdown()
-                reloadTimeline()
-            } label: {
-                ZStack {
-                    // Hidden template anchors width so counter ticks (60 -> 09 -> 01) and Refreshing... never change button width
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise")
-                        Text("Refresh (00s)")
-                            .monospacedDigit()
-                    }
-                    .opacity(0)
-                    .accessibilityHidden(true)
-
-                    HStack(spacing: 4) {
-                        if vm.isReloading {
-                            ProgressView().controlSize(.mini)
-                            Text("Refreshing…")
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                            Text("Refresh (\(vm.formattedAutoRefreshCountdown)s)")
-                                .monospacedDigit()
-                        }
-                    }
-                }
-                .font(.system(size: 11.5, weight: .medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .frame(height: 26)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(vm.isReloading)
-            .help("Refresh work history now (auto-refreshes in \(vm.formattedAutoRefreshCountdown)s)")
-
-            // Search filter field (zero-jump placeholder on focus, same height: 26 as refresh button)
+            // Search filter field aligned flush to the right container edge
             MACSearchFilterField("Search messages, files, users...", text: $vm.searchText)
-                .frame(width: 215, height: 26)
+                .frame(minWidth: 150, idealWidth: 220, maxWidth: 240)
+                .frame(height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color.primary.opacity(0.06))
@@ -499,17 +455,9 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
-
-            Button {
-                reloadTimeline()
-            } label: {
-                Label("Check for Updates", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.top, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 14)
         .padding(.vertical, 48)
     }
 

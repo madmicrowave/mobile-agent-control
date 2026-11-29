@@ -2490,7 +2490,6 @@ private struct WorkspacesTabView: View {
                                                 && vm.selectedUID == uid
                                                 && currentDetailTab == .history
                                         )
-                                        .padding(.leading, 14)
                                     } else {
                                         WorkspaceEditorFormView(
                                             draft: Binding<MACWorkspace>(
@@ -3016,7 +3015,7 @@ private struct WorkspaceEditorFormView: View {
                         EmptyView()
                     }
                 }
-                .padding(.trailing, 8)
+                .padding(.trailing, 14)
             }
         }
         .onAppear {

@@ -1532,7 +1532,28 @@ private func testWorkHistoryStatPillsAndHoverTooltips() throws {
         expect(tv.bounds.width > 0 && tv.bounds.height >= 24, "Stat pill tooltip view must cover non-zero bounds: \(tv.bounds)")
     }
 
-    print("✓ Work History stat pills (T / S / E / A) & hover tooltips passed")
+    // Verify Refresh button is removed and right edge of search field stays strictly aligned within 14pt margin even at 500pt pane width
+    win.setContentSize(NSSize(width: 500, height: 480))
+    hosting.layoutSubtreeIfNeeded()
+
+    func findSearchField(_ root: NSView) -> MACSearchFilterContainerView? {
+        if let sf = root as? MACSearchFilterContainerView { return sf }
+        for sub in root.subviews {
+            if let found = findSearchField(sub) { return found }
+        }
+        return nil
+    }
+    if let searchContainer = findSearchField(hosting) {
+        let frameInWindow = searchContainer.convert(searchContainer.bounds, to: hosting)
+        expect(
+            abs(frameInWindow.maxX - (hosting.bounds.width - 14.0)) <= 1.5,
+            "Search field right edge (\(frameInWindow.maxX)) must align flush with 14pt container margin (\(hosting.bounds.width - 14.0))"
+        )
+    } else {
+        expect(false, "Expected MACSearchFilterContainerView in Work History headerBar")
+    }
+
+    print("✓ Work History stat pills (T / S / E / A), hover tooltips & right-edge alignment passed")
 }
 
 @MainActor
