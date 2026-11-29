@@ -753,3 +753,65 @@ public struct MACLogbookConsoleView: NSViewRepresentable {
         nsView.updateContent(entries: entries, emptyMessage: emptyMessage, scrollTrigger: scrollTrigger)
     }
 }
+
+// MARK: - Reliable AppKit Hover Tooltip Overlay for Non-Control SwiftUI Badges
+
+public final class MACToolTipNSView: NSView {
+    public var tooltipText: String = "" {
+        didSet {
+            if oldValue != tooltipText {
+                refreshToolTip()
+            }
+        }
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        refreshToolTip()
+    }
+
+    public override func layout() {
+        super.layout()
+        refreshToolTip()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshToolTip()
+    }
+
+    private func refreshToolTip() {
+        self.toolTip = nil
+        if !tooltipText.isEmpty {
+            self.toolTip = tooltipText
+        }
+    }
+}
+
+public struct MACToolTipOverlay: NSViewRepresentable {
+    public let text: String
+
+    public init(_ text: String) {
+        self.text = text
+    }
+
+    public func makeNSView(context: Context) -> MACToolTipNSView {
+        let view = MACToolTipNSView(frame: .zero)
+        view.tooltipText = text
+        return view
+    }
+
+    public func updateNSView(_ nsView: MACToolTipNSView, context: Context) {
+        nsView.tooltipText = text
+    }
+}

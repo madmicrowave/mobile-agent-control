@@ -312,17 +312,12 @@ public struct WorkspaceWorkHistoryTimelineView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            // Stats pills (compact T / A / S with hover tooltips)
+            // Stats pills (compact T / A / S / E with hover tooltips)
             HStack(spacing: 6) {
                 statPill(short: "T", full: "Total", count: vm.items.count, color: .secondary)
-
-                if activeCount > 0 {
-                    statPill(short: "A", full: "Active", count: activeCount, color: .blue)
-                }
+                statPill(short: "A", full: "Active/Queued", count: activeCount, color: .blue)
                 statPill(short: "S", full: "Success", count: successCount, color: .green)
-                if failedCount > 0 {
-                    statPill(short: "F", full: "Failed / Reverted", count: failedCount, color: .red)
-                }
+                statPill(short: "E", full: "Error/Failed", count: failedCount, color: .red)
             }
             .lineLimit(1)
             .fixedSize()
@@ -409,6 +404,7 @@ public struct WorkspaceWorkHistoryTimelineView: View {
         .frame(height: 26)
         .background(color.opacity(0.08))
         .cornerRadius(6)
+        .overlay(MACToolTipOverlay(full))
         .fixedSize()
         .help(full)
     }

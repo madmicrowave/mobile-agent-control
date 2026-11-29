@@ -1489,6 +1489,52 @@ private func testFileDiffLoadingAndSyntaxHighlighting() throws {
     print("✓ File diff loading (committed + working tree) & syntax highlighting passed")
 }
 
+@MainActor
+private func testWorkHistoryStatPillsAndHoverTooltips() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mac-stat-pills-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let ws = MACWorkspace(id: "mac-os", label: "MAC OS", path: tempDir.path)
+    let timelineView = WorkspaceWorkHistoryTimelineView(workspace: ws, dataDir: tempDir)
+    let hosting = NSHostingView(rootView: timelineView)
+    let win = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 820, height: 480),
+        styleMask: [.titled],
+        backing: .buffered,
+        defer: false
+    )
+    win.contentView = hosting
+    hosting.layoutSubtreeIfNeeded()
+
+    func collectToolTipViews(_ root: NSView) -> [MACToolTipNSView] {
+        var found: [MACToolTipNSView] = []
+        if let tt = root as? MACToolTipNSView {
+            found.append(tt)
+        }
+        for sub in root.subviews {
+            found.append(contentsOf: collectToolTipViews(sub))
+        }
+        return found
+    }
+
+    let tooltipViews = collectToolTipViews(hosting).sorted {
+        $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
+    }
+    expect(tooltipViews.count == 4, "Expected all 4 stat pills (T, A, S, E) rendered even when counts are 0, got \(tooltipViews.count)")
+    let tooltips = tooltipViews.compactMap(\.toolTip)
+    expect(
+        tooltips == ["Total", "Active/Queued", "Success", "Error/Failed"],
+        "Expected exact tooltips [Total, Active/Queued, Success, Error/Failed], got \(tooltips)"
+    )
+    for tv in tooltipViews {
+        expect(tv.bounds.width > 0 && tv.bounds.height >= 24, "Stat pill tooltip view must cover non-zero bounds: \(tv.bounds)")
+    }
+
+    print("✓ Work History stat pills (T / A / S / E 0 red) & hover tooltips passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1514,6 +1560,7 @@ struct MACAppTests {
                 try testWorkHistoryQueuedMessageEditAndDelete()
                 try testAutoSaveStatusPillAndAutoApproveCommitsPersistence()
                 try testFileDiffLoadingAndSyntaxHighlighting()
+                try testWorkHistoryStatPillsAndHoverTooltips()
             }
             print("✅ All MAC macOS native app tests passed!")
         } catch {
