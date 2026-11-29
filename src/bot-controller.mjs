@@ -491,6 +491,75 @@ export class BotController {
     return '';
   }
 
+  /**
+   * Resolves the configured Live and Staging URLs for display in workspace summary cards.
+   * - In `multi` environment mode (or when explicit production URL is configured alongside `liveUrl`),
+   *   `prodLiveUrl` is Live and `liveUrl` is Staging.
+   * - In `single` environment mode, `liveUrl` is Live.
+   */
+  resolveWorkspaceDisplayUrls(ws) {
+    if (!ws) return { liveUrl: '', stagingUrl: '' };
+
+    const explicitProd = String(
+      ws.prodLiveUrl ||
+      ws.prodUrl ||
+      ws.productionUrl ||
+      ws.productionLiveUrl ||
+      ws.prod_live_url ||
+      ws.liveProdUrl ||
+      ''
+    ).trim();
+
+    let repoProd = '';
+    let repoStaging = '';
+    if (Array.isArray(ws.repos)) {
+      for (const r of ws.repos) {
+        if (!repoProd) {
+          const cand = String(
+            r?.prodLiveUrl ||
+            r?.prodUrl ||
+            r?.productionUrl ||
+            r?.productionLiveUrl ||
+            r?.prod_live_url ||
+            ''
+          ).trim();
+          if (cand) repoProd = cand;
+        }
+        if (!repoStaging) {
+          const sCand = String(
+            r?.stagingUrl ||
+            r?.stagingLiveUrl ||
+            (ws.environmentMode === 'multi' ? r?.liveUrl || '' : '')
+          ).trim();
+          if (sCand) repoStaging = sCand;
+        }
+      }
+    }
+
+    const rawLiveField = String(ws.liveUrl || '').trim();
+    const rawStagingAlias = String(ws.stagingUrl || ws.stagingLiveUrl || '').trim();
+    const prodCandidate = explicitProd || repoProd;
+
+    if (ws.environmentMode === 'multi') {
+      const liveUrl = prodCandidate;
+      const stagingCandidate = rawLiveField || rawStagingAlias || repoStaging;
+      const stagingUrl = stagingCandidate && stagingCandidate !== liveUrl ? stagingCandidate : '';
+      return { liveUrl, stagingUrl };
+    }
+
+    if (prodCandidate) {
+      const stagingCandidate = rawStagingAlias || (rawLiveField !== prodCandidate ? rawLiveField : '') || repoStaging;
+      return {
+        liveUrl: prodCandidate,
+        stagingUrl: stagingCandidate && stagingCandidate !== prodCandidate ? stagingCandidate : ''
+      };
+    }
+
+    const liveUrl = rawLiveField;
+    const stagingUrl = rawStagingAlias && rawStagingAlias !== liveUrl ? rawStagingAlias : '';
+    return { liveUrl, stagingUrl };
+  }
+
   resolveProdJenkinsTargets(ws, st) {
     if (!this.hasWorkspaceProdJenkins(ws)) return [];
     const commits = st?.activeTurn?.commits || [];
@@ -3805,10 +3874,25 @@ export class BotController {
               ? 'Direct API'
               : 'AGY';
 
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const freshWs = this.getWorkspace(ws.id) || ws;
+    const { liveUrl, stagingUrl } = this.resolveWorkspaceDisplayUrls(freshWs);
+
     const infoSections = [
-      `🗂 <b>Workspace Selected:</b>\n\n<b>${escapeHtml(wsLabel)}</b>\n<code>${escapeHtml(ws.path)}</code>`,
+      `🗂 <b>Workspace Selected:</b>\n\n<b>${escapeHtml(wsLabel)}</b>\n<code>${escapeHtml(freshWs.path)}</code>`,
       `🧠 AI Model: <code>${escapeHtml(modelInfo.displayLabel)}</code> [${escapeHtml(engineTag)}]`
     ];
+
+    const urlLines = [];
+    if (liveUrl) {
+      urlLines.push(`🌐 Live: ${escapeHtml(liveUrl)}`);
+    }
+    if (stagingUrl) {
+      urlLines.push(`🧪 Staging: ${escapeHtml(stagingUrl)}`);
+    }
+    if (urlLines.length > 0) {
+      infoSections.push(urlLines.join('\n'));
+    }
 
     if (hasProd) {
       if (shortJobsSummary) {

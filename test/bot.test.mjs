@@ -1289,8 +1289,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(REPLY_BTN_SWITCH_IDE, '🔀 Workspace');
     assert.match(
       selectMsg.text,
-      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:/
+      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live: https:\/\/payments\.example\.com/
     );
+    assert.doesNotMatch(selectMsg.text, /Staging:/);
     assert.doesNotMatch(selectMsg.text, /📁/);
     assert.doesNotMatch(selectMsg.text, /\bIDE\b/);
     assert.doesNotMatch(selectMsg.text, /Show Latest/i);
@@ -2438,7 +2439,15 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await configStore.saveConfig();
 
     try {
+      await controller.handleUpdate(makeCallback('ide:sel:portal'));
+      assert.doesNotMatch(mockTg.lastSent().text, /🌐 Live:/);
+      assert.doesNotMatch(mockTg.lastSent().text, /🧪 Staging:/);
+
       await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      assert.match(
+        mockTg.lastSent().text,
+        /🧠 AI Model:[^\n]+\n\n🌐 Live: https:\/\/payments-prod\.example\.com\n🧪 Staging: https:\/\/payments\.example\.com/
+      );
       assert.match(mockTg.lastSent().text, /Staging \(/);
       assert.match(mockTg.lastSent().text, /Prod \(1\):/);
       await controller.handleUpdate(makeCallback('chat:new:payments'));
