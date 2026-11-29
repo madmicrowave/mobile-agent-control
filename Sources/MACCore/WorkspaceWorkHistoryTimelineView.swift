@@ -1214,7 +1214,7 @@ public struct FilePreviewItem: Identifiable, Equatable {
         let resolved = MACWorkspaceTimelineReader.resolveFilePath(file: relativePath, workspace: workspace)
         self.absolutePath = resolved
 
-        let diffText = (!isAtt && !commits.isEmpty)
+        let diffText = !isAtt
             ? MACWorkspaceTimelineReader.loadCommitDiff(file: relativePath, commits: commits, workspace: workspace)
             : nil
         self.commitDiff = diffText
@@ -1246,7 +1246,7 @@ public struct FilePreviewItem: Identifiable, Equatable {
                 } else if let data = try? Data(contentsOf: URL(fileURLWithPath: resolved)), data.count > 2 * 1024 * 1024 {
                     self.content = nil
                     self.lineCount = nil
-                    self.error = "File is larger than 2 MB. Use 'Open in App' to view."
+                    self.error = "File is larger than 2 MB. Use 'Finder' to locate it."
                 } else {
                     self.content = nil
                     self.lineCount = nil
@@ -1286,18 +1286,11 @@ public struct FilePreviewItem: Identifiable, Equatable {
 
 final class FilePreviewSheetState: ObservableObject {
     @Published var activePreview: FilePreviewItem
-    @Published var viewMode: String = "file"
-    @Published var copiedPath: Bool = false
-    @Published var copiedContent: Bool = false
-
     let workspace: MACWorkspace
 
     init(initialPreview: FilePreviewItem, workspace: MACWorkspace) {
         self.activePreview = initialPreview
         self.workspace = workspace
-        if initialPreview.content == nil && initialPreview.commitDiff != nil {
-            self.viewMode = "diff"
-        }
     }
 
     func selectEntry(_ entry: FilePreviewSourceEntry) {
@@ -1311,29 +1304,138 @@ final class FilePreviewSheetState: ObservableObject {
             messagePrompt: activePreview.messagePrompt
         )
         self.activePreview = next
-        if next.isImage || next.commitDiff == nil {
-            self.viewMode = "file"
+    }
+}
+
+public enum MACDiffFormatter {
+    public static func diffLineStats(_ diff: String) -> (added: Int, removed: Int) {
+        var added = 0
+        var removed = 0
+        for line in diff.components(separatedBy: "\n") {
+            if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                added += 1
+            } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                removed += 1
+            }
         }
-        self.copiedPath = false
-        self.copiedContent = false
+        return (added, removed)
     }
 
-    func copyPath(_ path: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(path, forType: .string)
-        copiedPath = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.copiedPath = false
+    public static func attributedDiff(_ text: String, isDiff: Bool) -> NSAttributedString {
+        let regularFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2.0
+
+        if !isDiff {
+            return NSAttributedString(
+                string: text,
+                attributes: [
+                    .font: regularFont,
+                    .foregroundColor: NSColor(white: 0.90, alpha: 1.0),
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+
+        let result = NSMutableAttributedString()
+        let lines = text.components(separatedBy: "\n")
+        for (idx, line) in lines.enumerated() {
+            var fgColor = NSColor(white: 0.86, alpha: 1.0)
+            var bgColor: NSColor? = nil
+            var font = regularFont
+
+            if line.hasPrefix("commit ") {
+                fgColor = NSColor.systemCyan
+                font = boldFont
+            } else if line.hasPrefix("diff --git ") || line.hasPrefix("new file") || line.hasPrefix("deleted file") || line.hasPrefix("index ") {
+                fgColor = NSColor(white: 0.96, alpha: 1.0)
+                font = boldFont
+            } else if line.hasPrefix("--- ") || line.hasPrefix("+++ ") {
+                fgColor = NSColor(white: 0.72, alpha: 1.0)
+                font = boldFont
+            } else if line.hasPrefix("@@") {
+                fgColor = NSColor(red: 0.62, green: 0.78, blue: 1.0, alpha: 1.0)
+                bgColor = NSColor(red: 0.20, green: 0.28, blue: 0.48, alpha: 0.28)
+                font = boldFont
+            } else if line.hasPrefix("+") {
+                fgColor = NSColor(red: 0.36, green: 0.93, blue: 0.54, alpha: 1.0)
+                bgColor = NSColor(red: 0.12, green: 0.42, blue: 0.22, alpha: 0.26)
+            } else if line.hasPrefix("-") {
+                fgColor = NSColor(red: 0.98, green: 0.46, blue: 0.46, alpha: 1.0)
+                bgColor = NSColor(red: 0.46, green: 0.14, blue: 0.16, alpha: 0.26)
+            }
+
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: fgColor,
+                .paragraphStyle: paragraph
+            ]
+            if let bg = bgColor {
+                attrs[.backgroundColor] = bg
+            }
+
+            let suffix = idx < lines.count - 1 ? "\n" : ""
+            result.append(NSAttributedString(string: line + suffix, attributes: attrs))
+        }
+        return result
+    }
+}
+
+private struct MACDiffConsoleView: NSViewRepresentable {
+    let text: String
+    let isDiff: Bool
+
+    final class Coordinator {
+        var lastText: String = ""
+        var lastIsDiff: Bool = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = NSColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.importsGraphics = false
+        textView.drawsBackground = true
+        textView.backgroundColor = NSColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+
+        scrollView.documentView = textView
+        applyText(to: textView, coordinator: context.coordinator)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if context.coordinator.lastText != text || context.coordinator.lastIsDiff != isDiff {
+            applyText(to: textView, coordinator: context.coordinator)
         }
     }
 
-    func copyContent(_ content: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(content, forType: .string)
-        copiedContent = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.copiedContent = false
-        }
+    private func applyText(to textView: NSTextView, coordinator: Coordinator) {
+        coordinator.lastText = text
+        coordinator.lastIsDiff = isDiff
+        let attr = MACDiffFormatter.attributedDiff(text, isDiff: isDiff)
+        textView.textStorage?.setAttributedString(attr)
+        textView.scrollToBeginningOfDocument(nil)
     }
 }
 
@@ -1353,11 +1455,18 @@ public struct MACFilePreviewSheet: View {
         sheetState.activePreview
     }
 
-    private var displayedText: String? {
-        if sheetState.viewMode == "diff", let diff = cur.commitDiff {
-            return diff
+    private var isSelectedEntryAttachment: Bool {
+        cur.entries.first(where: { $0.id == cur.selectedEntryId })?.isAttachment ?? false
+    }
+
+    private var displayedDiffOrAttachmentText: (text: String, isDiff: Bool)? {
+        if let diff = cur.commitDiff, !diff.isEmpty {
+            return (diff, true)
         }
-        return cur.content ?? cur.commitDiff
+        if isSelectedEntryAttachment, let content = cur.content, !content.isEmpty {
+            return (content, false)
+        }
+        return nil
     }
 
     private var attachmentEntries: [FilePreviewSourceEntry] {
@@ -1372,7 +1481,7 @@ public struct MACFilePreviewSheet: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 10) {
-                Image(systemName: cur.isImage ? "photo.fill" : "doc.text.fill")
+                Image(systemName: cur.isImage ? "photo.fill" : "arrow.left.arrow.right.square.fill")
                     .font(.system(size: 16))
                     .foregroundColor(.accentColor)
 
@@ -1382,29 +1491,27 @@ public struct MACFilePreviewSheet: View {
                             .font(.system(size: 14, weight: .bold))
                             .lineLimit(1)
 
-                        if cur.loadedFromGitCommit {
-                            Text("Git History")
-                                .font(.system(size: 10, weight: .semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Color.accentColor.opacity(0.12))
-                                .cornerRadius(4)
-                                .foregroundColor(.accentColor)
-                        }
-
-                        if !cur.fileSizeFormatted.isEmpty {
+                        if let diff = cur.commitDiff, !diff.isEmpty {
+                            let stats = MACDiffFormatter.diffLineStats(diff)
+                            HStack(spacing: 4) {
+                                Text("+\(stats.added)")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.green)
+                                Text("-\(stats.removed)")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.red)
+                            }
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.primary.opacity(0.06))
+                            .cornerRadius(4)
+                        } else if !cur.fileSizeFormatted.isEmpty {
                             Text(cur.fileSizeFormatted)
                                 .font(.system(size: 10, design: .monospaced))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Color.primary.opacity(0.06))
-                                .cornerRadius(4)
-                                .foregroundColor(.secondary)
-                        }
-
-                        if let lines = cur.lineCount {
-                            Text("\(lines) lines")
-                                .font(.system(size: 10, design: .monospaced))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
                                 .background(Color.primary.opacity(0.06))
@@ -1421,37 +1528,9 @@ public struct MACFilePreviewSheet: View {
                         .textSelection(.enabled)
                 }
 
-                Spacer()
+                Spacer(minLength: 12)
 
-                // File vs Commit Diff toggle when commit diff exists
-                if cur.commitDiff != nil && cur.content != nil {
-                    Picker("", selection: $sheetState.viewMode) {
-                        Text("File").tag("file")
-                        Text("Commit Diff").tag("diff")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 155)
-                    .controlSize(.small)
-                }
-
-                // Actions
                 if cur.fileExists, let abs = cur.absolutePath {
-                    Button {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: abs))
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.right.square")
-                            Text("Open in App")
-                                .lineLimit(1)
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("Open with default editor or viewer")
-
                     Button {
                         NSWorkspace.shared.selectFile(abs, inFileViewerRootedAtPath: "")
                     } label: {
@@ -1468,40 +1547,6 @@ public struct MACFilePreviewSheet: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .help("Show file in Finder")
                 }
-
-                Button {
-                    sheetState.copyPath(cur.absolutePath ?? cur.relativePath)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: sheetState.copiedPath ? "checkmark" : "doc.on.doc")
-                        Text(sheetState.copiedPath ? "Copied" : "Copy Path")
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-
-                if let textToCopy = displayedText, !textToCopy.isEmpty {
-                    Button {
-                        sheetState.copyContent(textToCopy)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: sheetState.copiedContent ? "checkmark" : "doc.on.clipboard")
-                            Text(sheetState.copiedContent ? "Copied" : "Copy Content")
-                                .lineLimit(1)
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-
-                Divider().frame(height: 18)
 
                 Button("Done") {
                     dismiss()
@@ -1558,7 +1603,7 @@ public struct MACFilePreviewSheet: View {
 
                 // Viewer Body
                 Group {
-                    if cur.isImage && sheetState.viewMode == "file",
+                    if cur.isImage,
                        let abs = cur.absolutePath,
                        let nsImg = NSImage(contentsOfFile: abs) {
                         ScrollView([.horizontal, .vertical]) {
@@ -1569,15 +1614,8 @@ public struct MACFilePreviewSheet: View {
                                 .padding(20)
                         }
                         .background(Color.primary.opacity(0.02))
-                    } else if let text = displayedText {
-                        ScrollView([.horizontal, .vertical]) {
-                            Text(text)
-                                .font(.system(size: 12, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(14)
-                        }
-                        .background(Color(NSColor.textBackgroundColor))
+                    } else if let payload = displayedDiffOrAttachmentText {
+                        MACDiffConsoleView(text: payload.text, isDiff: payload.isDiff)
                     } else if let err = cur.error {
                         VStack(spacing: 12) {
                             Image(systemName: "exclamationmark.triangle")
@@ -1596,9 +1634,15 @@ public struct MACFilePreviewSheet: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(24)
                     } else {
-                        Text("No preview available.")
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: 8) {
+                            Image(systemName: "arrow.left.arrow.right.square")
+                                .font(.system(size: 28))
+                                .foregroundColor(.secondary)
+                            Text("No diff changes found for this file.")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

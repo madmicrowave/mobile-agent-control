@@ -754,6 +754,69 @@ public enum MACWorkspaceTimelineReader {
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
     }
 
+    private static func resolveRepoAndRelativeFile(
+        file: String,
+        preferredRepoName: String? = nil,
+        workspace: MACWorkspace
+    ) -> (repoPath: String, relFile: String)? {
+        let fm = FileManager.default
+        let expandedWs = MACPathUtils.expandPath(workspace.path)
+
+        if let pref = preferredRepoName, !pref.isEmpty,
+           let matchedRepo = workspace.repos.first(where: { $0.name == pref }) {
+            let repoPath = MACPathUtils.expandPath(matchedRepo.path)
+            var rel = file
+            if rel.hasPrefix(pref + "/") {
+                rel = String(rel.dropFirst(pref.count + 1))
+            } else if rel.hasPrefix(repoPath + "/") {
+                rel = String(rel.dropFirst(repoPath.count + 1))
+            }
+            return (repoPath, rel)
+        }
+
+        // Match by repo prefix `<repoName>/...`
+        for repo in workspace.repos {
+            let repoPath = MACPathUtils.expandPath(repo.path)
+            let prefix = repo.name + "/"
+            if file.hasPrefix(prefix) {
+                let rel = String(file.dropFirst(prefix.count))
+                return (repoPath, rel)
+            }
+            if file.hasPrefix(repoPath + "/") {
+                let rel = String(file.dropFirst(repoPath.count + 1))
+                return (repoPath, rel)
+            }
+        }
+
+        // Match repo where `<repoPath>/<file>` exists on disk or in git history
+        for repo in workspace.repos {
+            let repoPath = MACPathUtils.expandPath(repo.path)
+            let candidate = URL(fileURLWithPath: repoPath).appendingPathComponent(file).path
+            if fm.fileExists(atPath: candidate) {
+                return (repoPath, file)
+            }
+        }
+
+        if let firstRepo = workspace.repos.first {
+            let repoPath = MACPathUtils.expandPath(firstRepo.path)
+            var rel = file
+            if rel.hasPrefix(firstRepo.name + "/") {
+                rel = String(rel.dropFirst(firstRepo.name.count + 1))
+            }
+            return (repoPath, rel)
+        }
+
+        if !expandedWs.isEmpty && fm.fileExists(atPath: expandedWs) {
+            var rel = file
+            if rel.hasPrefix(expandedWs + "/") {
+                rel = String(rel.dropFirst(expandedWs.count + 1))
+            }
+            return (expandedWs, rel)
+        }
+
+        return nil
+    }
+
     private static func resolveCommitTarget(
         file: String,
         commits: [MACTimelineCommit],
@@ -771,22 +834,15 @@ public enum MACWorkspaceTimelineReader {
         }
         let candidateCommits = matchingCommits.isEmpty ? commits.filter { !$0.shortSha.isEmpty } : matchingCommits
         guard let first = candidateCommits.first else { return nil }
-
-        let expandedWs = MACPathUtils.expandPath(workspace.path)
-        var repoPath = expandedWs
-        if !first.repoName.isEmpty,
-           let matchedRepo = workspace.repos.first(where: { $0.name == first.repoName }) {
-            repoPath = MACPathUtils.expandPath(matchedRepo.path)
-        } else if let firstRepo = workspace.repos.first {
-            repoPath = MACPathUtils.expandPath(firstRepo.path)
-        }
-
-        var relFile = file
-        if !first.repoName.isEmpty && relFile.hasPrefix(first.repoName + "/") {
-            relFile = String(relFile.dropFirst(first.repoName.count + 1))
+        guard let resolved = resolveRepoAndRelativeFile(
+            file: file,
+            preferredRepoName: first.repoName,
+            workspace: workspace
+        ) else {
+            return nil
         }
         let shas = candidateCommits.map(\.shortSha)
-        return (repoPath, relFile, shas)
+        return (resolved.repoPath, resolved.relFile, shas)
     }
 
     public static func loadCommitDiff(
@@ -794,19 +850,72 @@ public enum MACWorkspaceTimelineReader {
         commits: [MACTimelineCommit],
         workspace: MACWorkspace
     ) -> String? {
-        guard let target = resolveCommitTarget(file: file, commits: commits, workspace: workspace) else {
-            return nil
-        }
-        var chunks: [String] = []
-        for sha in target.shas {
-            if let out = runGitOutput(
-                repoPath: target.repoPath,
-                args: ["show", "--no-color", "--format=commit %h — %s", sha, "--", target.relFile]
-            )?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty {
-                chunks.append(out)
+        // 1. Committed turn SHAs
+        if let target = resolveCommitTarget(file: file, commits: commits, workspace: workspace) {
+            var chunks: [String] = []
+            for sha in target.shas {
+                if let out = runGitOutput(
+                    repoPath: target.repoPath,
+                    args: ["show", "--no-color", "--format=commit %h — %s", sha, "--", target.relFile]
+                )?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty {
+                    chunks.append(out)
+                }
+            }
+            if !chunks.isEmpty {
+                return chunks.joined(separator: "\n\n")
             }
         }
-        return chunks.isEmpty ? nil : chunks.joined(separator: "\n\n")
+
+        // 2. Working-tree / staged diff or latest commit diff fallback
+        guard let repoTarget = resolveRepoAndRelativeFile(file: file, workspace: workspace) else {
+            return nil
+        }
+
+        if let headDiff = runGitOutput(
+            repoPath: repoTarget.repoPath,
+            args: ["diff", "--no-color", "HEAD", "--", repoTarget.relFile]
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !headDiff.isEmpty {
+            return headDiff
+        }
+
+        if let unstagedDiff = runGitOutput(
+            repoPath: repoTarget.repoPath,
+            args: ["diff", "--no-color", "--", repoTarget.relFile]
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !unstagedDiff.isEmpty {
+            return unstagedDiff
+        }
+
+        // 3. Untracked new file diff synthesis
+        if let untrackedOut = runGitOutput(
+            repoPath: repoTarget.repoPath,
+            args: ["ls-files", "--others", "--exclude-standard", "--", repoTarget.relFile]
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !untrackedOut.isEmpty {
+            let absPath = URL(fileURLWithPath: repoTarget.repoPath).appendingPathComponent(repoTarget.relFile).path
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: absPath)),
+               data.count <= 2 * 1024 * 1024,
+               let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
+                let lines = content.components(separatedBy: "\n")
+                let addedBody = lines.map { "+\($0)" }.joined(separator: "\n")
+                return """
+                diff --git a/\(repoTarget.relFile) b/\(repoTarget.relFile)
+                new file
+                --- /dev/null
+                +++ b/\(repoTarget.relFile)
+                @@ -0,0 +1,\(lines.count) @@
+                \(addedBody)
+                """
+            }
+        }
+
+        // 4. Fallback to most recent commit touching this file (for legacy history items without saved SHAs)
+        if let lastCommitDiff = runGitOutput(
+            repoPath: repoTarget.repoPath,
+            args: ["log", "-n", "1", "-p", "--no-color", "--format=commit %h — %s", "--", repoTarget.relFile]
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !lastCommitDiff.isEmpty {
+            return lastCommitDiff
+        }
+
+        return nil
     }
 
     public static func loadCommittedFileContent(

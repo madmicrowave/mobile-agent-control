@@ -1374,6 +1374,84 @@ private func testAutoSaveStatusPillAndAutoApproveCommitsPersistence() throws {
     print("✓ Auto-save loader-to-OK status pill & autoApproveCommits persistence passed")
 }
 
+private func runGitInTest(_ repoDir: URL, _ args: [String]) throws -> String {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    proc.arguments = ["-C", repoDir.path] + args
+    let pipe = Pipe()
+    proc.standardOutput = pipe
+    proc.standardError = pipe
+    try proc.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    proc.waitUntilExit()
+    return String(data: data, encoding: .utf8) ?? ""
+}
+
+@MainActor
+private func testFileDiffLoadingAndSyntaxHighlighting() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mac-diff-viewer-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let repoDir = tempDir.appendingPathComponent("app-repo", isDirectory: true)
+    try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+
+    _ = try runGitInTest(repoDir, ["init"])
+    _ = try runGitInTest(repoDir, ["config", "user.email", "test@example.com"])
+    _ = try runGitInTest(repoDir, ["config", "user.name", "Tester"])
+
+    let targetFile = repoDir.appendingPathComponent("server.ts")
+    try "const port = 3000;\nconsole.log(port);\n".write(to: targetFile, atomically: true, encoding: .utf8)
+    _ = try runGitInTest(repoDir, ["add", "server.ts"])
+    _ = try runGitInTest(repoDir, ["commit", "-m", "initial commit"])
+
+    try "const port = 8080;\nconsole.log('listening', port);\n".write(to: targetFile, atomically: true, encoding: .utf8)
+    _ = try runGitInTest(repoDir, ["add", "server.ts"])
+    _ = try runGitInTest(repoDir, ["commit", "-m", "update port to 8080"])
+    let shortSha = try runGitInTest(repoDir, ["rev-parse", "--short", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let ws = MACWorkspace(
+        id: "demo",
+        label: "Demo",
+        path: tempDir.path,
+        repos: [MACRepo(name: "app-repo", path: repoDir.path)]
+    )
+
+    // 1. Committed diff via SHA
+    let commitRec = MACTimelineCommit(
+        repoName: "app-repo",
+        branch: "master",
+        shortSha: shortSha,
+        commitMessage: "update port to 8080",
+        changedFiles: ["server.ts"]
+    )
+    let committedPreview = FilePreviewItem(
+        relativePath: "app-repo/server.ts",
+        workspace: ws,
+        commits: [commitRec]
+    )
+    expect(committedPreview.commitDiff?.contains("-const port = 3000;") == true, "Expected removed line in commit diff")
+    expect(committedPreview.commitDiff?.contains("+const port = 8080;") == true, "Expected added line in commit diff")
+
+    let stats = MACDiffFormatter.diffLineStats(committedPreview.commitDiff ?? "")
+    expect(stats.added == 2 && stats.removed == 2, "Expected +2 / -2 diff stats, got +\(stats.added) / -\(stats.removed)")
+
+    let attr = MACDiffFormatter.attributedDiff(committedPreview.commitDiff ?? "", isDiff: true)
+    expect(attr.length > 20, "Attributed diff must be non-empty")
+
+    // 2. Uncommitted working-tree diff when commits array is empty
+    try "const port = 9090;\nconsole.log('listening', port);\n".write(to: targetFile, atomically: true, encoding: .utf8)
+    let workingPreview = FilePreviewItem(
+        relativePath: "app-repo/server.ts",
+        workspace: ws,
+        commits: []
+    )
+    expect(workingPreview.commitDiff?.contains("+const port = 9090;") == true, "Expected working-tree diff when commits is empty")
+
+    print("✓ File diff loading (committed + working tree) & syntax highlighting passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1398,6 +1476,7 @@ struct MACAppTests {
                 try testLogbookMultiRowSelectionAndSmartAutoScroll()
                 try testWorkHistoryQueuedMessageEditAndDelete()
                 try testAutoSaveStatusPillAndAutoApproveCommitsPersistence()
+                try testFileDiffLoadingAndSyntaxHighlighting()
             }
             print("✅ All MAC macOS native app tests passed!")
         } catch {
