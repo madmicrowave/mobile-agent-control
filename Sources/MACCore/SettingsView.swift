@@ -579,37 +579,46 @@ public struct MACSettingsRootView: View {
 private final class GeneralTabVM: ObservableObject {
     private var isSyncing: Bool = false
     private var cancellables = Set<AnyCancellable>()
+    private let autoSaveSubject = PassthroughSubject<Void, Never>()
     var didInitialLoad: Bool = false
     var onAutoSave: (() -> Void)?
 
-    init() {
-        let allConfigFields = Publishers.MergeMany([
-            $jenkinsDraft.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $timeoutMinutes.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $githubDraft.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $googleCloudDraft.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $botToken.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $telegramApiBaseUrl.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $allowedUsersText.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $historyCount.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $agyBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $aiderBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $codexBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $cloudCodeBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $agentEngine.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $defaultModelFamily.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $defaultModelLevel.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $deepseekApiKey.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $openaiApiKey.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $anthropicApiKey.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $qwenApiKey.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $customApiBaseUrl.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-            $customApiKey.dropFirst().map { _ in () }.eraseToAnyPublisher()
-        ])
+    private func bindAutoSaveField<Value>(_ publisher: Published<Value>.Publisher) {
+        publisher
+            .dropFirst()
+            .sink { [weak self] (_: Value) in
+                guard let self = self, !self.isSyncing else { return }
+                self.autoSaveSubject.send(())
+            }
+            .store(in: &cancellables)
+    }
 
-        allConfigFields
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
+    init() {
+        bindAutoSaveField($jenkinsDraft)
+        bindAutoSaveField($timeoutMinutes)
+        bindAutoSaveField($githubDraft)
+        bindAutoSaveField($googleCloudDraft)
+        bindAutoSaveField($botToken)
+        bindAutoSaveField($telegramApiBaseUrl)
+        bindAutoSaveField($allowedUsersText)
+        bindAutoSaveField($historyCount)
+        bindAutoSaveField($agyBinPath)
+        bindAutoSaveField($aiderBinPath)
+        bindAutoSaveField($codexBinPath)
+        bindAutoSaveField($cloudCodeBinPath)
+        bindAutoSaveField($agentEngine)
+        bindAutoSaveField($defaultModelFamily)
+        bindAutoSaveField($defaultModelLevel)
+        bindAutoSaveField($deepseekApiKey)
+        bindAutoSaveField($openaiApiKey)
+        bindAutoSaveField($anthropicApiKey)
+        bindAutoSaveField($qwenApiKey)
+        bindAutoSaveField($customApiBaseUrl)
+        bindAutoSaveField($customApiKey)
+
+        autoSaveSubject
+            .debounce(for: RunLoop.SchedulerTimeType.Stride.milliseconds(300), scheduler: RunLoop.main)
+            .sink { [weak self] (_: Void) in
                 guard let self = self, !self.isSyncing else { return }
                 self.onAutoSave?()
             }
@@ -2607,6 +2616,22 @@ private struct WorkspacesTabView: View {
             && appState.status.isRunningOrStarting
             && vm.workingWorkspaceIds.contains(entry.draft.id)
 
+        let dotFillColor: Color = isWorkingAgent
+            ? Color(red: 0.16, green: 0.85, blue: 0.44)
+            : (isSelected ? Color(white: 0.76) : Color.gray.opacity(0.65))
+        let dotStrokeColor: Color = isSelected
+            ? Color.white.opacity(isWorkingAgent ? 0.7 : 0.35)
+            : Color.black.opacity(0.12)
+        let titleColor: Color = isSelected
+            ? (isLabelEmpty ? Color.white.opacity(0.85) : .white)
+            : (isLabelEmpty ? .secondary : .primary)
+        let pathColor: Color = isSelected
+            ? Color.white.opacity(0.75)
+            : Color.secondary.opacity(isPathEmpty ? 0.75 : 1.0)
+        let cardBorderColor: Color = isSelected
+            ? Color.accentColor
+            : (entry.isNewUnsaved ? Color.orange.opacity(0.45) : Color.primary.opacity(0.09))
+
         return Button {
             if let currIdx = selectedIndex, vm.entries.indices.contains(currIdx) {
                 saveWorkspaceEntry(at: currIdx, silent: true)
@@ -2620,20 +2645,11 @@ private struct WorkspacesTabView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(
-                            isWorkingAgent
-                                ? Color(red: 0.16, green: 0.85, blue: 0.44)
-                                : (isSelected ? Color(white: 0.76) : Color.gray.opacity(0.65))
-                        )
+                        .fill(dotFillColor)
                         .frame(width: 8, height: 8)
                         .overlay(
                             Circle()
-                                .stroke(
-                                    isSelected
-                                        ? Color.white.opacity(isWorkingAgent ? 0.7 : 0.35)
-                                        : Color.black.opacity(0.12),
-                                    lineWidth: 0.75
-                                )
+                                .stroke(dotStrokeColor, lineWidth: 0.75)
                         )
                         .shadow(
                             color: isWorkingAgent ? Color.green.opacity(0.55) : .clear,
@@ -2646,11 +2662,7 @@ private struct WorkspacesTabView: View {
                     Text(isLabelEmpty ? "New Workspace (empty)" : trimmedLabel)
                         .font(.system(size: 13, weight: isLabelEmpty ? .medium : .bold))
                         .italic(isLabelEmpty)
-                        .foregroundColor(
-                            isSelected
-                                ? (isLabelEmpty ? Color.white.opacity(0.85) : .white)
-                                : (isLabelEmpty ? .secondary : .primary)
-                        )
+                        .foregroundColor(titleColor)
                         .lineLimit(1)
 
                     Spacer(minLength: 4)
@@ -2686,7 +2698,7 @@ private struct WorkspacesTabView: View {
 
                 Text(isPathEmpty ? "No folder path entered yet" : trimmedPath)
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(isSelected ? Color.white.opacity(0.75) : .secondary.opacity(isPathEmpty ? 0.75 : 1.0))
+                    .foregroundColor(pathColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -2698,12 +2710,7 @@ private struct WorkspacesTabView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        isSelected
-                            ? Color.accentColor
-                            : (entry.isNewUnsaved ? Color.orange.opacity(0.45) : Color.primary.opacity(0.09)),
-                        lineWidth: 1
-                    )
+                    .stroke(cardBorderColor, lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
