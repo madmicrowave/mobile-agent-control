@@ -5226,6 +5226,7 @@ private struct LiveActivityTabView: View {
             Image(systemName: icon)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundColor(iconColor)
+                .frame(width: 14, height: 14)
 
             Text(title)
                 .font(.system(size: 11, weight: .bold))
@@ -5254,9 +5255,9 @@ private struct LiveActivityTabView: View {
             }
         }
         .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 9)
-        .padding(.vertical, 5)
+        .frame(height: 26)
+        .fixedSize(horizontal: true, vertical: false)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(Color.primary.opacity(isActive ? 0.05 : 0.025))
@@ -5278,6 +5279,7 @@ private struct LiveActivityTabView: View {
             Image(systemName: "brain.head.profile")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundColor(isRunning ? .orange : .secondary)
+                .frame(width: 14, height: 14)
 
             Text("Agent in Work")
                 .font(.system(size: 11, weight: .bold))
@@ -5287,6 +5289,7 @@ private struct LiveActivityTabView: View {
                 HStack(spacing: 4) {
                     ProgressView()
                         .controlSize(.mini)
+                        .frame(width: 12, height: 12)
 
                     if !cappedStage.isEmpty && cappedStage != "Idle" {
                         Text(cappedStage)
@@ -5355,9 +5358,9 @@ private struct LiveActivityTabView: View {
             }
         }
         .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 9)
-        .padding(.vertical, 5)
+        .frame(height: 26)
+        .fixedSize(horizontal: true, vertical: false)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(Color.primary.opacity(isRunning ? 0.08 : 0.025))
