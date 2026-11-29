@@ -268,9 +268,6 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                                 onViewFile: { file in
                                     vm.openMessageFilesPreview(item: item, workspace: workspace, initialPath: file)
                                 },
-                                onViewAllFiles: {
-                                    vm.openMessageFilesPreview(item: item, workspace: workspace, initialPath: nil)
-                                },
                                 onStartEditQueued: {
                                     vm.beginEditingQueuedItem(item)
                                 },
@@ -527,7 +524,6 @@ private struct TimelineItemRow: View {
     let onToggleMessageExpand: () -> Void
     let onToggleFilesExpand: () -> Void
     let onViewFile: (String) -> Void
-    let onViewAllFiles: () -> Void
     let onStartEditQueued: () -> Void
     let onCancelEditQueued: () -> Void
     let onSaveEditQueued: () -> Void
@@ -592,7 +588,7 @@ private struct TimelineItemRow: View {
 
             // Right: Content card
             VStack(alignment: .leading, spacing: 8) {
-                // Top row: User, Date, Files badge, Result, Elapsed Time
+                // Top row: User, Date, Result, Elapsed Time
                 HStack(alignment: .center, spacing: 8) {
                     // User badge
                     HStack(spacing: 4) {
@@ -619,31 +615,6 @@ private struct TimelineItemRow: View {
                     .foregroundColor(.secondary)
 
                     Spacer(minLength: 8)
-
-                    // Files (x) button (single button for all saved files on this message, never wraps)
-                    if item.totalFileCount > 0 {
-                        Button {
-                            onViewAllFiles()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "eye")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Text("Files (\(item.totalFileCount))")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.accentColor.opacity(0.12))
-                            .cornerRadius(5)
-                            .foregroundColor(.accentColor)
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .help("Open viewer for all files saved with this message")
-                    }
 
                     // Result badge
                     resultBadge
@@ -723,40 +694,40 @@ private struct TimelineItemRow: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(item.attachments) { att in
-                                        HStack(spacing: 7) {
-                                            if isImageFile(att.path),
-                                               FileManager.default.fileExists(atPath: att.path),
-                                               let thumb = NSImage(contentsOfFile: att.path) {
-                                                Image(nsImage: thumb)
-                                                    .resizable()
-                                                    .scaledToFill()
-                                                    .frame(width: 32, height: 32)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                            .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-                                                    )
-                                            } else {
-                                                ZStack {
-                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                        .fill(Color.primary.opacity(0.06))
+                                        Button {
+                                            onViewFile(att.path)
+                                        } label: {
+                                            HStack(spacing: 7) {
+                                                if isImageFile(att.path),
+                                                   FileManager.default.fileExists(atPath: att.path),
+                                                   let thumb = NSImage(contentsOfFile: att.path) {
+                                                    Image(nsImage: thumb)
+                                                        .resizable()
+                                                        .scaledToFill()
                                                         .frame(width: 32, height: 32)
-                                                    Image(systemName: fileIcon(for: att.fileName))
-                                                        .font(.system(size: 13))
-                                                        .foregroundColor(.secondary)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                                        .overlay(
+                                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                                                        )
+                                                } else {
+                                                    ZStack {
+                                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                            .fill(Color.primary.opacity(0.06))
+                                                            .frame(width: 32, height: 32)
+                                                        Image(systemName: fileIcon(for: att.fileName))
+                                                            .font(.system(size: 13))
+                                                            .foregroundColor(.secondary)
+                                                    }
                                                 }
-                                            }
 
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(att.displayName)
-                                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                                    .foregroundColor(.primary)
-                                                    .lineLimit(1)
-                                                    .frame(maxWidth: 170, alignment: .leading)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(att.displayName)
+                                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                                        .foregroundColor(.primary)
+                                                        .lineLimit(1)
+                                                        .frame(maxWidth: 170, alignment: .leading)
 
-                                                Button {
-                                                    onViewFile(att.path)
-                                                } label: {
                                                     HStack(spacing: 3) {
                                                         Image(systemName: "eye")
                                                             .font(.system(size: 9))
@@ -768,20 +739,20 @@ private struct TimelineItemRow: View {
                                                     .fixedSize(horizontal: true, vertical: false)
                                                     .foregroundColor(.accentColor)
                                                 }
-                                                .buttonStyle(.plain)
-                                                .fixedSize(horizontal: true, vertical: false)
-                                                .help("View attached file")
                                             }
+                                            .padding(5)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(Color.primary.opacity(0.045))
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+                                            )
+                                            .contentShape(Rectangle())
                                         }
-                                        .padding(5)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(Color.primary.opacity(0.045))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .stroke(Color.primary.opacity(0.1), lineWidth: 1)
-                                        )
+                                        .buttonStyle(.plain)
+                                        .help("View attached file")
                                     }
                                 }
                             }
