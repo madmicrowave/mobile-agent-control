@@ -1,6 +1,14 @@
 import SwiftUI
 import AppKit
 
+public final class WorkspaceLiveClock: ObservableObject {
+    @Published public var now: Date = Date()
+
+    public init(now: Date = Date()) {
+        self.now = now
+    }
+}
+
 public final class WorkspaceTimelineVM: ObservableObject {
     public static let defaultHistoryLimit: Int = 100
     public static let allowedLimits: [Int] = [100, 500, 1000, 3000]
@@ -15,6 +23,8 @@ public final class WorkspaceTimelineVM: ObservableObject {
     @Published public var historyLimit: Int
     @Published public var editingItemId: String?
     @Published public var editingDraftText: String = ""
+    public let liveClock = WorkspaceLiveClock()
+    public var lastStateModDate: Date?
 
     public init() {
         let stored = UserDefaults.standard.integer(forKey: "MACWorkHistoryLimit")
@@ -141,23 +151,35 @@ public final class WorkspaceTimelineVM: ObservableObject {
         autoRefreshSecondsRemaining = 60
     }
 
-    public func tick(onRefresh: () -> Void) {
+    public func tick(
+        now: Date = Date(),
+        onStateCheck: (() -> Void)? = nil,
+        onRefresh: () -> Void
+    ) {
+        liveClock.now = now
         if autoRefreshSecondsRemaining > 1 {
             autoRefreshSecondsRemaining -= 1
+            onStateCheck?()
         } else {
             autoRefreshSecondsRemaining = 60
             onRefresh()
         }
     }
 
-    public func startAutoRefresh(onRefresh: @escaping () -> Void) {
+    public func startAutoRefresh(
+        onStateCheck: (() -> Void)? = nil,
+        onRefresh: @escaping () -> Void
+    ) {
         stopAutoRefresh()
         autoRefreshSecondsRemaining = 60
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        liveClock.now = Date()
+        let scheduled = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.tick(onRefresh: onRefresh)
+                self?.tick(now: Date(), onStateCheck: onStateCheck, onRefresh: onRefresh)
             }
         }
+        RunLoop.main.add(scheduled, forMode: .common)
+        timer = scheduled
     }
 
     public func stopAutoRefresh() {
@@ -255,6 +277,7 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                             TimelineItemRow(
                                 item: item,
                                 workspace: workspace,
+                                liveClock: vm.liveClock,
                                 isFirst: index == 0,
                                 isLast: index == filteredItems.count - 1,
                                 isMessageExpanded: vm.expandedItemIds.contains(item.id),
@@ -296,17 +319,19 @@ public struct WorkspaceWorkHistoryTimelineView: View {
         .onAppear {
             reloadTimeline()
             if isActive {
-                vm.startAutoRefresh {
-                    reloadTimeline()
-                }
+                vm.startAutoRefresh(
+                    onStateCheck: { checkStateFileAndReloadIfChanged() },
+                    onRefresh: { reloadTimeline() }
+                )
             }
         }
         .onChange(of: isActive) { _, active in
             if active {
                 reloadTimeline()
-                vm.startAutoRefresh {
-                    reloadTimeline()
-                }
+                vm.startAutoRefresh(
+                    onStateCheck: { checkStateFileAndReloadIfChanged() },
+                    onRefresh: { reloadTimeline() }
+                )
             } else {
                 vm.stopAutoRefresh()
             }
@@ -507,9 +532,25 @@ public struct WorkspaceWorkHistoryTimelineView: View {
         .padding(.vertical, 48)
     }
 
-    private func reloadTimeline() {
-        vm.isReloading = true
+    private func currentStateFileModDate() -> Date? {
+        let stateURL = dataDir.appendingPathComponent("state.json")
+        let attrs = try? FileManager.default.attributesOfItem(atPath: stateURL.path)
+        return attrs?[.modificationDate] as? Date
+    }
+
+    private func checkStateFileAndReloadIfChanged() {
+        let modDate = currentStateFileModDate()
+        if modDate != vm.lastStateModDate {
+            reloadTimeline(silent: true)
+        }
+    }
+
+    private func reloadTimeline(silent: Bool = false) {
+        if !silent {
+            vm.isReloading = true
+        }
         let limit = vm.historyLimit
+        let capturedModDate = currentStateFileModDate()
         DispatchQueue.global(qos: .userInitiated).async {
             let loaded = MACWorkspaceTimelineReader.loadTimeline(workspace: workspace, dataDir: dataDir, limit: limit)
             DispatchQueue.main.async {
@@ -517,10 +558,27 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                    !loaded.contains(where: { $0.id == activeEditId && $0.isQueued }) {
                     self.vm.cancelEditingQueuedItem()
                 }
+                self.vm.lastStateModDate = capturedModDate
                 self.vm.items = loaded
-                self.vm.isReloading = false
+                if !silent {
+                    self.vm.isReloading = false
+                }
             }
         }
+    }
+}
+
+// MARK: - Live Ticking Elapsed Time Pill (Updates Every Second for Queued & Working Items)
+
+private struct TimelineLiveElapsedLabel: View {
+    let item: MACTimelineItem
+    @ObservedObject var clock: WorkspaceLiveClock
+
+    var body: some View {
+        Text(item.liveElapsedTime(now: clock.now))
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .monospacedDigit()
+            .lineLimit(1)
     }
 }
 
@@ -529,6 +587,7 @@ public struct WorkspaceWorkHistoryTimelineView: View {
 private struct TimelineItemRow: View {
     let item: MACTimelineItem
     let workspace: MACWorkspace
+    let liveClock: WorkspaceLiveClock
     let isFirst: Bool
     let isLast: Bool
     let isMessageExpanded: Bool
@@ -633,13 +692,18 @@ private struct TimelineItemRow: View {
                     // Result badge
                     resultBadge
 
-                    // Elapsed Time pill
+                    // Elapsed Time pill (live 1s ticking for queued & working items; static for completed items)
                     HStack(spacing: 3) {
                         Image(systemName: "stopwatch")
                             .font(.system(size: 9))
-                        Text(item.elapsedTime)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .lineLimit(1)
+                        if item.isLiveTimerActive {
+                            TimelineLiveElapsedLabel(item: item, clock: liveClock)
+                        } else {
+                            Text(item.elapsedTime)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
                     }
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)

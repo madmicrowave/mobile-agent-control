@@ -97,6 +97,28 @@ public struct MACTimelineItem: Identifiable, Equatable {
         return false
     }
 
+    public var isLiveTimerActive: Bool {
+        switch status {
+        case .working, .queued:
+            return true
+        case .success, .failed, .discarded:
+            return false
+        }
+    }
+
+    public func liveElapsedTime(now: Date) -> String {
+        switch status {
+        case .working:
+            guard let startDate = date else { return elapsedTime }
+            return MACWorkspaceTimelineReader.formatLiveDuration(from: startDate, to: now) + " (running)"
+        case .queued:
+            guard let queuedDate = date else { return elapsedTime }
+            return "waiting " + MACWorkspaceTimelineReader.formatLiveDuration(from: queuedDate, to: now)
+        case .success, .failed, .discarded:
+            return elapsedTime
+        }
+    }
+
     public init(
         id: String = UUID().uuidString,
         status: MACTimelineStatus,
@@ -171,6 +193,23 @@ public enum MACWorkspaceTimelineReader {
         let hours = minutes / 60
         let remMinutes = minutes % 60
         return remMinutes > 0 ? "\(hours)h \(remMinutes)m" : "\(hours)h"
+    }
+
+    public static func formatLiveDuration(from start: Date?, to end: Date?) -> String {
+        guard let start, let end else { return "—" }
+        let totalSeconds = max(0, Int(end.timeIntervalSince(start)))
+        if totalSeconds < 60 {
+            return "\(totalSeconds)s"
+        }
+        if totalSeconds < 3600 {
+            let minutes = totalSeconds / 60
+            let seconds = totalSeconds % 60
+            return String(format: "%dm %02ds", minutes, seconds)
+        }
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let seconds = totalSeconds % 60
+        return String(format: "%dh %02dm %02ds", hours, minutes, seconds)
     }
 
     public static func isWorkspaceDictWorking(_ dict: [String: Any]) -> Bool {
@@ -456,7 +495,7 @@ public enum MACWorkspaceTimelineReader {
                     let prompt = (activeTurn["prompt"] as? String ?? activeTurn["promptText"] as? String ?? "(Running Agent Task)").trimmingCharacters(in: .whitespacesAndNewlines)
                     let user = resolveUser(activeTurn["user"] as? String ?? activeTurn["userName"] as? String)
                     let createdDate = parseDate(activeTurn["createdAt"] as? String)
-                    let elapsed = formatDuration(from: createdDate, to: Date()) + " (running)"
+                    let elapsed = formatLiveDuration(from: createdDate, to: Date()) + " (running)"
 
                     var files: [String] = []
                     var commits: [MACTimelineCommit] = []
@@ -521,7 +560,7 @@ public enum MACWorkspaceTimelineReader {
                         let text = (entry["text"] as? String ?? "(Queued Message)").trimmingCharacters(in: .whitespacesAndNewlines)
                         let user = resolveUser(entry["user"] as? String ?? entry["userName"] as? String)
                         let queuedDate = parseDate(entry["queuedAt"] as? String)
-                        let elapsed = "waiting " + formatDuration(from: queuedDate, to: Date())
+                        let elapsed = "waiting " + formatLiveDuration(from: queuedDate, to: Date())
                         let attachments = parseAttachments([entry["attachments"], entry["photos"]])
                         for att in attachments {
                             claimedLegacyUploadPaths.insert(att.path)

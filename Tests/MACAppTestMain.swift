@@ -1754,6 +1754,64 @@ private func testLogbookWorkspaceBadgeExtractionWithEmbeddedCodeTags() throws {
     print("✓ Logbook workspace badge extraction & embedded [ws:...] code immunity passed")
 }
 
+private func testWorkHistoryLiveQueuedAndWorkingTimers() throws {
+    let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+    let queuedItem = MACTimelineItem(
+        id: "q-live",
+        status: .queued(4),
+        user: "@maksimsge",
+        message: "Queued prompt",
+        date: baseDate,
+        formattedDate: "Today",
+        resultLabel: "Queued (#4)",
+        isSuccess: true,
+        elapsedTime: "waiting 0s"
+    )
+    let workingItem = MACTimelineItem(
+        id: "w-live",
+        status: .working,
+        user: "@maksimsge",
+        message: "Running prompt",
+        date: baseDate,
+        formattedDate: "Today",
+        resultLabel: "Working...",
+        isSuccess: true,
+        elapsedTime: "0s (running)"
+    )
+    let completedItem = MACTimelineItem(
+        id: "h-done",
+        status: .success,
+        user: "@maksimsge",
+        message: "Finished prompt",
+        date: baseDate,
+        formattedDate: "Today",
+        resultLabel: "Success",
+        isSuccess: true,
+        elapsedTime: "2m 30s"
+    )
+
+    expect(queuedItem.isLiveTimerActive && workingItem.isLiveTimerActive && !completedItem.isLiveTimerActive, "Only queued and working items use live clock")
+    expect(queuedItem.liveElapsedTime(now: baseDate.addingTimeInterval(14 * 60 + 44)) == "waiting 14m 44s", "Queued live timer at 14m 44s")
+    expect(queuedItem.liveElapsedTime(now: baseDate.addingTimeInterval(14 * 60 + 45)) == "waiting 14m 45s", "Queued live timer ticks to 14m 45s")
+    expect(queuedItem.liveElapsedTime(now: baseDate.addingTimeInterval(15 * 60)) == "waiting 15m 00s", "Queued live timer keeps 2-digit 00s without width jump")
+    expect(queuedItem.liveElapsedTime(now: baseDate.addingTimeInterval(3725)) == "waiting 1h 02m 05s", "Queued live timer keeps ticking seconds past 1h")
+
+    expect(workingItem.liveElapsedTime(now: baseDate.addingTimeInterval(4 * 60 + 21)) == "4m 21s (running)", "Working live timer at 4m 21s")
+    expect(workingItem.liveElapsedTime(now: baseDate.addingTimeInterval(4 * 60 + 22)) == "4m 22s (running)", "Working live timer ticks to 4m 22s")
+    expect(completedItem.liveElapsedTime(now: baseDate.addingTimeInterval(9999)) == "2m 30s", "Completed history item stays static at 2m 30s")
+
+    let vm = WorkspaceTimelineVM()
+    var refreshed = false
+    let tickTime = baseDate.addingTimeInterval(262)
+    vm.tick(now: tickTime, onRefresh: { refreshed = true })
+    expect(!refreshed && vm.autoRefreshSecondsRemaining == 59, "1-second tick decrements countdown without waiting 60s")
+    expect(vm.liveClock.now == tickTime, "1-second tick updates liveClock.now immediately")
+    expect(workingItem.liveElapsedTime(now: vm.liveClock.now) == "4m 22s (running)", "Live clock drives working timer update immediately")
+
+    print("✓ Work History live ticking queued & working timers passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1770,6 +1828,7 @@ struct MACAppTests {
             try testWorkspaceDetailTabsAndTimelineHistory()
             try testSleepPreventerAndLaunchAgent()
             try testLogbookWorkspaceBadgeExtractionWithEmbeddedCodeTags()
+            try testWorkHistoryLiveQueuedAndWorkingTimers()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()
