@@ -4638,4 +4638,122 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await configStore.saveState();
     }
   });
+
+  it('executes active turn actions (add_fix sub-message, commit_yes, jenkins_yes, ok_yes, commit_no) from MAC App queue-actions identically to Telegram buttons', async () => {
+    const ws = controller.getWorkspace('payments');
+    const st = configStore.getWorkspaceState('payments');
+    const actionsDir = path.join(configStore.dataDir, 'queue-actions');
+    await fsp.mkdir(actionsDir, { recursive: true });
+
+    const writeTurnAction = async (name, payload) => {
+      const filePath = path.join(actionsDir, `${Date.now()}-${name}.json`);
+      await fsp.writeFile(filePath, JSON.stringify({ action: 'turn_action', workspaceId: 'payments', ...payload }));
+    };
+
+    try {
+      await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      await controller.handleUpdate(makeCallback('chat:new:payments'));
+      mockTg.clearSent();
+      mockJenkins.triggeredBuilds.length = 0;
+
+      // 1) Initial prompt modifies a file -> enters AWAITING_COMMIT_CHOICE
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(coreRepo.cloneDir, 'header-zindex.js'), 'export const zIndex = 100;\n');
+        return { conversationId: 'conv-turn-actions-1', response: 'Added header zIndex 100' };
+      };
+      await controller.handleUpdate(makeUserMsg('header menu must go over cookie consent'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(st.phase, 'AWAITING_COMMIT_CHOICE');
+      const initialTurnId = st.activeTurn.id;
+      assert.equal(st.activeTurn.prompt, 'header menu must go over cookie consent');
+
+      // 2) Submit Fix from MAC App -> appends [Fix]: sub-message to SAME activeTurn and runs agent again
+      let fixAgentPrompt = '';
+      nextAgentBehavior = async (args) => {
+        fixAgentPrompt = args.prompt;
+        await fsp.writeFile(path.join(coreRepo.cloneDir, 'header-zindex.js'), 'export const zIndex = 9999;\n');
+        return { conversationId: 'conv-turn-actions-1', response: 'Updated zIndex to 9999' };
+      };
+      mockTg.clearSent();
+      await writeTurnAction('01-add-fix', {
+        itemId: initialTurnId,
+        subAction: 'add_fix',
+        text: 'bump z-index to 9999 over modal'
+      });
+      await controller.processExternalQueueActions();
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(st.phase, 'AWAITING_COMMIT_CHOICE', 'Must return to AWAITING_COMMIT_CHOICE after sub-fix');
+      assert.equal(st.activeTurn.id, initialTurnId, 'Must preserve same activeTurn id when adding fix');
+      assert.equal(
+        st.activeTurn.prompt,
+        'header menu must go over cookie consent\n[Fix]: bump z-index to 9999 over modal',
+        'Must append [Fix]: sub-message onto same activeTurn prompt'
+      );
+      assert.equal(fixAgentPrompt, 'bump z-index to 9999 over modal');
+      assert.ok(
+        mockTg.sentMessages.some((m) => /Fix added in/i.test(m.text) && m.text.includes('bump z-index to 9999 over modal')),
+        'Telegram must receive notification of the sub-fix'
+      );
+
+      // 3) Click Commit from MAC App -> commits & pushes and transitions to AWAITING_JENKINS_CHOICE
+      mockTg.clearSent();
+      await writeTurnAction('02-commit-yes', { itemId: initialTurnId, subAction: 'commit_yes' });
+      await controller.processExternalQueueActions();
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(st.phase, 'AWAITING_JENKINS_CHOICE');
+      assert.ok(mockTg.sentMessages.some((m) => /Committed &amp; pushed/i.test(m.text)));
+
+      // 4) Click Run Jenkins from MAC App -> runs Jenkins and transitions to AWAITING_OK_OR_REVERT
+      mockJenkins.setNextOutcome('SUCCESS', 'Build succeeded\nFinished: SUCCESS');
+      mockTg.clearSent();
+      await writeTurnAction('03-jenkins-yes', { itemId: initialTurnId, subAction: 'jenkins_yes' });
+      await controller.processExternalQueueActions();
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(mockJenkins.triggeredBuilds.length, 1);
+      assert.equal(st.phase, 'AWAITING_OK_OR_REVERT');
+
+      // 5) Click Confirm from MAC App -> completes turn to IDLE and saves full prompt + [Fix] in history
+      mockTg.clearSent();
+      await writeTurnAction('04-ok-yes', { itemId: initialTurnId, subAction: 'ok_yes' });
+      await controller.processExternalQueueActions();
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(st.phase, 'IDLE');
+      assert.equal(st.activeTurn, null);
+      const lastHist = st.history[st.history.length - 1];
+      assert.equal(lastHist.id, initialTurnId);
+      assert.equal(
+        lastHist.prompt,
+        'header menu must go over cookie consent\n[Fix]: bump z-index to 9999 over modal'
+      );
+
+      // 6) Verify Cancel / Discard (commit_no) from MAC App discards uncommitted changes
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(coreRepo.cloneDir, 'temp-discard.js'), 'export const bad = true;\n');
+        return { conversationId: 'conv-turn-actions-1', response: 'Created temp file' };
+      };
+      await controller.handleUpdate(makeUserMsg('temporary experimental change'));
+      await controller.waitForBackgroundTasks();
+      assert.equal(st.phase, 'AWAITING_COMMIT_CHOICE');
+
+      await writeTurnAction('05-commit-no', { itemId: st.activeTurn.id, subAction: 'commit_no' });
+      await controller.processExternalQueueActions();
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(st.phase, 'IDLE');
+      assert.equal(st.activeTurn, null);
+      await assert.rejects(() => fsp.access(path.join(coreRepo.cloneDir, 'temp-discard.js')));
+    } finally {
+      st.phase = 'IDLE';
+      st.activeTurn = null;
+      st.messageQueue = [];
+      st.accumulatedCommits = [];
+      st.lastError = null;
+      await configStore.saveState();
+    }
+  });
 });

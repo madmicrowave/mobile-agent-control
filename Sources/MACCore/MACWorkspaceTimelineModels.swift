@@ -70,11 +70,60 @@ public struct MACTimelineAttachment: Identifiable, Equatable, Hashable {
     }
 }
 
+public enum MACTimelineTurnActionStyle: String, Equatable, Hashable {
+    case success
+    case primary
+    case secondary
+    case destructive
+}
+
+public enum MACTimelineTurnActionKind: String, Equatable, Hashable {
+    case stopAgent = "stop_agent"
+    case commitYes = "commit_yes"
+    case commitNo = "commit_no"
+    case addFix = "add_fix"
+    case retryPush = "retry_push"
+    case jenkinsYes = "jenkins_yes"
+    case jenkinsAll = "jenkins_all"
+    case jenkinsNo = "jenkins_no"
+    case revertJenkinsYes = "revert_jenkins_yes"
+    case revertJenkinsAll = "revert_jenkins_all"
+    case revertJenkinsNo = "revert_jenkins_no"
+    case okProd = "ok_prod"
+    case okYes = "ok_yes"
+    case okRevert = "ok_revert"
+    case fixError = "fix_error"
+}
+
+public struct MACTimelineTurnAction: Identifiable, Equatable, Hashable {
+    public var id: String { kind.rawValue }
+    public let kind: MACTimelineTurnActionKind
+    public let title: String
+    public let systemImage: String
+    public let style: MACTimelineTurnActionStyle
+    public let helpText: String
+
+    public init(
+        kind: MACTimelineTurnActionKind,
+        title: String,
+        systemImage: String,
+        style: MACTimelineTurnActionStyle,
+        helpText: String
+    ) {
+        self.kind = kind
+        self.title = title
+        self.systemImage = systemImage
+        self.style = style
+        self.helpText = helpText
+    }
+}
+
 public struct MACTimelineItem: Identifiable, Equatable {
     public let id: String
     public let status: MACTimelineStatus
     public let user: String
     public let message: String
+    public let subMessages: [String]
     public let files: [String]
     public let attachments: [MACTimelineAttachment]
     public let date: Date?
@@ -85,6 +134,8 @@ public struct MACTimelineItem: Identifiable, Equatable {
     public let commits: [MACTimelineCommit]
     public let outcome: String?
     public let isEdited: Bool
+    public let activePhase: String?
+    public let availableActions: [MACTimelineTurnAction]
 
     public var totalFileCount: Int {
         attachments.count + files.count
@@ -135,6 +186,7 @@ public struct MACTimelineItem: Identifiable, Equatable {
         status: MACTimelineStatus,
         user: String,
         message: String,
+        subMessages: [String] = [],
         files: [String] = [],
         attachments: [MACTimelineAttachment] = [],
         date: Date? = nil,
@@ -144,12 +196,15 @@ public struct MACTimelineItem: Identifiable, Equatable {
         elapsedTime: String,
         commits: [MACTimelineCommit] = [],
         outcome: String? = nil,
-        isEdited: Bool = false
+        isEdited: Bool = false,
+        activePhase: String? = nil,
+        availableActions: [MACTimelineTurnAction] = []
     ) {
         self.id = id
         self.status = status
         self.user = user
         self.message = message
+        self.subMessages = subMessages
         self.files = files
         self.attachments = attachments
         self.date = date
@@ -160,6 +215,8 @@ public struct MACTimelineItem: Identifiable, Equatable {
         self.commits = commits
         self.outcome = outcome
         self.isEdited = isEdited
+        self.activePhase = activePhase
+        self.availableActions = availableActions
     }
 }
 
@@ -257,7 +314,7 @@ public enum MACWorkspaceTimelineReader {
         return String(format: "%dh %02dm %02ds", hours, minutes, seconds)
     }
 
-    public static func isWorkspaceDictWorking(_ dict: [String: Any]) -> Bool {
+    public static func isAgentActivelyExecuting(_ dict: [String: Any]) -> Bool {
         if let explicitRunning = dict["isAgentRunning"] as? Bool {
             return explicitRunning
         }
@@ -266,6 +323,288 @@ public enum MACWorkspaceTimelineReader {
             return phase == "RUNNING_AGENT"
         }
         return false
+    }
+
+    private static let activeOrPendingPhases: Set<String> = [
+        "RUNNING_AGENT",
+        "AWAITING_COMMIT_CHOICE",
+        "AWAITING_CUSTOM_BRANCH",
+        "AWAITING_FIX_PROMPT",
+        "AWAITING_JENKINS_CHOICE",
+        "AWAITING_REVERT_JENKINS_CHOICE",
+        "AWAITING_OK_OR_REVERT",
+        "RUNNING_JENKINS",
+        "RUNNING_PROD_JENKINS",
+        "RUNNING_REVERT_JENKINS"
+    ]
+
+    public static func isWorkspaceDictWorking(_ dict: [String: Any]) -> Bool {
+        if isAgentActivelyExecuting(dict) {
+            return true
+        }
+        if let queue = dict["messageQueue"] as? [[String: Any]], !queue.isEmpty {
+            return true
+        }
+        let phase = (dict["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        if !phase.isEmpty && activeOrPendingPhases.contains(phase) {
+            return true
+        }
+        if dict["activeTurn"] is [String: Any] && phase != "IDLE" && phase != "SELECT_CHAT" {
+            return true
+        }
+        return false
+    }
+
+    public static func splitPromptAndSubMessages(_ rawPrompt: String) -> (mainPrompt: String, subMessages: [String]) {
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("\n[Fix]: ") else {
+            return (trimmed, [])
+        }
+        let parts = trimmed.components(separatedBy: "\n[Fix]: ")
+        let main = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? trimmed
+        let subs: [String] = parts.dropFirst()
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return (main.isEmpty ? trimmed : main, subs)
+    }
+
+    private static func workspaceHasProdDeploy(_ workspace: MACWorkspace) -> Bool {
+        guard workspace.environmentMode.lowercased() == "multi" else { return false }
+        if !workspace.prodJenkinsJobs.isEmpty || !workspace.prodGithubWorkflow.isEmpty || !workspace.prodGcpTrigger.isEmpty {
+            return true
+        }
+        for repo in workspace.repos {
+            if !repo.prodJenkinsJob.isEmpty || !repo.prodJenkinsJobs.isEmpty || !repo.prodGithubWorkflow.isEmpty || !repo.prodGcpTrigger.isEmpty {
+                return true
+            }
+            if !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func workspaceStagingJobCount(_ workspace: MACWorkspace) -> Int {
+        var targets = Set<String>()
+        for job in workspace.jenkinsJobs where !job.isEmpty {
+            targets.insert("j:\(job)")
+        }
+        if !workspace.githubWorkflow.isEmpty {
+            targets.insert("gh:\(workspace.githubWorkflow)")
+        }
+        if !workspace.gcpTrigger.isEmpty {
+            targets.insert("gcp:\(workspace.gcpTrigger)")
+        }
+        for repo in workspace.repos {
+            if !repo.jenkinsJob.isEmpty {
+                targets.insert("j:\(repo.jenkinsJob)")
+            }
+            for job in repo.jenkinsJobs where !job.isEmpty {
+                targets.insert("j:\(job)")
+            }
+            if !repo.githubWorkflow.isEmpty {
+                targets.insert("gh:\(repo.githubWorkflow)")
+            }
+            if !repo.gcpTrigger.isEmpty {
+                targets.insert("gcp:\(repo.gcpTrigger)")
+            }
+        }
+        return targets.count
+    }
+
+    public static func resolveActiveTurnPresentation(
+        wsObj: [String: Any],
+        activeTurn: [String: Any],
+        commits: [MACTimelineCommit],
+        workspace: MACWorkspace
+    ) -> (phase: String, resultLabel: String, actions: [MACTimelineTurnAction]) {
+        let rawPhase = (wsObj["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        let phase = rawPhase.isEmpty ? "RUNNING_AGENT" : rawPhase
+        let lastError = (wsObj["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasProd = workspaceHasProdDeploy(workspace)
+        let hasMultipleJobs = workspaceStagingJobCount(workspace) > 1
+
+        switch phase {
+        case "AWAITING_COMMIT_CHOICE", "AWAITING_CUSTOM_BRANCH", "AWAITING_FIX_PROMPT":
+            let actions: [MACTimelineTurnAction] = [
+                MACTimelineTurnAction(
+                    kind: .commitYes,
+                    title: "Commit",
+                    systemImage: "checkmark.circle.fill",
+                    style: .success,
+                    helpText: "Commit and push changes (same as Telegram Yes)"
+                ),
+                MACTimelineTurnAction(
+                    kind: .addFix,
+                    title: "Fix",
+                    systemImage: "wrench.and.screwdriver.fill",
+                    style: .primary,
+                    helpText: "Add follow-up fix prompt as a sub-message of this turn"
+                ),
+                MACTimelineTurnAction(
+                    kind: .commitNo,
+                    title: "Cancel",
+                    systemImage: "xmark.circle.fill",
+                    style: .destructive,
+                    helpText: "Discard uncommitted changes (same as Telegram No)"
+                )
+            ]
+            return (phase, "Awaiting Commit", actions)
+
+        case "AWAITING_JENKINS_CHOICE":
+            if !lastError.isEmpty && !commits.isEmpty {
+                let actions: [MACTimelineTurnAction] = [
+                    MACTimelineTurnAction(
+                        kind: .retryPush,
+                        title: "Retry Push",
+                        systemImage: "arrow.clockwise.circle.fill",
+                        style: .primary,
+                        helpText: "Retry pushing committed changes to remote"
+                    ),
+                    MACTimelineTurnAction(
+                        kind: .okRevert,
+                        title: "Revert",
+                        systemImage: "arrow.uturn.backward.circle.fill",
+                        style: .destructive,
+                        helpText: "Revert commit"
+                    )
+                ]
+                return (phase, "Push Failed", actions)
+            }
+            var actions: [MACTimelineTurnAction] = [
+                MACTimelineTurnAction(
+                    kind: .jenkinsYes,
+                    title: "Run Jenkins",
+                    systemImage: "play.circle.fill",
+                    style: .primary,
+                    helpText: "Trigger Jenkins / staging deployment"
+                )
+            ]
+            if hasMultipleJobs {
+                actions.append(MACTimelineTurnAction(
+                    kind: .jenkinsAll,
+                    title: "Run All",
+                    systemImage: "bolt.circle.fill",
+                    style: .secondary,
+                    helpText: "Trigger all workspace Jenkins jobs"
+                ))
+            }
+            actions.append(MACTimelineTurnAction(
+                kind: .jenkinsNo,
+                title: "Cancel",
+                systemImage: "forward.end.fill",
+                style: .secondary,
+                helpText: "Skip Jenkins deployment"
+            ))
+            return (phase, "Awaiting Jenkins", actions)
+
+        case "AWAITING_REVERT_JENKINS_CHOICE":
+            var actions: [MACTimelineTurnAction] = [
+                MACTimelineTurnAction(
+                    kind: .revertJenkinsYes,
+                    title: "Run Jenkins",
+                    systemImage: "play.circle.fill",
+                    style: .primary,
+                    helpText: "Run Jenkins to deploy reverted commit"
+                )
+            ]
+            if hasMultipleJobs {
+                actions.append(MACTimelineTurnAction(
+                    kind: .revertJenkinsAll,
+                    title: "Run All",
+                    systemImage: "bolt.circle.fill",
+                    style: .secondary,
+                    helpText: "Run all workspace Jenkins jobs after revert"
+                ))
+            }
+            actions.append(MACTimelineTurnAction(
+                kind: .revertJenkinsNo,
+                title: "Cancel",
+                systemImage: "forward.end.fill",
+                style: .secondary,
+                helpText: "Finish revert without running Jenkins"
+            ))
+            return (phase, "Rollback Jenkins?", actions)
+
+        case "RUNNING_JENKINS", "RUNNING_REVERT_JENKINS":
+            return (phase, "Deploying...", [])
+
+        case "RUNNING_PROD_JENKINS":
+            return (phase, "Deploying Prod...", [])
+
+        case "AWAITING_OK_OR_REVERT":
+            let prodBuilds = activeTurn["prodBuilds"] as? [[String: Any]] ?? []
+            if !lastError.isEmpty && prodBuilds.isEmpty {
+                let actions: [MACTimelineTurnAction] = [
+                    MACTimelineTurnAction(
+                        kind: .fixError,
+                        title: "Fix Error",
+                        systemImage: "wand.and.stars",
+                        style: .primary,
+                        helpText: "Fix CI build error automatically with AI"
+                    ),
+                    MACTimelineTurnAction(
+                        kind: .addFix,
+                        title: "Fix",
+                        systemImage: "wrench.and.screwdriver.fill",
+                        style: .secondary,
+                        helpText: "Write custom follow-up fix as a sub-message"
+                    ),
+                    MACTimelineTurnAction(
+                        kind: .okRevert,
+                        title: "Revert",
+                        systemImage: "arrow.uturn.backward.circle.fill",
+                        style: .destructive,
+                        helpText: "Revert bad commit"
+                    )
+                ]
+                return (phase, "Build Failed", actions)
+            }
+            var actions: [MACTimelineTurnAction] = []
+            if hasProd {
+                actions.append(MACTimelineTurnAction(
+                    kind: .okProd,
+                    title: "Deploy Prod",
+                    systemImage: "paperplane.fill",
+                    style: .primary,
+                    helpText: "Deploy changes to production"
+                ))
+            }
+            actions.append(MACTimelineTurnAction(
+                kind: .okYes,
+                title: "Confirm",
+                systemImage: "checkmark.circle.fill",
+                style: .success,
+                helpText: hasProd ? "Confirm changes (skip production deploy)" : "Confirm changes and finish turn"
+            ))
+            actions.append(MACTimelineTurnAction(
+                kind: .addFix,
+                title: "Fix",
+                systemImage: "wrench.and.screwdriver.fill",
+                style: .secondary,
+                helpText: "Add follow-up fix prompt as a sub-message of this turn"
+            ))
+            actions.append(MACTimelineTurnAction(
+                kind: .okRevert,
+                title: "Revert",
+                systemImage: "arrow.uturn.backward.circle.fill",
+                style: .destructive,
+                helpText: "Revert commit"
+            ))
+            return (phase, "Confirm?", actions)
+
+        default:
+            let actions: [MACTimelineTurnAction] = [
+                MACTimelineTurnAction(
+                    kind: .stopAgent,
+                    title: "Cancel",
+                    systemImage: "stop.circle.fill",
+                    style: .destructive,
+                    helpText: "Stop agent and discard uncommitted changes"
+                )
+            ]
+            return (phase, "Working...", actions)
+        }
     }
 
     public static func workingWorkspaceIds(workspaces: [MACWorkspace], dataDir: URL) -> Set<String> {
@@ -594,21 +933,32 @@ public enum MACWorkspaceTimelineReader {
                         claimedLegacyUploadPaths.insert(att.path)
                     }
 
+                    let splitPrompt = splitPromptAndSubMessages(prompt)
+                    let activePresentation = resolveActiveTurnPresentation(
+                        wsObj: wsObj,
+                        activeTurn: activeTurn,
+                        commits: commits,
+                        workspace: workspace
+                    )
+
                     workingItems.append(RankedTimelineItem(
                         item: MACTimelineItem(
                             id: turnId,
                             status: .working,
                             user: user,
-                            message: prompt,
+                            message: splitPrompt.mainPrompt,
+                            subMessages: splitPrompt.subMessages,
                             files: Array(NSOrderedSet(array: files)) as? [String] ?? files,
                             attachments: attachments,
                             date: createdDate,
                             formattedDate: formatRelativeDate(createdDate),
-                            resultLabel: "Working...",
+                            resultLabel: activePresentation.resultLabel,
                             isSuccess: true,
                             elapsedTime: elapsed,
                             commits: commits,
-                            outcome: "WORKING"
+                            outcome: "WORKING",
+                            activePhase: activePresentation.phase,
+                            availableActions: activePresentation.actions
                         ),
                         primaryDate: createdDate,
                         secondaryDate: createdDate,
@@ -746,12 +1096,15 @@ public enum MACWorkspaceTimelineReader {
                             isSuccess = true
                         }
 
+                        let splitHistPrompt = splitPromptAndSubMessages(prompt)
+
                         historyItems.append(RankedTimelineItem(
                             item: MACTimelineItem(
                                 id: hId,
                                 status: status,
                                 user: user,
-                                message: prompt,
+                                message: splitHistPrompt.mainPrompt,
+                                subMessages: splitHistPrompt.subMessages,
                                 files: Array(NSOrderedSet(array: files)) as? [String] ?? files,
                                 attachments: attachments,
                                 date: processedDate,
@@ -1151,7 +1504,7 @@ public enum MACWorkspaceTimelineQueueManager {
 
         let wsLabel = workspace.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? workspace.id : workspace.label
         let phase = (wsObj["phase"] as? String) ?? ""
-        let isAgentActive = MACWorkspaceTimelineReader.isWorkspaceDictWorking(wsObj)
+        let isAgentActive = MACWorkspaceTimelineReader.isAgentActivelyExecuting(wsObj)
 
         if isBotProcessAlive(dataDir: dataDir) {
             let actionPayload: [String: Any] = [
@@ -1228,7 +1581,7 @@ public enum MACWorkspaceTimelineQueueManager {
 
         let wsLabel = workspace.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? workspace.id : workspace.label
         let phase = (wsObj["phase"] as? String) ?? ""
-        let isAgentActive = MACWorkspaceTimelineReader.isWorkspaceDictWorking(wsObj)
+        let isAgentActive = MACWorkspaceTimelineReader.isAgentActivelyExecuting(wsObj)
 
         if isBotProcessAlive(dataDir: dataDir) {
             var actionPayload: [String: Any] = [
@@ -1273,6 +1626,33 @@ public enum MACWorkspaceTimelineQueueManager {
         }
 
         return true
+    }
+
+    @discardableResult
+    public static func enqueueTurnAction(
+        workspace: MACWorkspace,
+        dataDir: URL,
+        itemId: String,
+        kind: MACTimelineTurnActionKind,
+        text: String? = nil,
+        branch: String? = nil
+    ) -> URL? {
+        guard !workspace.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        var payload: [String: Any] = [
+            "action": "turn_action",
+            "workspaceId": workspace.id,
+            "itemId": itemId,
+            "subAction": kind.rawValue
+        ]
+        if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            payload["text"] = text
+        }
+        if let branch = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
+            payload["branch"] = branch
+        }
+        return writeQueueActionFile(payload, dataDir: dataDir)
     }
 
     private static func findQueuedEntry(

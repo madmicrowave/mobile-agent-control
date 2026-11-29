@@ -23,6 +23,9 @@ public final class WorkspaceTimelineVM: ObservableObject {
     @Published public var historyLimit: Int
     @Published public var editingItemId: String?
     @Published public var editingDraftText: String = ""
+    @Published public var fixingItemId: String?
+    @Published public var fixDraftText: String = ""
+    @Published public var pendingActionItemIds: Set<String> = []
     public let liveClock = WorkspaceLiveClock()
     public var lastStateModDate: Date?
     public var reloadGeneration: UInt64 = 0
@@ -83,6 +86,84 @@ public final class WorkspaceTimelineVM: ObservableObject {
         )
         items = MACWorkspaceTimelineReader.loadTimeline(workspace: workspace, dataDir: dataDir, limit: historyLimit)
         return deleted
+    }
+
+    public func beginAddingFix(_ item: MACTimelineItem) {
+        guard item.status == .working else { return }
+        fixingItemId = item.id
+        fixDraftText = ""
+    }
+
+    public func cancelAddingFix() {
+        fixingItemId = nil
+        fixDraftText = ""
+    }
+
+    @discardableResult
+    public func submitAddFix(
+        workspace: MACWorkspace,
+        dataDir: URL
+    ) -> Bool {
+        guard let itemId = fixingItemId else { return false }
+        let trimmed = fixDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        fixingItemId = nil
+        fixDraftText = ""
+        pendingActionItemIds.insert(itemId)
+
+        let url = MACWorkspaceTimelineQueueManager.enqueueTurnAction(
+            workspace: workspace,
+            dataDir: dataDir,
+            itemId: itemId,
+            kind: .addFix,
+            text: trimmed
+        )
+        schedulePendingActionCleanup(itemId: itemId, workspace: workspace, dataDir: dataDir)
+        return url != nil
+    }
+
+    @discardableResult
+    public func performTurnAction(
+        _ action: MACTimelineTurnAction,
+        item: MACTimelineItem,
+        workspace: MACWorkspace,
+        dataDir: URL
+    ) -> Bool {
+        guard item.status == .working else { return false }
+        if action.kind == .addFix {
+            beginAddingFix(item)
+            return true
+        }
+        if fixingItemId == item.id {
+            cancelAddingFix()
+        }
+        pendingActionItemIds.insert(item.id)
+        let url = MACWorkspaceTimelineQueueManager.enqueueTurnAction(
+            workspace: workspace,
+            dataDir: dataDir,
+            itemId: item.id,
+            kind: action.kind
+        )
+        schedulePendingActionCleanup(itemId: item.id, workspace: workspace, dataDir: dataDir)
+        return url != nil
+    }
+
+    private func schedulePendingActionCleanup(
+        itemId: String,
+        workspace: MACWorkspace,
+        dataDir: URL
+    ) {
+        let limit = historyLimit
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+            guard let self else { return }
+            self.items = MACWorkspaceTimelineReader.loadTimeline(workspace: workspace, dataDir: dataDir, limit: limit)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            guard let self else { return }
+            self.pendingActionItemIds.remove(itemId)
+            self.items = MACWorkspaceTimelineReader.loadTimeline(workspace: workspace, dataDir: dataDir, limit: limit)
+        }
     }
 
     public func setHistoryLimit(_ newLimit: Int) {
@@ -211,6 +292,7 @@ public struct WorkspaceWorkHistoryTimelineView: View {
             if !vm.searchText.isEmpty {
                 let q = vm.searchText.lowercased()
                 let matchesPrompt = item.message.lowercased().contains(q)
+                    || item.subMessages.contains(where: { $0.lowercased().contains(q) })
                 let matchesUser = item.user.lowercased().contains(q)
                 let matchesFiles = item.files.contains(where: { $0.lowercased().contains(q) })
                 let matchesAttachments = item.attachments.contains(where: {
@@ -484,6 +566,9 @@ public struct WorkspaceWorkHistoryTimelineView: View {
             isMessageExpanded: vm.expandedItemIds.contains(item.id),
             isEditing: item.isQueued && vm.editingItemId == item.id,
             editingText: $vm.editingDraftText,
+            isFixing: item.status == .working && vm.fixingItemId == item.id,
+            fixingText: $vm.fixDraftText,
+            isActionPending: vm.pendingActionItemIds.contains(item.id),
             onToggleMessageExpand: {
                 vm.toggleMessageExpand(item.id)
             },
@@ -501,6 +586,15 @@ public struct WorkspaceWorkHistoryTimelineView: View {
             },
             onDeleteQueued: {
                 vm.deleteQueuedItem(item, workspace: workspace, dataDir: dataDir)
+            },
+            onPerformTurnAction: { action in
+                _ = vm.performTurnAction(action, item: item, workspace: workspace, dataDir: dataDir)
+            },
+            onCancelFix: {
+                vm.cancelAddingFix()
+            },
+            onSubmitFix: {
+                _ = vm.submitAddFix(workspace: workspace, dataDir: dataDir)
             }
         )
     }
@@ -520,6 +614,13 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                 if let activeEditId = self.vm.editingItemId,
                    !loaded.contains(where: { $0.id == activeEditId && $0.isQueued }) {
                     self.vm.cancelEditingQueuedItem()
+                }
+                if let activeFixId = self.vm.fixingItemId,
+                   !loaded.contains(where: { $0.id == activeFixId && $0.status == .working }) {
+                    self.vm.cancelAddingFix()
+                }
+                if self.vm.lastStateModDate != capturedModDate {
+                    self.vm.pendingActionItemIds.removeAll()
                 }
                 self.vm.lastStateModDate = capturedModDate
                 self.vm.items = loaded
@@ -556,16 +657,34 @@ private struct TimelineItemRow: View {
     let isMessageExpanded: Bool
     let isEditing: Bool
     @Binding var editingText: String
+    let isFixing: Bool
+    @Binding var fixingText: String
+    let isActionPending: Bool
     let onToggleMessageExpand: () -> Void
     let onViewFile: (String) -> Void
     let onStartEditQueued: () -> Void
     let onCancelEditQueued: () -> Void
     let onSaveEditQueued: () -> Void
     let onDeleteQueued: () -> Void
+    let onPerformTurnAction: (MACTimelineTurnAction) -> Void
+    let onCancelFix: () -> Void
+    let onSubmitFix: () -> Void
+
+    private var isAwaitingDecision: Bool {
+        guard item.status == .working, let phase = item.activePhase else { return false }
+        return phase.hasPrefix("AWAITING_")
+    }
 
     private var nodeColor: Color {
         switch item.status {
-        case .working: return .blue
+        case .working:
+            if item.resultLabel == "Build Failed" || item.resultLabel == "Push Failed" {
+                return .red
+            }
+            if isAwaitingDecision {
+                return .orange
+            }
+            return .blue
         case .queued: return .purple
         case .success: return .green
         case .failed: return .red
@@ -575,7 +694,11 @@ private struct TimelineItemRow: View {
 
     private var nodeIcon: String {
         switch item.status {
-        case .working: return "hourglass"
+        case .working:
+            if item.resultLabel == "Build Failed" || item.resultLabel == "Push Failed" {
+                return "exclamationmark.triangle.fill"
+            }
+            return isAwaitingDecision ? "bell.badge.fill" : "hourglass"
         case .queued: return "tray.and.arrow.down.fill"
         case .success: return "checkmark"
         case .failed: return "xmark"
@@ -602,7 +725,7 @@ private struct TimelineItemRow: View {
                         .strokeBorder(nodeColor, lineWidth: 1.5)
                         .frame(width: 26, height: 26)
 
-                    if case .working = item.status {
+                    if item.status == .working && !isAwaitingDecision {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
@@ -710,6 +833,10 @@ private struct TimelineItemRow: View {
                                 }
                                 .buttonStyle(.plain)
                                 .fixedSize(horizontal: true, vertical: false)
+                            }
+
+                            if !item.subMessages.isEmpty {
+                                subMessagesView
                             }
                         }
                     }
@@ -897,10 +1024,19 @@ private struct TimelineItemRow: View {
                     }
                 }
 
+                if isFixing && item.status == .working {
+                    inlineFixPromptEditor
+                }
+
                 if item.isQueued {
                     HStack(spacing: 6) {
                         Spacer(minLength: 0)
                         queuedBottomRightButtons
+                    }
+                } else if item.status == .working && (!item.availableActions.isEmpty || isFixing || isActionPending) {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        activeTurnBottomRightButtons
                     }
                 }
             }
@@ -920,6 +1056,234 @@ private struct TimelineItemRow: View {
     private var canSaveEditedQueuedText: Bool {
         let trimmed = editingText.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty || !item.attachments.isEmpty
+    }
+
+    private var canSubmitFixText: Bool {
+        !fixingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var subMessagesView: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(item.subMessages.enumerated()), id: \.offset) { idx, subMsg in
+                subMessageRow(index: idx + 1, text: subMsg)
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func subMessageRow(index: Int, text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.accentColor)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Fix #\(index)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.accentColor)
+                Text(text)
+                    .font(.system(size: 12))
+                    .textSelection(.enabled)
+                    .foregroundColor(.primary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.accentColor.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.accentColor.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private var inlineFixPromptEditor: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.accentColor)
+                Text("Add Fix Sub-Message:")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.accentColor)
+                Text("(runs in this turn and syncs with Telegram)")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                Spacer(minLength: 0)
+            }
+
+            TextEditor(text: $fixingText)
+                .font(.system(size: 12.5))
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(minHeight: 58, maxHeight: 140)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(NSColor.textBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Color.accentColor.opacity(0.55), lineWidth: 1)
+                )
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.accentColor.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.accentColor.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private var activeTurnBottomRightButtons: some View {
+        HStack(spacing: 6) {
+            if isFixing {
+                Button {
+                    onCancelFix()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Cancel")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Cancel adding fix")
+
+                Button {
+                    onSubmitFix()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Send Fix")
+                            .font(.system(size: 11, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(canSubmitFixText ? Color.accentColor : Color.secondary.opacity(0.35))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSubmitFixText)
+                .help("Submit fix as a sub-message of this active turn")
+            } else if isActionPending {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Syncing...")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+            } else {
+                ForEach(item.availableActions) { action in
+                    activeTurnActionButton(action)
+                }
+            }
+        }
+    }
+
+    private func actionForegroundColor(_ style: MACTimelineTurnActionStyle) -> Color {
+        switch style {
+        case .success:
+            return Color(red: 0.11, green: 0.63, blue: 0.31)
+        case .primary:
+            return .accentColor
+        case .secondary:
+            return Color.primary.opacity(0.84)
+        case .destructive:
+            return .red
+        }
+    }
+
+    private func actionBackgroundColor(_ style: MACTimelineTurnActionStyle) -> Color {
+        switch style {
+        case .success:
+            return Color.green.opacity(0.13)
+        case .primary:
+            return Color.accentColor.opacity(0.12)
+        case .secondary:
+            return Color.primary.opacity(0.06)
+        case .destructive:
+            return Color.red.opacity(0.10)
+        }
+    }
+
+    private func actionBorderColor(_ style: MACTimelineTurnActionStyle) -> Color {
+        switch style {
+        case .success:
+            return Color.green.opacity(0.34)
+        case .primary:
+            return Color.accentColor.opacity(0.32)
+        case .secondary:
+            return Color.primary.opacity(0.14)
+        case .destructive:
+            return Color.red.opacity(0.25)
+        }
+    }
+
+    private func activeTurnActionButton(_ action: MACTimelineTurnAction) -> some View {
+        let fg = actionForegroundColor(action.style)
+        let bg = actionBackgroundColor(action.style)
+        let border = actionBorderColor(action.style)
+
+        return Button {
+            onPerformTurnAction(action)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: action.systemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(action.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundColor(fg)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(bg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(border, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(action.helpText)
     }
 
     private var queuedBottomRightButtons: some View {
@@ -1006,8 +1370,9 @@ private struct TimelineItemRow: View {
     }
 
     private var resultBadge: some View {
-        HStack(spacing: 4) {
-            Image(systemName: item.status.systemImage)
+        let iconName = item.status == .working ? nodeIcon : item.status.systemImage
+        return HStack(spacing: 4) {
+            Image(systemName: iconName)
                 .font(.system(size: 10, weight: .bold))
             Text(item.resultLabel)
                 .font(.system(size: 11, weight: .bold))

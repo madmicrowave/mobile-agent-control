@@ -765,6 +765,10 @@ private func testWorkspaceDetailTabsAndTimelineHistory() throws {
           "phase": "AWAITING_COMMIT_CHOICE",
           "activeTurn": { "id": "t-2", "prompt": "Finished waiting commit" }
         },
+        "queued-ws": {
+          "phase": "IDLE",
+          "messageQueue": [{ "id": "q-pending-1", "text": "Pending queued request" }]
+        },
         "dai": {
           "phase": "IDLE"
         }
@@ -777,16 +781,23 @@ private func testWorkspaceDetailTabsAndTimelineHistory() throws {
 
     let wsWorking = MACWorkspace(id: "payment-book", label: "PAYMENT BOOK", path: "/Users/test/code/domonk/pb")
     let wsAwaitingCommit = MACWorkspace(id: "ai-portfolio", label: "AI Portfolio", path: "/Users/test/code/domonk/madmicrowave")
+    let wsQueuedOnly = MACWorkspace(id: "queued-ws", label: "Queued WS", path: "/Users/test/code/domonk/queued-ws")
     let wsIdle = MACWorkspace(id: "dai", label: "DAI", path: "/Users/test/code/domonk/factory")
 
     let activeIds = MACWorkspaceTimelineReader.workingWorkspaceIds(
-        workspaces: [wsWorking, wsAwaitingCommit, wsIdle],
+        workspaces: [wsWorking, wsAwaitingCommit, wsQueuedOnly, wsIdle],
         dataDir: workingDir
     )
-    expect(activeIds == Set(["payment-book"]), "Only RUNNING_AGENT workspace should show green working dot, got \(activeIds)")
-    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsWorking, dataDir: workingDir) == true, "RUNNING_AGENT workspace is working (green dot)")
-    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsAwaitingCommit, dataDir: workingDir) == false, "AWAITING_COMMIT_CHOICE workspace is not working (gray dot)")
-    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsIdle, dataDir: workingDir) == false, "IDLE workspace is not working (gray dot)")
+    expect(
+        activeIds == Set(["payment-book", "ai-portfolio", "queued-ws"]),
+        "RUNNING_AGENT, AWAITING_COMMIT_CHOICE, and queued workspaces must show green active dot, got \(activeIds)"
+    )
+    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsWorking, dataDir: workingDir) == true, "RUNNING_AGENT workspace shows green dot")
+    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsAwaitingCommit, dataDir: workingDir) == true, "AWAITING_COMMIT_CHOICE pending workspace shows green dot")
+    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsQueuedOnly, dataDir: workingDir) == true, "Queued pending message workspace shows green dot")
+    expect(MACWorkspaceTimelineReader.isAgentWorking(workspace: wsIdle, dataDir: workingDir) == false, "IDLE workspace with no pending messages shows gray dot")
+    expect(MACWorkspaceTimelineReader.isAgentActivelyExecuting(["phase": "RUNNING_AGENT"]) == true, "isAgentActivelyExecuting true for RUNNING_AGENT")
+    expect(MACWorkspaceTimelineReader.isAgentActivelyExecuting(["phase": "AWAITING_COMMIT_CHOICE"]) == false, "isAgentActivelyExecuting false when awaiting commit")
 
     // 3. Test WorkspaceTimelineVM auto-refresh countdown, tick, and reset behavior, plus historyLimit buffer options
     let timelineVM = WorkspaceTimelineVM()
@@ -1965,6 +1976,144 @@ private func testWorkHistoryStrictChronologicalOrderingAndConcurrency() throws {
     print("✓ Work History strict [queued -> active -> last processed -> oldest] ordering & thread safety passed")
 }
 
+func testActiveTurnContextualButtonsAndSubFixPrompt() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-active-actions-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+    let multiWs = MACWorkspace(
+        id: "ai-portfolio",
+        label: "AI Portfolio",
+        path: "/Users/test/code/domonk/madmicrowave",
+        environmentMode: "multi",
+        jenkinsJobs: ["portfolio-web-stg", "portfolio-api-stg"],
+        prodJenkinsJobs: ["portfolio-web-prod"]
+    )
+
+    // 1. AWAITING_COMMIT_CHOICE + sub-fix prompt parsing
+    let commitStateJSON = """
+    {
+      "workspaces": {
+        "ai-portfolio": {
+          "phase": "AWAITING_COMMIT_CHOICE",
+          "activeTurn": {
+            "id": "turn-1795957000000-abc",
+            "createdAt": "2026-11-29T13:00:00.000Z",
+            "prompt": "header menu must go over cookie consest\\n[Fix]: bump z-index to 9999\\n[Fix]: keep mobile drawer backdrop behind header",
+            "user": "@maksimsge",
+            "files": ["src/components/Header.tsx"]
+          }
+        }
+      }
+    }
+    """
+    try commitStateJSON.write(to: tempDir.appendingPathComponent("state.json"), atomically: true, encoding: .utf8)
+
+    let commitItems = MACWorkspaceTimelineReader.loadTimeline(workspace: multiWs, dataDir: tempDir)
+    expect(commitItems.count == 1, "Expected 1 active turn item")
+    expect(commitItems[0].resultLabel == "Awaiting Commit", "Expected Awaiting Commit label, got \(commitItems[0].resultLabel)")
+    expect(commitItems[0].message == "header menu must go over cookie consest", "Main prompt extracted cleanly")
+    expect(
+        commitItems[0].subMessages == ["bump z-index to 9999", "keep mobile drawer backdrop behind header"],
+        "Sub-fix messages extracted cleanly: \(commitItems[0].subMessages)"
+    )
+    expect(
+        commitItems[0].availableActions.map(\.kind) == [.commitYes, .addFix, .commitNo],
+        "AWAITING_COMMIT_CHOICE actions must be Commit, Fix, Cancel; got \(commitItems[0].availableActions.map(\.kind))"
+    )
+
+    // 2. Test VM inline Fix sub-message workflow & queue-actions emission
+    let vm = WorkspaceTimelineVM()
+    vm.items = commitItems
+    let fixBtn = commitItems[0].availableActions[1]
+    expect(vm.performTurnAction(fixBtn, item: commitItems[0], workspace: multiWs, dataDir: tempDir) == true, "Clicking Fix opens inline fix input")
+    expect(vm.fixingItemId == commitItems[0].id, "fixingItemId matches active turn")
+    vm.fixDraftText = "  ensure sticky header works on Safari  "
+    expect(vm.submitAddFix(workspace: multiWs, dataDir: tempDir) == true, "Submitting fix writes queue-action file")
+    expect(vm.fixingItemId == nil && vm.fixDraftText.isEmpty, "Fix editor closes and clears draft after submit")
+
+    let actionsDir = tempDir.appendingPathComponent("queue-actions", isDirectory: true)
+    let files = (try? FileManager.default.contentsOfDirectory(at: actionsDir, includingPropertiesForKeys: nil)) ?? []
+    expect(files.count == 1, "Expected 1 emitted turn_action JSON file, got \(files.count)")
+    let actionData = try Data(contentsOf: files[0])
+    let actionObj = (try JSONSerialization.jsonObject(with: actionData)) as? [String: Any]
+    expect(actionObj?["action"] as? String == "turn_action", "Payload action is turn_action")
+    expect(actionObj?["workspaceId"] as? String == "ai-portfolio", "Payload workspaceId matches")
+    expect(actionObj?["subAction"] as? String == "add_fix", "Payload subAction is add_fix")
+    expect(actionObj?["text"] as? String == "ensure sticky header works on Safari", "Payload text trimmed cleanly")
+
+    // 3. AWAITING_JENKINS_CHOICE (multi-job workspace)
+    let jenkinsStateJSON = """
+    {
+      "workspaces": {
+        "ai-portfolio": {
+          "phase": "AWAITING_JENKINS_CHOICE",
+          "activeTurn": {
+            "id": "turn-1795957000000-abc",
+            "createdAt": "2026-11-29T13:00:00.000Z",
+            "prompt": "header menu must go over cookie consest"
+          }
+        }
+      }
+    }
+    """
+    try jenkinsStateJSON.write(to: tempDir.appendingPathComponent("state.json"), atomically: true, encoding: .utf8)
+    let jnkItems = MACWorkspaceTimelineReader.loadTimeline(workspace: multiWs, dataDir: tempDir)
+    expect(jnkItems[0].resultLabel == "Awaiting Jenkins", "Expected Awaiting Jenkins label")
+    expect(
+        jnkItems[0].availableActions.map(\.kind) == [.jenkinsYes, .jenkinsAll, .jenkinsNo],
+        "Multi-job Jenkins choice actions must be Run Jenkins, Run All, Cancel"
+    )
+
+    // 4. AWAITING_OK_OR_REVERT (staging succeeded, prod available vs build failed)
+    let okStateJSON = """
+    {
+      "workspaces": {
+        "ai-portfolio": {
+          "phase": "AWAITING_OK_OR_REVERT",
+          "activeTurn": {
+            "id": "turn-1795957000000-abc",
+            "createdAt": "2026-11-29T13:00:00.000Z",
+            "prompt": "header menu must go over cookie consest"
+          }
+        }
+      }
+    }
+    """
+    try okStateJSON.write(to: tempDir.appendingPathComponent("state.json"), atomically: true, encoding: .utf8)
+    let okItems = MACWorkspaceTimelineReader.loadTimeline(workspace: multiWs, dataDir: tempDir)
+    expect(okItems[0].resultLabel == "Confirm?", "Expected Confirm? label")
+    expect(
+        okItems[0].availableActions.map(\.kind) == [.okProd, .okYes, .addFix, .okRevert],
+        "Multi-env confirmation actions must be Deploy Prod, Confirm, Fix, Revert"
+    )
+
+    let failedBuildStateJSON = """
+    {
+      "workspaces": {
+        "ai-portfolio": {
+          "phase": "AWAITING_OK_OR_REVERT",
+          "lastError": "TS2322: Type string is not assignable to number",
+          "activeTurn": {
+            "id": "turn-1795957000000-abc",
+            "createdAt": "2026-11-29T13:00:00.000Z",
+            "prompt": "header menu must go over cookie consest"
+          }
+        }
+      }
+    }
+    """
+    try failedBuildStateJSON.write(to: tempDir.appendingPathComponent("state.json"), atomically: true, encoding: .utf8)
+    let failItems = MACWorkspaceTimelineReader.loadTimeline(workspace: multiWs, dataDir: tempDir)
+    expect(failItems[0].resultLabel == "Build Failed", "Expected Build Failed label")
+    expect(
+        failItems[0].availableActions.map(\.kind) == [.fixError, .addFix, .okRevert],
+        "Build failure actions must be Fix Error, Fix, Revert"
+    )
+
+    print("✓ Active turn contextual buttons & sub-fix prompt passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1983,6 +2132,7 @@ struct MACAppTests {
             try testLogbookWorkspaceBadgeExtractionWithEmbeddedCodeTags()
             try testWorkHistoryLiveQueuedAndWorkingTimers()
             try testWorkHistoryStrictChronologicalOrderingAndConcurrency()
+            try testActiveTurnContextualButtonsAndSubFixPrompt()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()

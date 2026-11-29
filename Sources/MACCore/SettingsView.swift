@@ -2298,11 +2298,13 @@ private final class WorkspacesTabVM: ObservableObject {
     func startActivityPolling(dataDir: URL) {
         stopActivityPolling()
         refreshWorkingWorkspaces(dataDir: dataDir)
-        activityPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let scheduled = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async {
                 self?.refreshWorkingWorkspaces(dataDir: dataDir)
             }
         }
+        RunLoop.main.add(scheduled, forMode: .common)
+        activityPollTimer = scheduled
     }
 
     func stopActivityPolling() {
@@ -2612,7 +2614,6 @@ private struct WorkspacesTabView: View {
         }()
 
         let isWorkingAgent = !entry.isNewUnsaved
-            && appState.status.isRunningOrStarting
             && vm.workingWorkspaceIds.contains(entry.draft.id)
 
         let dotFillColor: Color = isWorkingAgent
@@ -2656,7 +2657,7 @@ private struct WorkspacesTabView: View {
                             x: 0,
                             y: 0
                         )
-                        .help(isWorkingAgent ? "Working agent active in workspace" : "No working agent in workspace")
+                        .help(isWorkingAgent ? "Active or pending message in workspace" : "No active or pending message in workspace")
 
                     Text(isLabelEmpty ? "New Workspace (empty)" : trimmedLabel)
                         .font(.system(size: 13, weight: isLabelEmpty ? .medium : .bold))

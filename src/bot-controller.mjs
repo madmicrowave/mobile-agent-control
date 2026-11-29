@@ -1750,6 +1750,19 @@ export class BotController {
         const action = String(payload.action || '').toLowerCase();
         const wsId = payload.workspaceId || '';
         const itemId = payload.itemId || '';
+
+        if (action === 'turn_action') {
+          if (wsId) {
+            try {
+              await this.executeExternalTurnAction(wsId, payload);
+              processed += 1;
+            } catch (err) {
+              this.log('error', `External turn action failed: ${err?.message || err}`);
+            }
+          }
+          continue;
+        }
+
         if (!itemId) continue;
 
         if (action === 'edit') {
@@ -1770,6 +1783,179 @@ export class BotController {
     const next = this.queueActionDrainPromise.then(runDrain, runDrain);
     this.queueActionDrainPromise = next.then(() => 0, () => 0);
     return next;
+  }
+
+  #resolveWorkspaceActionChatId(ws, st) {
+    if (st?.activeTurn?.chatId !== undefined && st?.activeTurn?.chatId !== null && String(st.activeTurn.chatId).trim() !== '') {
+      return st.activeTurn.chatId;
+    }
+    const promptMap = this.activePromptMessagesByWs.get(ws.id);
+    if (promptMap && promptMap.size > 0) {
+      const entries = Array.from(promptMap.values());
+      const latest = entries[entries.length - 1];
+      if (latest?.chatId) return latest.chatId;
+    }
+    return this.#resolveStartupQueueChatId(ws, st);
+  }
+
+  async executeExternalTurnAction(wsId, payload = {}) {
+    const rawWsId = String(wsId || '').trim();
+    if (!rawWsId) return { ok: false, reason: 'missing_workspace_id' };
+
+    const lowerWsId = rawWsId.toLowerCase();
+    const configuredWorkspaces = this.configStore.config?.workspaces || [];
+    const ws =
+      this.getWorkspace(rawWsId) ||
+      configuredWorkspaces.find(
+        (w) =>
+          w?.id?.toLowerCase() === lowerWsId ||
+          w?.path?.toLowerCase().endsWith('/' + lowerWsId)
+      );
+    if (!ws) return { ok: false, reason: 'workspace_not_found' };
+
+    const st = this.configStore.getWorkspaceState(ws.id);
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const chatId = payload.chatId || this.#resolveWorkspaceActionChatId(ws, st);
+    const subAction = String(payload.subAction || '').trim().toLowerCase();
+
+    switch (subAction) {
+      case 'stop_agent': {
+        this.log('agent', `Stopping active turn from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.#stopAgentForWorkspace(chatId, ws.id, st.activeTurn?.statusMessageId || null);
+        return { ok: true, subAction };
+      }
+
+      case 'commit_yes': {
+        const customBranch = String(payload.branch || '').trim();
+        this.log('agent', `Approved commit from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleCommitYes(chatId, ws.id, customBranch);
+        return { ok: true, subAction };
+      }
+
+      case 'commit_no': {
+        this.log('agent', `Discarded uncommitted changes from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleCommitNo(chatId, ws.id);
+        return { ok: true, subAction };
+      }
+
+      case 'add_fix': {
+        const fixText = String(payload.text || '').trim();
+        if (!fixText) return { ok: false, reason: 'empty_fix_text' };
+        if (
+          st.phase !== 'AWAITING_COMMIT_CHOICE' &&
+          st.phase !== 'AWAITING_FIX_PROMPT' &&
+          st.phase !== 'AWAITING_CUSTOM_BRANCH' &&
+          st.phase !== 'AWAITING_OK_OR_REVERT'
+        ) {
+          return { ok: false, reason: `invalid_phase_${st.phase}` };
+        }
+
+        await this.clearWorkspacePromptButtons(ws.id);
+        const preview = fixText.length > 280 ? `${fixText.slice(0, 277)}…` : fixText;
+        this.log('agent', `Added sub-fix prompt from MAC App in workspace "${wsLabel}": ${preview}`, wsLabel);
+
+        if (chatId) {
+          await this.telegram
+            .sendMessage({
+              chatId,
+              text:
+                `➕ <b>Fix added in ${escapeHtml(wsLabel)}:</b>\n` +
+                `<i>"${escapeHtml(preview)}"</i>`
+            })
+            .catch(() => {});
+        }
+
+        if (st.phase === 'AWAITING_OK_OR_REVERT') {
+          st.baselineSnapshots = await snapshotWorkspaceRepos(ws.repos || []);
+        }
+        st.phase = 'AWAITING_FIX_PROMPT';
+        await this.configStore.saveState();
+        await this.handleFixPromptSubmitted(chatId, ws, fixText, st.activeTurn?.user || '');
+        return { ok: true, subAction };
+      }
+
+      case 'retry_push': {
+        this.log('agent', `Retrying git push from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRetryGitPush(chatId, ws.id);
+        return { ok: true, subAction };
+      }
+
+      case 'jenkins_yes': {
+        this.log('jenkins', `Triggered Jenkins deploy from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRunJenkinsChoice(chatId, ws.id, true, { isAfterRevert: false, mode: 'matched' });
+        return { ok: true, subAction };
+      }
+
+      case 'jenkins_all': {
+        this.log('jenkins', `Triggered all Jenkins jobs from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRunJenkinsChoice(chatId, ws.id, true, { isAfterRevert: false, mode: 'all' });
+        return { ok: true, subAction };
+      }
+
+      case 'jenkins_no': {
+        this.log('jenkins', `Skipped Jenkins deploy from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRunJenkinsChoice(chatId, ws.id, false, { isAfterRevert: false });
+        return { ok: true, subAction };
+      }
+
+      case 'revert_jenkins_yes': {
+        this.log('jenkins', `Triggered rollback Jenkins deploy from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRunJenkinsChoice(chatId, ws.id, true, { isAfterRevert: true, mode: 'matched' });
+        return { ok: true, subAction };
+      }
+
+      case 'revert_jenkins_all': {
+        this.log('jenkins', `Triggered all rollback Jenkins jobs from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRunJenkinsChoice(chatId, ws.id, true, { isAfterRevert: true, mode: 'all' });
+        return { ok: true, subAction };
+      }
+
+      case 'revert_jenkins_no': {
+        this.log('jenkins', `Skipped rollback Jenkins deploy from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRunJenkinsChoice(chatId, ws.id, false, { isAfterRevert: true });
+        return { ok: true, subAction };
+      }
+
+      case 'ok_prod': {
+        this.log('jenkins', `Triggered production deploy from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleOkDeployProd(chatId, ws.id);
+        return { ok: true, subAction };
+      }
+
+      case 'ok_yes': {
+        this.log('agent', `Confirmed turn from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleOkConfirm(chatId, ws.id);
+        return { ok: true, subAction };
+      }
+
+      case 'ok_revert': {
+        this.log('agent', `Reverting bad commit from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleRevertBadCommit(chatId, ws.id);
+        return { ok: true, subAction };
+      }
+
+      case 'fix_error': {
+        this.log('agent', `Triggered AI build-error fix from MAC App in workspace "${wsLabel}"`, wsLabel);
+        await this.clearWorkspacePromptButtons(ws.id);
+        await this.handleFixJenkinsError(chatId, ws.id);
+        return { ok: true, subAction };
+      }
+
+      default:
+        return { ok: false, reason: `unknown_sub_action_${subAction}` };
+    }
   }
 
   async #executeNextQueuedMessage(chatId, ws, st, { reason = 'skipping_jenkins' } = {}) {
@@ -4262,6 +4448,9 @@ export class BotController {
 
     if (isAddFix && st.activeTurn) {
       st.activeTurn.fixPrompt = promptText;
+      if (chatId) {
+        st.activeTurn.chatId = chatId;
+      }
       if (promptText) {
         st.activeTurn.prompt = `${st.activeTurn.prompt}\n[Fix]: ${promptText}`;
       }
@@ -4296,6 +4485,7 @@ export class BotController {
         builds: [],
         rollbackBuilds: [],
         queueInfo: queueInfo || null,
+        chatId: chatId || null,
         userMessageId: replyToMessageId || null,
         statusMessageId: null
       };
