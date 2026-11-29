@@ -281,14 +281,10 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                                 isFirst: index == 0,
                                 isLast: index == filteredItems.count - 1,
                                 isMessageExpanded: vm.expandedItemIds.contains(item.id),
-                                isFilesExpanded: vm.expandedFileItemIds.contains(item.id),
                                 isEditing: item.isQueued && vm.editingItemId == item.id,
                                 editingText: $vm.editingDraftText,
                                 onToggleMessageExpand: {
                                     vm.toggleMessageExpand(item.id)
-                                },
-                                onToggleFilesExpand: {
-                                    vm.toggleFilesExpand(item.id)
                                 },
                                 onViewFile: { file in
                                     vm.openMessageFilesPreview(item: item, workspace: workspace, initialPath: file)
@@ -591,11 +587,9 @@ private struct TimelineItemRow: View {
     let isFirst: Bool
     let isLast: Bool
     let isMessageExpanded: Bool
-    let isFilesExpanded: Bool
     let isEditing: Bool
     @Binding var editingText: String
     let onToggleMessageExpand: () -> Void
-    let onToggleFilesExpand: () -> Void
     let onViewFile: (String) -> Void
     let onStartEditQueued: () -> Void
     let onCancelEditQueued: () -> Void
@@ -860,91 +854,44 @@ private struct TimelineItemRow: View {
                                 .foregroundColor(.secondary)
 
                             Spacer()
-
-                            Button {
-                                if let firstMod = item.files.first {
-                                    onViewFile(firstMod)
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "eye")
-                                        .font(.system(size: 9.5))
-                                    Text("View All")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(.accentColor)
-                            }
-                            .buttonStyle(.plain)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .help("Browse all modified files in viewer")
-
-                            if item.files.count > 3 {
-                                Text("•")
-                                    .foregroundColor(.secondary.opacity(0.5))
-
-                                Button {
-                                    onToggleFilesExpand()
-                                } label: {
-                                    Text(isFilesExpanded ? "Show fewer" : "Show all \(item.files.count) files")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .lineLimit(1)
-                                        .foregroundColor(.accentColor)
-                                }
-                                .buttonStyle(.plain)
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
                         }
 
-                        let displayedFiles = isFilesExpanded ? item.files : Array(item.files.prefix(3))
                         VStack(alignment: .leading, spacing: 3) {
-                            ForEach(displayedFiles, id: \.self) { file in
-                                HStack(spacing: 6) {
-                                    Image(systemName: fileIcon(for: file))
-                                        .font(.system(size: 9.5))
-                                        .foregroundColor(.secondary)
+                            ForEach(item.files, id: \.self) { file in
+                                Button {
+                                    onViewFile(file)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: fileIcon(for: file))
+                                            .font(.system(size: 9.5))
+                                            .foregroundColor(.secondary)
 
-                                    Button {
-                                        onViewFile(file)
-                                    } label: {
                                         Text(file)
                                             .font(.system(size: 11, design: .monospaced))
                                             .foregroundColor(.primary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                             .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Click to view \(file)")
 
-                                    // View file button (in-app viewer)
-                                    Button {
-                                        onViewFile(file)
-                                    } label: {
                                         HStack(spacing: 3) {
                                             Image(systemName: "eye")
-                                                .font(.system(size: 9.5))
+                                                .font(.system(size: 9))
                                             Text("View")
-                                                .font(.system(size: 10.5, weight: .medium))
+                                                .font(.system(size: 10, weight: .semibold))
                                                 .lineLimit(1)
                                         }
                                         .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2.5)
-                                        .background(Color.primary.opacity(0.06))
-                                        .cornerRadius(4)
+                                        .foregroundColor(.accentColor)
                                     }
-                                    .buttonStyle(.plain)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .help("View file diff")
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.03))
+                                    .cornerRadius(4)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.primary.opacity(0.03))
-                                .cornerRadius(4)
+                                .buttonStyle(.plain)
+                                .help("View file diff")
                             }
                         }
                     }
