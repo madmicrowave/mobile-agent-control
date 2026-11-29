@@ -1522,17 +1522,17 @@ private func testWorkHistoryStatPillsAndHoverTooltips() throws {
     let tooltipViews = collectToolTipViews(hosting).sorted {
         $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
     }
-    expect(tooltipViews.count == 4, "Expected all 4 stat pills (T, A, S, E) rendered even when counts are 0, got \(tooltipViews.count)")
+    expect(tooltipViews.count == 4, "Expected all 4 stat pills (T, S, E, A) rendered even when counts are 0, got \(tooltipViews.count)")
     let tooltips = tooltipViews.compactMap(\.toolTip)
     expect(
-        tooltips == ["Total", "Active/Queued", "Success", "Error/Failed"],
-        "Expected exact tooltips [Total, Active/Queued, Success, Error/Failed], got \(tooltips)"
+        tooltips == ["Total", "Success", "Error/Failed", "Active/Queued"],
+        "Expected exact tooltips [Total, Success, Error/Failed, Active/Queued], got \(tooltips)"
     )
     for tv in tooltipViews {
         expect(tv.bounds.width > 0 && tv.bounds.height >= 24, "Stat pill tooltip view must cover non-zero bounds: \(tv.bounds)")
     }
 
-    print("✓ Work History stat pills (T / A / S / E 0 red) & hover tooltips passed")
+    print("✓ Work History stat pills (T / S / E / A) & hover tooltips passed")
 }
 
 @MainActor

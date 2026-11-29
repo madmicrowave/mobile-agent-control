@@ -348,12 +348,12 @@ public struct WorkspaceWorkHistoryTimelineView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            // Stats pills (compact T / A / S / E with hover tooltips)
+            // Stats pills (compact T / S / E / A with hover tooltips)
             HStack(spacing: 6) {
                 statPill(short: "T", full: "Total", count: vm.items.count, color: .secondary)
-                statPill(short: "A", full: "Active/Queued", count: activeCount, color: .blue)
                 statPill(short: "S", full: "Success", count: successCount, color: .green)
                 statPill(short: "E", full: "Error/Failed", count: failedCount, color: .red)
+                statPill(short: "A", full: "Active/Queued", count: activeCount, color: .blue)
             }
             .lineLimit(1)
             .fixedSize()
