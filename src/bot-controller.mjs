@@ -1787,8 +1787,18 @@ export class BotController {
       waitingCount
     });
 
-    if (st.activeTurn && !st.deployingTurn) {
-      st.deployingTurn = st.activeTurn;
+    const isJenkinsCurrentlyRunning = Boolean(
+      st.runningJenkins ||
+      st.phase === 'RUNNING_JENKINS' ||
+      st.phase === 'RUNNING_PROD_JENKINS' ||
+      st.phase === 'RUNNING_REVERT_JENKINS'
+    );
+    if (isJenkinsCurrentlyRunning) {
+      if (st.activeTurn && !st.deployingTurn) {
+        st.deployingTurn = st.activeTurn;
+      }
+    } else {
+      st.deployingTurn = null;
     }
     st.activeTurn = null;
     st.baselineSnapshots = null;
@@ -5416,6 +5426,19 @@ export class BotController {
     });
 
     if (st.messageQueue && st.messageQueue.length > 0) {
+      if (st.activeTurn) {
+        this.#recordHistory(st, {
+          id: st.activeTurn.id,
+          createdAt: st.activeTurn.createdAt,
+          finishedAt: this.nowProvider().toISOString(),
+          prompt: st.activeTurn.prompt,
+          user: st.activeTurn.user || 'User',
+          commits,
+          files: st.activeTurn.files,
+          attachments: st.activeTurn.attachments,
+          outcome: 'CONFIRMED'
+        });
+      }
       await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'skipping_jenkins' });
       return;
     }

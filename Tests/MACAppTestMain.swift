@@ -1812,6 +1812,138 @@ private func testWorkHistoryLiveQueuedAndWorkingTimers() throws {
     print("✓ Work History live ticking queued & working timers passed")
 }
 
+private func testWorkHistoryStrictChronologicalOrderingAndConcurrency() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mac-history-order-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    // Deliberately include shuffled timestamps, equal finishedAt tie-breaking, duplicate turn ID (older NO_CHANGES vs newer CONFIRMED),
+    // missing finishedAt fallback, queued messages, and active working message
+    let stateJSON = """
+    {
+      "workspaces": {
+        "mac-os": {
+          "phase": "RUNNING_AGENT",
+          "activeTurn": {
+            "id": "turn-1795956000000-active",
+            "createdAt": "2026-11-29T14:40:00.000Z",
+            "prompt": "Active running message",
+            "user": "@maksimsge"
+          },
+          "messageQueue": [
+            {
+              "id": "q-1",
+              "queueNumber": 1,
+              "text": "Queued first",
+              "user": "@maksimsge",
+              "queuedAt": "2026-11-29T14:41:00.000Z"
+            },
+            {
+              "id": "q-2",
+              "queueNumber": 2,
+              "text": "Queued second",
+              "user": "@maksimsge",
+              "queuedAt": "2026-11-29T14:42:00.000Z"
+            }
+          ],
+          "history": [
+            {
+              "id": "turn-1795900000000-oldest",
+              "createdAt": "2026-11-28T08:00:00.000Z",
+              "finishedAt": "2026-11-28T08:05:00.000Z",
+              "prompt": "Oldest success",
+              "user": "@maksimsge",
+              "outcome": "CONFIRMED"
+            },
+            {
+              "id": "turn-1795940000000-newest",
+              "createdAt": "2026-11-29T13:50:00.000Z",
+              "finishedAt": "2026-11-29T13:55:00.000Z",
+              "prompt": "Last processed success",
+              "user": "@maksimsge",
+              "outcome": "CONFIRMED"
+            },
+            {
+              "id": "turn-1795920000000-dup",
+              "createdAt": "2026-11-29T10:00:00.000Z",
+              "finishedAt": "2026-11-29T10:02:00.000Z",
+              "prompt": "Duplicate turn stale",
+              "user": "@maksimsge",
+              "outcome": "NO_CHANGES"
+            },
+            {
+              "id": "turn-1795920000000-dup",
+              "createdAt": "2026-11-29T10:00:00.000Z",
+              "finishedAt": "2026-11-29T10:15:00.000Z",
+              "prompt": "Duplicate turn finalized",
+              "user": "@maksimsge",
+              "outcome": "CONFIRMED"
+            },
+            {
+              "id": "turn-1795930000000-tie-earlier",
+              "createdAt": "2026-11-29T12:00:00.000Z",
+              "finishedAt": "2026-11-29T12:10:00.000Z",
+              "prompt": "Same-second earlier success",
+              "user": "@maksimsge",
+              "outcome": "CONFIRMED"
+            },
+            {
+              "id": "turn-1795930000001-tie-later",
+              "createdAt": "2026-11-29T12:01:00.000Z",
+              "finishedAt": "2026-11-29T12:10:00.000Z",
+              "prompt": "Same-second later success",
+              "user": "@maksimsge",
+              "outcome": "CONFIRMED"
+            }
+          ]
+        }
+      }
+    }
+    """
+    try stateJSON.write(to: tempDir.appendingPathComponent("state.json"), atomically: true, encoding: .utf8)
+    let ws = MACWorkspace(id: "mac-os", label: "MAC OS", path: tempDir.path)
+
+    let expectedPrompts = [
+        "Queued second",
+        "Queued first",
+        "Active running message",
+        "Last processed success",
+        "Same-second later success",
+        "Same-second earlier success",
+        "Duplicate turn finalized",
+        "Oldest success"
+    ]
+
+    let singleLoaded = MACWorkspaceTimelineReader.loadTimeline(workspace: ws, dataDir: tempDir)
+    expect(
+        singleLoaded.map(\.message) == expectedPrompts,
+        "Expected strict [queued -> active -> last processed -> oldest] order, got \(singleLoaded.map(\.message))"
+    )
+    expect(singleLoaded[6].resultLabel == "Success", "Latest finalized duplicate turn must win over older NO_CHANGES")
+
+    // Hammer loadTimeline concurrently across 16 background threads to prove thread-safe date parsing & deterministic sort
+    let group = DispatchGroup()
+    let resultsLock = NSLock()
+    var mismatches = 0
+    for _ in 0..<24 {
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let concurrentItems = MACWorkspaceTimelineReader.loadTimeline(workspace: ws, dataDir: tempDir)
+            if concurrentItems.map(\.message) != expectedPrompts {
+                resultsLock.lock()
+                mismatches += 1
+                resultsLock.unlock()
+            }
+            group.leave()
+        }
+    }
+    group.wait()
+    expect(mismatches == 0, "Expected 0 concurrent date-parsing/sorting mismatches across 24 parallel loads, got \(mismatches)")
+
+    print("✓ Work History strict [queued -> active -> last processed -> oldest] ordering & thread safety passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1829,6 +1961,7 @@ struct MACAppTests {
             try testSleepPreventerAndLaunchAgent()
             try testLogbookWorkspaceBadgeExtractionWithEmbeddedCodeTags()
             try testWorkHistoryLiveQueuedAndWorkingTimers()
+            try testWorkHistoryStrictChronologicalOrderingAndConcurrency()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()

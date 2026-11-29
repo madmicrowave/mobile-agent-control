@@ -25,6 +25,7 @@ public final class WorkspaceTimelineVM: ObservableObject {
     @Published public var editingDraftText: String = ""
     public let liveClock = WorkspaceLiveClock()
     public var lastStateModDate: Date?
+    public var reloadGeneration: UInt64 = 0
 
     public init() {
         let stored = UserDefaults.standard.integer(forKey: "MACWorkHistoryLimit")
@@ -272,40 +273,24 @@ public struct WorkspaceWorkHistoryTimelineView: View {
                 .padding(.vertical, 40)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
-                            TimelineItemRow(
-                                item: item,
-                                workspace: workspace,
-                                liveClock: vm.liveClock,
-                                isFirst: index == 0,
-                                isLast: index == filteredItems.count - 1,
-                                isMessageExpanded: vm.expandedItemIds.contains(item.id),
-                                isEditing: item.isQueued && vm.editingItemId == item.id,
-                                editingText: $vm.editingDraftText,
-                                onToggleMessageExpand: {
-                                    vm.toggleMessageExpand(item.id)
-                                },
-                                onViewFile: { file in
-                                    vm.openMessageFilesPreview(item: item, workspace: workspace, initialPath: file)
-                                },
-                                onStartEditQueued: {
-                                    vm.beginEditingQueuedItem(item)
-                                },
-                                onCancelEditQueued: {
-                                    vm.cancelEditingQueuedItem()
-                                },
-                                onSaveEditQueued: {
-                                    vm.saveEditedQueuedItem(workspace: workspace, dataDir: dataDir)
-                                },
-                                onDeleteQueued: {
-                                    vm.deleteQueuedItem(item, workspace: workspace, dataDir: dataDir)
-                                }
-                            )
+                    let rows = filteredItems
+                    if rows.count <= 200 {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.renderIdentity) { index, item in
+                                timelineRowView(item: item, index: index, totalCount: rows.count)
+                            }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 24)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.element.renderIdentity) { index, item in
+                                timelineRowView(item: item, index: index, totalCount: rows.count)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 24)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 24)
                 }
             }
         }
@@ -541,15 +526,49 @@ public struct WorkspaceWorkHistoryTimelineView: View {
         }
     }
 
+    private func timelineRowView(item: MACTimelineItem, index: Int, totalCount: Int) -> some View {
+        TimelineItemRow(
+            item: item,
+            workspace: workspace,
+            liveClock: vm.liveClock,
+            isFirst: index == 0,
+            isLast: index == totalCount - 1,
+            isMessageExpanded: vm.expandedItemIds.contains(item.id),
+            isEditing: item.isQueued && vm.editingItemId == item.id,
+            editingText: $vm.editingDraftText,
+            onToggleMessageExpand: {
+                vm.toggleMessageExpand(item.id)
+            },
+            onViewFile: { file in
+                vm.openMessageFilesPreview(item: item, workspace: workspace, initialPath: file)
+            },
+            onStartEditQueued: {
+                vm.beginEditingQueuedItem(item)
+            },
+            onCancelEditQueued: {
+                vm.cancelEditingQueuedItem()
+            },
+            onSaveEditQueued: {
+                vm.saveEditedQueuedItem(workspace: workspace, dataDir: dataDir)
+            },
+            onDeleteQueued: {
+                vm.deleteQueuedItem(item, workspace: workspace, dataDir: dataDir)
+            }
+        )
+    }
+
     private func reloadTimeline(silent: Bool = false) {
         if !silent {
             vm.isReloading = true
         }
+        vm.reloadGeneration &+= 1
+        let expectedGeneration = vm.reloadGeneration
         let limit = vm.historyLimit
         let capturedModDate = currentStateFileModDate()
         DispatchQueue.global(qos: .userInitiated).async {
             let loaded = MACWorkspaceTimelineReader.loadTimeline(workspace: workspace, dataDir: dataDir, limit: limit)
             DispatchQueue.main.async {
+                guard self.vm.reloadGeneration == expectedGeneration else { return }
                 if let activeEditId = self.vm.editingItemId,
                    !loaded.contains(where: { $0.id == activeEditId && $0.isQueued }) {
                     self.vm.cancelEditingQueuedItem()

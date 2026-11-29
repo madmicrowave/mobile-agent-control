@@ -106,6 +106,17 @@ public struct MACTimelineItem: Identifiable, Equatable {
         }
     }
 
+    public var renderIdentity: String {
+        switch status {
+        case .queued(let pos):
+            return "0-queued-\(pos):\(id)"
+        case .working:
+            return "1-working:\(id)"
+        case .success, .failed, .discarded:
+            return "2-history:\(id)"
+        }
+    }
+
     public func liveElapsedTime(now: Date) -> String {
         switch status {
         case .working:
@@ -153,6 +164,8 @@ public struct MACTimelineItem: Identifiable, Equatable {
 }
 
 public enum MACWorkspaceTimelineReader {
+    private static let dateParserLock = NSLock()
+
     private static let isoFormatterWithFraction: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -165,9 +178,41 @@ public enum MACWorkspaceTimelineReader {
         return f
     }()
 
+    private static let localIsoFormatterWithFraction: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS"
+        return f
+    }()
+
+    private static let localIsoFormatterStandard: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return f
+    }()
+
     public static func parseDate(_ string: String?) -> Date? {
         guard let s = string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-        return isoFormatterWithFraction.date(from: s) ?? isoFormatterStandard.date(from: s)
+        dateParserLock.lock()
+        defer { dateParserLock.unlock() }
+        return isoFormatterWithFraction.date(from: s)
+            ?? isoFormatterStandard.date(from: s)
+            ?? localIsoFormatterWithFraction.date(from: s)
+            ?? localIsoFormatterStandard.date(from: s)
+    }
+
+    public static func parseDateFromTurnId(_ id: String?) -> Date? {
+        guard let raw = id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let parts = raw.split(whereSeparator: { $0 == "-" || $0 == "_" })
+        for part in parts where part.count >= 12 && part.count <= 15 {
+            if let ms = Int64(part), ms > 1_500_000_000_000 && ms < 4_100_000_000_000 {
+                return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+            }
+        }
+        return nil
     }
 
     public static func formatRelativeDate(_ date: Date?) -> String {
@@ -278,11 +323,12 @@ public enum MACWorkspaceTimelineReader {
         let targetPath = workspace.path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let targetBase = URL(fileURLWithPath: workspace.path).lastPathComponent.lowercased()
 
-        var matchedWorkspaceDicts: [[String: Any]] = []
+        var exactWorkspaceDicts: [[String: Any]] = []
+        var aliasWorkspaceDicts: [[String: Any]] = []
         var seenKeys = Set<String>()
 
-        for (key, val) in workspacesDict {
-            guard let dict = val as? [String: Any] else { continue }
+        for key in workspacesDict.keys.sorted() {
+            guard let dict = workspacesDict[key] as? [String: Any] else { continue }
             let lowerKey = key.lowercased()
             let isExact = lowerKey == targetId
             let isPathMatch = !targetPath.isEmpty && (targetPath.hasSuffix("/" + lowerKey) || targetBase == lowerKey)
@@ -290,14 +336,20 @@ public enum MACWorkspaceTimelineReader {
 
             if isExact || isPathMatch || isSlugMatch {
                 if seenKeys.insert(lowerKey).inserted {
-                    matchedWorkspaceDicts.append(dict)
+                    if isExact {
+                        exactWorkspaceDicts.append(dict)
+                    } else {
+                        aliasWorkspaceDicts.append(dict)
+                    }
                 }
             }
         }
 
+        var matchedWorkspaceDicts = exactWorkspaceDicts + aliasWorkspaceDicts
         if matchedWorkspaceDicts.isEmpty, let exact = workspacesDict[workspace.id] as? [String: Any] {
             matchedWorkspaceDicts.append(exact)
         }
+        let liveSourceDicts = exactWorkspaceDicts.isEmpty ? matchedWorkspaceDicts : exactWorkspaceDicts
 
         // Helper to check if a user string is a real username (not nil, empty, or generic "User" / "User (...)")
         func isRealUsername(_ u: String?) -> Bool {
@@ -398,9 +450,16 @@ public enum MACWorkspaceTimelineReader {
             return fallbackUser
         }
 
-        var workingItems: [MACTimelineItem] = []
-        var queuedItems: [MACTimelineItem] = []
-        var historyItems: [MACTimelineItem] = []
+        struct RankedTimelineItem {
+            let item: MACTimelineItem
+            let primaryDate: Date?
+            let secondaryDate: Date?
+            let sequenceOrder: Int
+        }
+
+        var workingItems: [RankedTimelineItem] = []
+        var queuedItems: [RankedTimelineItem] = []
+        var historyItems: [RankedTimelineItem] = []
         var seenTurnIds = Set<String>()
 
         let uploadsDir = dataDir.appendingPathComponent("uploads", isDirectory: true)
@@ -487,14 +546,16 @@ public enum MACWorkspaceTimelineReader {
         }
         var claimedLegacyUploadPaths = Set<String>()
 
-        for wsObj in matchedWorkspaceDicts {
+        var workingSeq = 0
+        var queuedSeq = 0
+        for wsObj in liveSourceDicts {
             // 1. Currently working on message (activeTurn)
             if let activeTurn = wsObj["activeTurn"] as? [String: Any] {
                 let turnId = activeTurn["id"] as? String ?? "active-\(UUID().uuidString)"
                 if seenTurnIds.insert(turnId).inserted {
                     let prompt = (activeTurn["prompt"] as? String ?? activeTurn["promptText"] as? String ?? "(Running Agent Task)").trimmingCharacters(in: .whitespacesAndNewlines)
                     let user = resolveUser(activeTurn["user"] as? String ?? activeTurn["userName"] as? String)
-                    let createdDate = parseDate(activeTurn["createdAt"] as? String)
+                    let createdDate = parseDate(activeTurn["createdAt"] as? String) ?? parseDateFromTurnId(turnId)
                     let elapsed = formatLiveDuration(from: createdDate, to: Date()) + " (running)"
 
                     var files: [String] = []
@@ -533,33 +594,39 @@ public enum MACWorkspaceTimelineReader {
                         claimedLegacyUploadPaths.insert(att.path)
                     }
 
-                    workingItems.append(MACTimelineItem(
-                        id: turnId,
-                        status: .working,
-                        user: user,
-                        message: prompt,
-                        files: Array(NSOrderedSet(array: files)) as? [String] ?? files,
-                        attachments: attachments,
-                        date: createdDate,
-                        formattedDate: formatRelativeDate(createdDate),
-                        resultLabel: "Working...",
-                        isSuccess: true,
-                        elapsedTime: elapsed,
-                        commits: commits,
-                        outcome: "WORKING"
+                    workingItems.append(RankedTimelineItem(
+                        item: MACTimelineItem(
+                            id: turnId,
+                            status: .working,
+                            user: user,
+                            message: prompt,
+                            files: Array(NSOrderedSet(array: files)) as? [String] ?? files,
+                            attachments: attachments,
+                            date: createdDate,
+                            formattedDate: formatRelativeDate(createdDate),
+                            resultLabel: "Working...",
+                            isSuccess: true,
+                            elapsedTime: elapsed,
+                            commits: commits,
+                            outcome: "WORKING"
+                        ),
+                        primaryDate: createdDate,
+                        secondaryDate: createdDate,
+                        sequenceOrder: workingSeq
                     ))
+                    workingSeq += 1
                 }
             }
 
             // 2. Queued messages (messageQueue)
             if let queue = wsObj["messageQueue"] as? [[String: Any]] {
-                for entry in queue {
+                for (qIndex, entry) in queue.enumerated() {
                     let qId = entry["id"] as? String ?? UUID().uuidString
                     if seenTurnIds.insert(qId).inserted {
-                        let qPos = entry["queueNumber"] as? Int ?? (queuedItems.count + 1)
+                        let qPos = entry["queueNumber"] as? Int ?? (qIndex + 1)
                         let text = (entry["text"] as? String ?? "(Queued Message)").trimmingCharacters(in: .whitespacesAndNewlines)
                         let user = resolveUser(entry["user"] as? String ?? entry["userName"] as? String)
-                        let queuedDate = parseDate(entry["queuedAt"] as? String)
+                        let queuedDate = parseDate(entry["queuedAt"] as? String) ?? parseDateFromTurnId(qId)
                         let elapsed = "waiting " + formatLiveDuration(from: queuedDate, to: Date())
                         let attachments = parseAttachments([entry["attachments"], entry["photos"]])
                         for att in attachments {
@@ -569,36 +636,47 @@ public enum MACWorkspaceTimelineReader {
                         let editedAtRaw = (entry["editedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                         let isEdited = (editedAtRaw?.isEmpty == false)
 
-                        queuedItems.append(MACTimelineItem(
-                            id: qId,
-                            status: .queued(qPos),
-                            user: user,
-                            message: text,
-                            files: qFiles,
-                            attachments: attachments,
-                            date: queuedDate,
-                            formattedDate: formatRelativeDate(queuedDate),
-                            resultLabel: "Queued (#\(qPos))",
-                            isSuccess: true,
-                            elapsedTime: elapsed,
-                            commits: [],
-                            outcome: "QUEUED",
-                            isEdited: isEdited
+                        queuedItems.append(RankedTimelineItem(
+                            item: MACTimelineItem(
+                                id: qId,
+                                status: .queued(qPos),
+                                user: user,
+                                message: text,
+                                files: qFiles,
+                                attachments: attachments,
+                                date: queuedDate,
+                                formattedDate: formatRelativeDate(queuedDate),
+                                resultLabel: "Queued (#\(qPos))",
+                                isSuccess: true,
+                                elapsedTime: elapsed,
+                                commits: [],
+                                outcome: "QUEUED",
+                                isEdited: isEdited
+                            ),
+                            primaryDate: queuedDate,
+                            secondaryDate: queuedDate,
+                            sequenceOrder: queuedSeq
                         ))
+                        queuedSeq += 1
                     }
                 }
             }
+        }
 
-            // 3. Worked messages (history)
+        // 3. Worked messages (history) — iterate newest-first per dict so latest record wins on duplicate IDs,
+        // while preserving monotonic chronological append index (`histIndex`) for strict tie-breaking.
+        for (dictIdx, wsObj) in matchedWorkspaceDicts.enumerated() {
+            let dictPriorityBase = (matchedWorkspaceDicts.count - dictIdx) * 1_000_000
             if let historyList = wsObj["history"] as? [[String: Any]] {
-                for item in historyList {
+                for (histIndex, item) in historyList.enumerated().reversed() {
                     let hId = item["id"] as? String ?? UUID().uuidString
                     if seenTurnIds.insert(hId).inserted {
                         let prompt = (item["prompt"] as? String ?? "(Task prompt)").trimmingCharacters(in: .whitespacesAndNewlines)
                         let user = resolveUser(item["user"] as? String ?? item["userName"] as? String)
                         let outcome = item["outcome"] as? String ?? "CONFIRMED"
-                        let createdDate = parseDate(item["createdAt"] as? String)
+                        let createdDate = parseDate(item["createdAt"] as? String) ?? parseDateFromTurnId(hId)
                         let finishedDate = parseDate(item["finishedAt"] as? String)
+                        let processedDate = finishedDate ?? createdDate
                         let elapsed = formatDuration(from: createdDate, to: finishedDate)
 
                         var files: [String] = []
@@ -668,54 +746,91 @@ public enum MACWorkspaceTimelineReader {
                             isSuccess = true
                         }
 
-                        historyItems.append(MACTimelineItem(
-                            id: hId,
-                            status: status,
-                            user: user,
-                            message: prompt,
-                            files: Array(NSOrderedSet(array: files)) as? [String] ?? files,
-                            attachments: attachments,
-                            date: finishedDate ?? createdDate,
-                            formattedDate: formatRelativeDate(finishedDate ?? createdDate),
-                            resultLabel: resultLabel,
-                            isSuccess: isSuccess,
-                            elapsedTime: elapsed,
-                            commits: commits,
-                            outcome: outcome
+                        historyItems.append(RankedTimelineItem(
+                            item: MACTimelineItem(
+                                id: hId,
+                                status: status,
+                                user: user,
+                                message: prompt,
+                                files: Array(NSOrderedSet(array: files)) as? [String] ?? files,
+                                attachments: attachments,
+                                date: processedDate,
+                                formattedDate: formatRelativeDate(processedDate),
+                                resultLabel: resultLabel,
+                                isSuccess: isSuccess,
+                                elapsedTime: elapsed,
+                                commits: commits,
+                                outcome: outcome
+                            ),
+                            primaryDate: processedDate,
+                            secondaryDate: createdDate,
+                            sequenceOrder: dictPriorityBase + histIndex
                         ))
                     }
                 }
             }
         }
 
-        // 1. Sort currently running items by date descending (most recent first)
-        workingItems.sort { (a, b) -> Bool in
-            guard let da = a.date, let db = b.date else { return false }
-            return da > db
+        // Strict weak total ordering helper (descending: newest/latest processed on top, oldest on bottom, nil dates last)
+        func compareOptionalDatesDescending(_ lhs: Date?, _ rhs: Date?) -> ComparisonResult {
+            switch (lhs, rhs) {
+            case let (da?, db?):
+                if da > db { return .orderedAscending }
+                if da < db { return .orderedDescending }
+                return .orderedSame
+            case (_?, nil):
+                return .orderedAscending
+            case (nil, _?):
+                return .orderedDescending
+            case (nil, nil):
+                return .orderedSame
+            }
         }
 
-        // 2. Sort queued items by date descending (latest queued message on top)
-        queuedItems.sort { (a, b) -> Bool in
-            if let da = a.date, let db = b.date, da != db {
-                return da > db
-            }
-            if case .queued(let posA) = a.status, case .queued(let posB) = b.status {
+        // 1. Sort queued items: latest queued on top
+        queuedItems.sort { a, b in
+            let primary = compareOptionalDatesDescending(a.primaryDate, b.primaryDate)
+            if primary != .orderedSame { return primary == .orderedAscending }
+            if case .queued(let posA) = a.item.status, case .queued(let posB) = b.item.status, posA != posB {
                 return posA > posB
             }
-            return false
+            if a.sequenceOrder != b.sequenceOrder {
+                return a.sequenceOrder > b.sequenceOrder
+            }
+            return a.item.id > b.item.id
         }
 
-        // 3. Sort worked messages by date descending (most recent first)
-        historyItems.sort { (a, b) -> Bool in
-            guard let da = a.date, let db = b.date else { return false }
-            return da > db
+        // 2. Sort active/working items: newest on top
+        workingItems.sort { a, b in
+            let primary = compareOptionalDatesDescending(a.primaryDate, b.primaryDate)
+            if primary != .orderedSame { return primary == .orderedAscending }
+            if a.sequenceOrder != b.sequenceOrder {
+                return a.sequenceOrder > b.sequenceOrder
+            }
+            return a.item.id > b.item.id
         }
+
+        // 3. Sort completed messages strictly: last processed on top -> oldest on bottom
+        historyItems.sort { a, b in
+            let primary = compareOptionalDatesDescending(a.primaryDate, b.primaryDate)
+            if primary != .orderedSame { return primary == .orderedAscending }
+            if a.sequenceOrder != b.sequenceOrder {
+                return a.sequenceOrder > b.sequenceOrder
+            }
+            let secondary = compareOptionalDatesDescending(a.secondaryDate, b.secondaryDate)
+            if secondary != .orderedSame { return secondary == .orderedAscending }
+            return a.item.id > b.item.id
+        }
+
+        let sortedQueued = queuedItems.map(\.item)
+        let sortedWorking = workingItems.map(\.item)
+        let sortedHistory = historyItems.map(\.item)
 
         let effectiveLimit = limit > 0 ? limit : 100
-        let limitedHistory = historyItems.count > effectiveLimit ? Array(historyItems.prefix(effectiveLimit)) : historyItems
+        let limitedHistory = sortedHistory.count > effectiveLimit ? Array(sortedHistory.prefix(effectiveLimit)) : sortedHistory
 
-        // Return ordered timeline: Queued (latest on top, will execute later) -> Currently Working -> Worked Messages (latest on top)
-        return queuedItems + workingItems + limitedHistory
+        // Return ordered timeline: Queued -> Active/Working -> Completed (last processed on top, oldest on bottom)
+        return sortedQueued + sortedWorking + limitedHistory
     }
 
     public static func resolveFilePath(file: String, workspace: MACWorkspace) -> String? {

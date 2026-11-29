@@ -4589,6 +4589,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.equal(st.messageQueue.length, 0, 'Queued message must be executed automatically');
       assert.equal(mockJenkins.triggeredBuilds.length, 1, 'Jenkins must start automatically after queue drains');
       assert.equal(st.phase, 'IDLE', 'Must auto-complete to IDLE when Jenkins succeeds');
+      assert.equal(st.deployingTurn, null, 'Must not leave stale deployingTurn after queue transition');
+      const idxTurn1 = st.history.findIndex((h) => h.prompt === 'Auto turn 1 feature');
+      const idxTurn2 = st.history.findIndex((h) => h.prompt === 'Auto turn 2 queued feature');
+      assert.ok(idxTurn1 >= 0 && idxTurn2 > idxTurn1, 'Both Turn 1 and queued Turn 2 must be recorded in chronological history order');
       assert.ok(
         mockTg.sentMessages.some((m) => /Auto-approved — Committed &amp; pushed/i.test(m.text)),
         'Expected Auto-approved commit confirmation message'
