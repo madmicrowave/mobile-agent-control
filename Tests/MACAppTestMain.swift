@@ -1159,8 +1159,21 @@ private func testLogbookMultiRowSelectionAndSmartAutoScroll() throws {
     expect(console.isAutoScrollEnabled && observedAutoScroll, "Auto-scroll initially enabled at bottom")
     expect(console.isScrolledToBottom(), "Console initially scrolled to latest log at bottom")
 
-    // Multi-row selection across multiple log rows
+    // Verify column order: 1) log type badge -> 2) workspace -> 3) log number -> 4) message text
     let fullStr = console.textView.string as NSString
+    let firstLine = fullStr.components(separatedBy: "\n").first ?? ""
+    if let badgeRange = firstLine.range(of: "AGENT"),
+       let wsRange = firstLine.range(of: "MAC OS"),
+       let numRange = firstLine.range(of: "001"),
+       let msgRange = firstLine.range(of: "Log row number 1") {
+        expect(badgeRange.lowerBound < wsRange.lowerBound, "Column 1 (log type badge) must precede Column 2 (workspace)")
+        expect(wsRange.lowerBound < numRange.lowerBound, "Column 2 (workspace) must precede Column 3 (log number)")
+        expect(numRange.lowerBound < msgRange.lowerBound, "Column 3 (log number) must precede Column 4 (message)")
+    } else {
+        expect(false, "Expected first Logbook row to contain badge, workspace, log number, and message: \(firstLine)")
+    }
+
+    // Multi-row selection across multiple log rows
     let row1Range = fullStr.range(of: "Log row number 1")
     let row4Range = fullStr.range(of: "Log row number 4")
     expect(row1Range.location != NSNotFound && row4Range.location != NSNotFound, "Expected multiple rows rendered in single NSTextView")
@@ -1200,7 +1213,31 @@ private func testLogbookMultiRowSelectionAndSmartAutoScroll() throws {
     expect(console.isAutoScrollEnabled && observedAutoScroll, "Clicking Latest re-enables autoScroll")
     expect(console.isScrolledToBottom(), "Clicking Latest scrolls console to latest log at bottom")
 
-    print("✓ Logbook multi-row selection & smart auto-scroll behavior passed")
+    // Verify vertical column alignment across mixed workspace lengths and nil-workspace rows
+    let mixedEntries: [MACLogbookConsoleEntry] = [
+        MACLogbookConsoleEntry(id: 1, badgeLabel: "MAC", badgeColor: .systemGray, lineNumber: "001", workspaceName: nil, messageText: "Alpha", messageColor: .white),
+        MACLogbookConsoleEntry(id: 2, badgeLabel: "TG", badgeColor: .systemCyan, lineNumber: "002", workspaceName: "SAI", messageText: "Beta", messageColor: .white),
+        MACLogbookConsoleEntry(id: 3, badgeLabel: "AGENT", badgeColor: .systemPurple, lineNumber: "003", workspaceName: "MAC OS", messageText: "Gamma", messageColor: .white)
+    ]
+    console.updateContent(entries: mixedEntries, emptyMessage: "Empty", scrollTrigger: 2)
+    let mixedLines = console.textView.string.components(separatedBy: "\n")
+    expect(mixedLines.count == 3, "Expected 3 mixed Logbook rows")
+    if mixedLines.count == 3 {
+        let numOffsets = [
+            mixedLines[0].distance(from: mixedLines[0].startIndex, to: mixedLines[0].range(of: "001")!.lowerBound),
+            mixedLines[1].distance(from: mixedLines[1].startIndex, to: mixedLines[1].range(of: "002")!.lowerBound),
+            mixedLines[2].distance(from: mixedLines[2].startIndex, to: mixedLines[2].range(of: "003")!.lowerBound)
+        ]
+        expect(Set(numOffsets).count == 1, "Log number column must align across nil and varying-length workspaces: \(numOffsets)")
+        let msgOffsets = [
+            mixedLines[0].distance(from: mixedLines[0].startIndex, to: mixedLines[0].range(of: "Alpha")!.lowerBound),
+            mixedLines[1].distance(from: mixedLines[1].startIndex, to: mixedLines[1].range(of: "Beta")!.lowerBound),
+            mixedLines[2].distance(from: mixedLines[2].startIndex, to: mixedLines[2].range(of: "Gamma")!.lowerBound)
+        ]
+        expect(Set(msgOffsets).count == 1, "Message text column must align across nil and varying-length workspaces: \(msgOffsets)")
+    }
+
+    print("✓ Logbook column order, alignment, multi-row selection & smart auto-scroll behavior passed")
 }
 
 @MainActor

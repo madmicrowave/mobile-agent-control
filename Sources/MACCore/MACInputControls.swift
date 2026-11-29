@@ -310,6 +310,8 @@ public final class MACLogbookConsoleContainerView: NSView {
     public var onAutoScrollChanged: ((Bool) -> Void)?
 
     private var renderedEntries: [MACLogbookConsoleEntry] = []
+    private var renderedWorkspaceColWidth: Int = 0
+    private var renderedLineNumColWidth: Int = 3
     private var renderedEmptyMessage: String? = nil
     private var lastAppliedScrollTrigger: Int = 0
     private var isProgrammaticScroll: Bool = false
@@ -460,6 +462,8 @@ public final class MACLogbookConsoleContainerView: NSView {
         if entries.isEmpty {
             if renderedEmptyMessage != emptyMessage || !renderedEntries.isEmpty {
                 renderedEntries = []
+                renderedWorkspaceColWidth = 0
+                renderedLineNumColWidth = 3
                 renderedEmptyMessage = emptyMessage
                 isProgrammaticScroll = true
                 storage.beginEditing()
@@ -475,15 +479,33 @@ public final class MACLogbookConsoleContainerView: NSView {
         let preservedScrollOrigin = scrollView.contentView.bounds.origin
         let preservedSelections = textView.selectedRanges
 
-        if entries == renderedEntries {
+        let wsColWidth = entries.reduce(0) { currentMax, entry in
+            guard let ws = Self.normalizedWorkspaceLabel(entry.workspaceName) else { return currentMax }
+            return max(currentMax, ws.count)
+        }
+        let lineNumColWidth = entries.reduce(3) { currentMax, entry in
+            max(currentMax, entry.lineNumber.count)
+        }
+
+        if entries == renderedEntries
+            && wsColWidth == renderedWorkspaceColWidth
+            && lineNumColWidth == renderedLineNumColWidth {
             if forceScrollToLatest || isAutoScrollEnabled {
                 scrollToBottom()
             }
             return
         }
 
-        // Fast incremental append when new log lines arrive without altering existing prefix
+        let rowParagraphStyle = Self.makeParagraphStyle(wsColWidth: wsColWidth, lineNumColWidth: lineNumColWidth)
+        let nlAttributes: [NSAttributedString.Key: Any] = [
+            .font: Self.messageSeparatorFont,
+            .paragraphStyle: rowParagraphStyle
+        ]
+
+        // Fast incremental append when new log lines arrive without altering existing prefix or column widths
         let canAppend = !renderedEntries.isEmpty
+            && wsColWidth == renderedWorkspaceColWidth
+            && lineNumColWidth == renderedLineNumColWidth
             && entries.count > renderedEntries.count
             && Array(entries.prefix(renderedEntries.count)) == renderedEntries
 
@@ -493,22 +515,34 @@ public final class MACLogbookConsoleContainerView: NSView {
             let added = entries.suffix(from: renderedEntries.count)
             for item in added {
                 if storage.length > 0 {
-                    storage.append(NSAttributedString(string: "\n", attributes: Self.newlineAttributes))
+                    storage.append(NSAttributedString(string: "\n", attributes: nlAttributes))
                 }
-                storage.append(Self.formatEntry(item))
+                storage.append(Self.formatEntry(
+                    item,
+                    wsColWidth: wsColWidth,
+                    lineNumColWidth: lineNumColWidth,
+                    paragraphStyle: rowParagraphStyle
+                ))
             }
         } else {
             let full = NSMutableAttributedString()
             for (idx, item) in entries.enumerated() {
                 if idx > 0 {
-                    full.append(NSAttributedString(string: "\n", attributes: Self.newlineAttributes))
+                    full.append(NSAttributedString(string: "\n", attributes: nlAttributes))
                 }
-                full.append(Self.formatEntry(item))
+                full.append(Self.formatEntry(
+                    item,
+                    wsColWidth: wsColWidth,
+                    lineNumColWidth: lineNumColWidth,
+                    paragraphStyle: rowParagraphStyle
+                ))
             }
             storage.setAttributedString(full)
         }
         storage.endEditing()
         renderedEntries = entries
+        renderedWorkspaceColWidth = wsColWidth
+        renderedLineNumColWidth = lineNumColWidth
 
         if let tc = textView.textContainer {
             textView.layoutManager?.ensureLayout(for: tc)
@@ -536,18 +570,44 @@ public final class MACLogbookConsoleContainerView: NSView {
         }
     }
 
-    private static let paragraphStyle: NSParagraphStyle = {
+    private static let badgeFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold)
+    private static let lineNumberFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+    private static let messageSeparatorFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+    private static let messageFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
+    private static let maxWorkspaceBadgeChars: Int = 18
+
+    private static func normalizedWorkspaceLabel(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.count > maxWorkspaceBadgeChars {
+            return String(trimmed.prefix(maxWorkspaceBadgeChars - 1)) + "…"
+        }
+        return trimmed
+    }
+
+    private static func makeParagraphStyle(wsColWidth: Int, lineNumColWidth: Int) -> NSParagraphStyle {
+        let prefix = NSMutableAttributedString()
+        let badgeChars = 9 + (wsColWidth > 0 ? (wsColWidth + 4) : 0)
+        prefix.append(NSAttributedString(
+            string: String(repeating: "M", count: badgeChars),
+            attributes: [.font: badgeFont]
+        ))
+        prefix.append(NSAttributedString(
+            string: String(repeating: "0", count: 2 + lineNumColWidth),
+            attributes: [.font: lineNumberFont]
+        ))
+        prefix.append(NSAttributedString(
+            string: "MM",
+            attributes: [.font: messageSeparatorFont]
+        ))
+
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 2.5
         p.paragraphSpacing = 3.0
-        p.headIndent = 108.0
+        p.headIndent = ceil(prefix.size().width)
         return p
-    }()
-
-    private static let newlineAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
-        .paragraphStyle: paragraphStyle
-    ]
+    }
 
     private static func makeEmptyAttributedString(_ text: String) -> NSAttributedString {
         NSAttributedString(
@@ -559,11 +619,15 @@ public final class MACLogbookConsoleContainerView: NSView {
         )
     }
 
-    private static func formatEntry(_ item: MACLogbookConsoleEntry) -> NSAttributedString {
+    private static func formatEntry(
+        _ item: MACLogbookConsoleEntry,
+        wsColWidth: Int,
+        lineNumColWidth: Int,
+        paragraphStyle: NSParagraphStyle
+    ) -> NSAttributedString {
         let line = NSMutableAttributedString()
-        let basePara = paragraphStyle
 
-        // 1. Source Badge Pill (fixed 7-char inner width so columns align cleanly across multi-row copy)
+        // 1. Log Type Badge Pill (fixed 7-char inner width so columns align cleanly across multi-row copy)
         let trimmedBadge = String(item.badgeLabel.prefix(7))
         let padCount = max(0, 7 - trimmedBadge.count)
         let leftPad = padCount / 2
@@ -572,53 +636,74 @@ public final class MACLogbookConsoleContainerView: NSView {
         line.append(NSAttributedString(
             string: badgeStr,
             attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold),
+                .font: badgeFont,
                 .foregroundColor: NSColor.white,
                 .backgroundColor: item.badgeColor.withAlphaComponent(0.85),
-                .paragraphStyle: basePara
+                .paragraphStyle: paragraphStyle
             ]
         ))
 
-        // 2. Line Number
-        let numPadded = item.lineNumber.count < 5
-            ? String(repeating: " ", count: 5 - item.lineNumber.count) + item.lineNumber
-            : item.lineNumber
-        line.append(NSAttributedString(
-            string: " " + numPadded + "  ",
-            attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
-                .foregroundColor: NSColor(calibratedWhite: 0.58, alpha: 1.0),
-                .paragraphStyle: basePara
-            ]
-        ))
-
-        // 3. Optional Workspace Badge
-        if let ws = item.workspaceName, !ws.isEmpty {
-            line.append(NSAttributedString(
-                string: " \(ws) ",
-                attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold),
-                    .foregroundColor: NSColor.white,
-                    .backgroundColor: NSColor(calibratedRed: 0.18, green: 0.48, blue: 0.88, alpha: 0.90),
-                    .paragraphStyle: basePara
-                ]
-            ))
+        // 2. Workspace Badge Column (aligned across rows when any workspace is present)
+        if wsColWidth > 0 {
             line.append(NSAttributedString(
                 string: "  ",
                 attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
-                    .paragraphStyle: basePara
+                    .font: badgeFont,
+                    .paragraphStyle: paragraphStyle
                 ]
             ))
+            if let ws = normalizedWorkspaceLabel(item.workspaceName) {
+                let wsPad = max(0, wsColWidth - ws.count)
+                let wsLeft = wsPad / 2
+                let wsRight = wsPad - wsLeft
+                let wsBadgeStr = " " + String(repeating: " ", count: wsLeft) + ws + String(repeating: " ", count: wsRight) + " "
+                line.append(NSAttributedString(
+                    string: wsBadgeStr,
+                    attributes: [
+                        .font: badgeFont,
+                        .foregroundColor: NSColor.white,
+                        .backgroundColor: NSColor(calibratedRed: 0.18, green: 0.48, blue: 0.88, alpha: 0.90),
+                        .paragraphStyle: paragraphStyle
+                    ]
+                ))
+            } else {
+                line.append(NSAttributedString(
+                    string: String(repeating: " ", count: wsColWidth + 2),
+                    attributes: [
+                        .font: badgeFont,
+                        .paragraphStyle: paragraphStyle
+                    ]
+                ))
+            }
         }
+
+        // 3. Log Number Column
+        let numPadded = item.lineNumber.count < lineNumColWidth
+            ? String(repeating: " ", count: lineNumColWidth - item.lineNumber.count) + item.lineNumber
+            : item.lineNumber
+        line.append(NSAttributedString(
+            string: "  " + numPadded,
+            attributes: [
+                .font: lineNumberFont,
+                .foregroundColor: NSColor(calibratedWhite: 0.58, alpha: 1.0),
+                .paragraphStyle: paragraphStyle
+            ]
+        ))
 
         // 4. Message Text
         line.append(NSAttributedString(
+            string: "  ",
+            attributes: [
+                .font: messageSeparatorFont,
+                .paragraphStyle: paragraphStyle
+            ]
+        ))
+        line.append(NSAttributedString(
             string: item.messageText,
             attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium),
+                .font: messageFont,
                 .foregroundColor: item.messageColor,
-                .paragraphStyle: basePara
+                .paragraphStyle: paragraphStyle
             ]
         ))
 
