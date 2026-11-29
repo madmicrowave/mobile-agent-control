@@ -576,65 +576,18 @@ public struct MACSettingsRootView: View {
 private final class GeneralTabVM: ObservableObject {
     private var isSyncing: Bool = false
     private var cancellables = Set<AnyCancellable>()
-    private var resetGeneralSaveWorkItem: DispatchWorkItem?
-    private var resetAiSaveWorkItem: DispatchWorkItem?
-    private var resetTelegramSaveWorkItem: DispatchWorkItem?
-    private var resetCiSaveWorkItem: DispatchWorkItem?
     var onAutoSave: (() -> Void)?
 
-    @Published var isSavingGeneral: Bool = false
-    @Published var isSavingAi: Bool = false
-    @Published var isSavingTelegram: Bool = false
-    @Published var isSavingCi: Bool = false
-
     init() {
-        let ciStream = Publishers.Merge4(
-            $jenkinsDraft.dropFirst().map { _ in () },
-            $timeoutMinutes.dropFirst().map { _ in () },
-            $githubDraft.dropFirst().map { _ in () },
-            $googleCloudDraft.dropFirst().map { _ in () }
-        )
-
-        ciStream
-            .sink { [weak self] _ in
-                guard let self = self, !self.isSyncing else { return }
-                self.beginSectionSave(.ci)
-            }
-            .store(in: &cancellables)
-
-        ciStream
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self = self, !self.isSyncing else { return }
-                self.onAutoSave?()
-                self.finishSectionSave(.ci)
-            }
-            .store(in: &cancellables)
-
-        let telegramStream = Publishers.Merge4(
-            $botToken.dropFirst().map { _ in () },
-            $telegramApiBaseUrl.dropFirst().map { _ in () },
-            $allowedUsersText.dropFirst().map { _ in () },
-            $historyCount.dropFirst().map { _ in () }
-        )
-
-        telegramStream
-            .sink { [weak self] _ in
-                guard let self = self, !self.isSyncing else { return }
-                self.beginSectionSave(.telegram)
-            }
-            .store(in: &cancellables)
-
-        telegramStream
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self = self, !self.isSyncing else { return }
-                self.onAutoSave?()
-                self.finishSectionSave(.telegram)
-            }
-            .store(in: &cancellables)
-
-        let aiStream = Publishers.MergeMany([
+        let allConfigFields = Publishers.MergeMany([
+            $jenkinsDraft.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $timeoutMinutes.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $githubDraft.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $googleCloudDraft.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $botToken.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $telegramApiBaseUrl.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $allowedUsersText.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            $historyCount.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             $agyBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             $aiderBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             $codexBinPath.dropFirst().map { _ in () }.eraseToAnyPublisher(),
@@ -650,74 +603,13 @@ private final class GeneralTabVM: ObservableObject {
             $customApiKey.dropFirst().map { _ in () }.eraseToAnyPublisher()
         ])
 
-        aiStream
-            .sink { [weak self] _ in
-                guard let self = self, !self.isSyncing else { return }
-                self.beginSectionSave(.ai)
-            }
-            .store(in: &cancellables)
-
-        aiStream
+        allConfigFields
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self = self, !self.isSyncing else { return }
                 self.onAutoSave?()
-                self.finishSectionSave(.ai)
             }
             .store(in: &cancellables)
-    }
-
-    enum SectionKind {
-        case general, ai, telegram, ci
-    }
-
-    func pulseGeneralSave() {
-        beginSectionSave(.general)
-        finishSectionSave(.general)
-    }
-
-    func beginSectionSave(_ kind: SectionKind) {
-        switch kind {
-        case .general:
-            resetGeneralSaveWorkItem?.cancel()
-            if !isSavingGeneral { isSavingGeneral = true }
-        case .ai:
-            resetAiSaveWorkItem?.cancel()
-            if !isSavingAi { isSavingAi = true }
-        case .telegram:
-            resetTelegramSaveWorkItem?.cancel()
-            if !isSavingTelegram { isSavingTelegram = true }
-        case .ci:
-            resetCiSaveWorkItem?.cancel()
-            if !isSavingCi { isSavingCi = true }
-        }
-    }
-
-    func finishSectionSave(_ kind: SectionKind) {
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            switch kind {
-            case .general: self.isSavingGeneral = false
-            case .ai: self.isSavingAi = false
-            case .telegram: self.isSavingTelegram = false
-            case .ci: self.isSavingCi = false
-            }
-        }
-        switch kind {
-        case .general:
-            resetGeneralSaveWorkItem?.cancel()
-            resetGeneralSaveWorkItem = work
-        case .ai:
-            resetAiSaveWorkItem?.cancel()
-            resetAiSaveWorkItem = work
-        case .telegram:
-            resetTelegramSaveWorkItem?.cancel()
-            resetTelegramSaveWorkItem = work
-        case .ci:
-            resetCiSaveWorkItem?.cancel()
-            resetCiSaveWorkItem = work
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     func performSync(_ block: () -> Void) {
@@ -1219,11 +1111,6 @@ private struct GeneralTabView: View {
                 .background((vm.googleCloudTestSucceeded ? Color.green : Color.red).opacity(0.12))
                 .cornerRadius(6)
             }
-
-            HStack {
-                Spacer()
-                MACAutoSaveStatusPill(state: vm.isSavingCi ? .saving : .saved)
-            }
         }
     }
 
@@ -1412,11 +1299,6 @@ private struct GeneralTabView: View {
                     .padding(.top, 4)
                 }
             }
-
-            HStack {
-                Spacer()
-                MACAutoSaveStatusPill(state: vm.isSavingTelegram ? .saving : .saved)
-            }
         }
     }
 
@@ -1428,10 +1310,7 @@ private struct GeneralTabView: View {
                         "Start application automatically at macOS startup (Autostart)",
                         isOn: Binding(
                             get: { appState.launchAtLogin },
-                            set: {
-                                vm.pulseGeneralSave()
-                                appState.toggleLaunchAtLogin($0)
-                            }
+                            set: { appState.toggleLaunchAtLogin($0) }
                         )
                     )
 
@@ -1479,7 +1358,6 @@ private struct GeneralTabView: View {
 
                         Button {
                             DispatchQueue.main.async {
-                                vm.pulseGeneralSave()
                                 MACConfigExportImportManager.importConfig(appState: appState)
                             }
                         } label: {
@@ -1492,11 +1370,6 @@ private struct GeneralTabView: View {
                         }
                         .controlSize(.regular)
                     }
-                }
-
-                HStack {
-                    Spacer()
-                    MACAutoSaveStatusPill(state: vm.isSavingGeneral ? .saving : .saved)
                 }
             }
         }
@@ -1655,11 +1528,6 @@ private struct GeneralTabView: View {
                 aiderTabContent
             default:
                 agyTabContent
-            }
-
-            HStack {
-                Spacer()
-                MACAutoSaveStatusPill(state: vm.isSavingAi ? .saving : .saved)
             }
         }
     }
@@ -2184,10 +2052,8 @@ private struct GeneralTabView: View {
     }
 
     private func unblockUser(_ userId: String) {
-        vm.beginSectionSave(.telegram)
         appState.config.suspendedUsers.removeAll(where: { $0.userId == userId })
         appState.saveConfigToDisk(banner: "Unblocked Telegram user \(userId). Allowed 5 fresh attempts.")
-        vm.finishSectionSave(.telegram)
     }
 
     private func formatTimestamp(_ isoString: String) -> String {
