@@ -815,3 +815,93 @@ public struct MACToolTipOverlay: NSViewRepresentable {
         nsView.tooltipText = text
     }
 }
+
+// MARK: - Persistent Multi-Pane Host (Preserves State, Sub-Sections & Scroll Offsets Across Tab Switches)
+
+public final class MACPersistentPanesNSView: NSView {
+    private var hosts: [AnyHashable: NSHostingView<AnyView>] = [:]
+    public private(set) var activeKey: AnyHashable?
+
+    public var hostedPaneCount: Int {
+        hosts.count
+    }
+
+    public func paneView<Key: Hashable>(for key: Key) -> NSView? {
+        hosts[AnyHashable(key)]
+    }
+
+    public func update<Key: Hashable>(
+        keys: [Key],
+        selectedKey: Key,
+        makeContent: (Key) -> AnyView
+    ) {
+        let validSet = Set(keys.map { AnyHashable($0) })
+
+        // Prune removed keys (e.g. deleted workspace records)
+        for existingKey in Array(hosts.keys) where !validSet.contains(existingKey) {
+            hosts[existingKey]?.removeFromSuperview()
+            hosts.removeValue(forKey: existingKey)
+        }
+
+        let selectedErased = AnyHashable(selectedKey)
+
+        // Lazily create the selected pane on first visit and update its SwiftUI rootView in-place
+        if let existingSelected = hosts[selectedErased] {
+            existingSelected.rootView = makeContent(selectedKey)
+        } else if validSet.contains(selectedErased) {
+            let host = NSHostingView(rootView: makeContent(selectedKey))
+            host.sizingOptions = []
+            host.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: trailingAnchor),
+                host.topAnchor.constraint(equalTo: topAnchor),
+                host.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+            hosts[selectedErased] = host
+        }
+
+        // Toggle AppKit NSView visibility so inactive panes keep exact NSScrollView offsets & @StateObjects
+        for (erasedKey, host) in hosts {
+            let shouldHide = (erasedKey != selectedErased)
+            if host.isHidden != shouldHide {
+                if shouldHide,
+                   let win = window,
+                   let responder = win.firstResponder as? NSView,
+                   responder.isDescendant(of: host) {
+                    win.makeFirstResponder(nil)
+                }
+                host.isHidden = shouldHide
+            }
+        }
+
+        activeKey = selectedErased
+    }
+}
+
+public struct MACPersistentPanesHost<Key: Hashable>: NSViewRepresentable {
+    public let keys: [Key]
+    public let selectedKey: Key
+    public let makeContent: (Key) -> AnyView
+
+    public init(
+        keys: [Key],
+        selectedKey: Key,
+        @ViewBuilder content: @escaping (Key) -> some View
+    ) {
+        self.keys = keys
+        self.selectedKey = selectedKey
+        self.makeContent = { key in AnyView(content(key)) }
+    }
+
+    public func makeNSView(context: Context) -> MACPersistentPanesNSView {
+        let view = MACPersistentPanesNSView(frame: .zero)
+        view.update(keys: keys, selectedKey: selectedKey, makeContent: makeContent)
+        return view
+    }
+
+    public func updateNSView(_ nsView: MACPersistentPanesNSView, context: Context) {
+        nsView.update(keys: keys, selectedKey: selectedKey, makeContent: makeContent)
+    }
+}

@@ -173,12 +173,14 @@ public final class WorkspaceTimelineVM: ObservableObject {
 public struct WorkspaceWorkHistoryTimelineView: View {
     public let workspace: MACWorkspace
     public let dataDir: URL
+    public let isActive: Bool
 
     @StateObject private var vm = WorkspaceTimelineVM()
 
-    public init(workspace: MACWorkspace, dataDir: URL) {
+    public init(workspace: MACWorkspace, dataDir: URL, isActive: Bool = true) {
         self.workspace = workspace
         self.dataDir = dataDir
+        self.isActive = isActive
     }
 
     private var filteredItems: [MACTimelineItem] {
@@ -293,8 +295,20 @@ public struct WorkspaceWorkHistoryTimelineView: View {
         }
         .onAppear {
             reloadTimeline()
-            vm.startAutoRefresh {
+            if isActive {
+                vm.startAutoRefresh {
+                    reloadTimeline()
+                }
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            if active {
                 reloadTimeline()
+                vm.startAutoRefresh {
+                    reloadTimeline()
+                }
+            } else {
+                vm.stopAutoRefresh()
             }
         }
         .onDisappear {

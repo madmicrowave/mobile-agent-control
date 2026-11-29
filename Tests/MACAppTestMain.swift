@@ -1535,6 +1535,153 @@ private func testWorkHistoryStatPillsAndHoverTooltips() throws {
     print("✓ Work History stat pills (T / A / S / E 0 red) & hover tooltips passed")
 }
 
+@MainActor
+private func testTopTabStateSectionAndScrollPreservation() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mac-tab-preserve-\(UUID().uuidString)", isDirectory: true)
+    let dataDir = tempDir.appendingPathComponent("data", isDirectory: true)
+    let runtimeDir = tempDir.appendingPathComponent("runtime", isDirectory: true)
+    let launchDir = tempDir.appendingPathComponent("LaunchAgents", isDirectory: true)
+    try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: runtimeDir.appendingPathComponent("src"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: launchDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let ws1 = MACWorkspace(id: "ws-alpha", label: "Alpha", path: tempDir.path)
+    let ws2 = MACWorkspace(id: "ws-beta", label: "Beta", path: tempDir.path)
+    let store = MACConfigFileStore(dataDir: dataDir)
+    try store.save(MACConfig(workspaces: [ws1, ws2], telegramBotToken: "111:TEST"))
+
+    let launchMgr = LaunchAtLoginManager(
+        launchAgentsDirectory: launchDir,
+        executablePathProvider: { "/Applications/MAC.app/Contents/MacOS/MAC" }
+    )
+    let appState = MACAppState(
+        dataDir: dataDir,
+        runtimeRootURL: runtimeDir,
+        sleepPreventer: SleepPreventer(),
+        launchAtLoginManager: launchMgr
+    )
+    appState.logLines = (1...45).map { "[agent] Log entry \($0) for scroll preservation [ws:Alpha]" }
+    appState.logRevision &+= 1
+
+    let rootView = MACSettingsRootView(
+        appState: appState,
+        onStartRequested: {},
+        onRestartRequested: {},
+        onStopRequested: {}
+    )
+    let hosting = NSHostingView(rootView: rootView)
+    let win = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 960, height: 420),
+        styleMask: [.titled, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    win.contentView = hosting
+
+    func pumpLayout() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+        hosting.layoutSubtreeIfNeeded()
+    }
+
+    func findFirst<T: NSView>(_ type: T.Type, in root: NSView) -> T? {
+        if let match = root as? T { return match }
+        for sub in root.subviews {
+            if let found = findFirst(type, in: sub) { return found }
+        }
+        return nil
+    }
+
+    pumpLayout()
+
+    guard let rootPanes = findFirst(MACPersistentPanesNSView.self, in: hosting) else {
+        expect(false, "Expected MACPersistentPanesNSView in MACSettingsRootView")
+        return
+    }
+
+    // 1. Settings (.general): scroll down and record offset
+    guard let generalPane = rootPanes.paneView(for: MACSettingsTab.general),
+          let generalScroll = findFirst(NSScrollView.self, in: generalPane) else {
+        expect(false, "Expected GeneralTabView pane and NSScrollView")
+        return
+    }
+    expect(!generalPane.isHidden, "Settings pane initially visible")
+    generalScroll.contentView.scroll(to: NSPoint(x: 0, y: 140))
+    generalScroll.reflectScrolledClipView(generalScroll.contentView)
+    let savedGeneralY = generalScroll.contentView.bounds.origin.y
+    expect(savedGeneralY > 50, "Settings scroll view scrolled down (\(savedGeneralY))")
+
+    // 2. Switch to Tutorial (.tutorial): scroll down and record offset
+    appState.selectedTab = .tutorial
+    pumpLayout()
+    expect(generalPane.isHidden, "Settings pane hidden while on Tutorial")
+    guard let tutorialPane = rootPanes.paneView(for: MACSettingsTab.tutorial),
+          let tutorialScroll = findFirst(NSScrollView.self, in: tutorialPane) else {
+        expect(false, "Expected TutorialTabView pane and NSScrollView")
+        return
+    }
+    expect(!tutorialPane.isHidden, "Tutorial pane visible")
+    tutorialScroll.contentView.scroll(to: NSPoint(x: 0, y: 120))
+    tutorialScroll.reflectScrolledClipView(tutorialScroll.contentView)
+    let savedTutorialY = tutorialScroll.contentView.bounds.origin.y
+    expect(savedTutorialY > 50, "Tutorial scroll view scrolled down (\(savedTutorialY))")
+
+    // 3. Switch to Logbook (.liveActivity): scroll up and disable autoScroll
+    appState.selectedTab = .liveActivity
+    pumpLayout()
+    expect(tutorialPane.isHidden, "Tutorial pane hidden while on Logbook")
+    guard let logbookPane = rootPanes.paneView(for: MACSettingsTab.liveActivity),
+          let logbookConsole = findFirst(MACLogbookConsoleContainerView.self, in: logbookPane) else {
+        expect(false, "Expected LiveActivityTabView pane and MACLogbookConsoleContainerView")
+        return
+    }
+    expect(!logbookPane.isHidden, "Logbook pane visible")
+    logbookConsole.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 18))
+    logbookConsole.scrollView.reflectScrolledClipView(logbookConsole.scrollView.contentView)
+    logbookConsole.handleUserScroll(scrollingDeltaY: 20)
+    expect(!logbookConsole.isAutoScrollEnabled, "Logbook autoScroll disabled after scrolling up")
+
+    // 4. Switch to Workspaces (.workspaces)
+    appState.selectedTab = .workspaces
+    pumpLayout()
+    expect(logbookPane.isHidden, "Logbook pane hidden while on Workspaces")
+    guard let workspacesPane = rootPanes.paneView(for: MACSettingsTab.workspaces) else {
+        expect(false, "Expected WorkspacesTabView pane")
+        return
+    }
+    expect(!workspacesPane.isHidden, "Workspaces pane visible")
+    expect(rootPanes.hostedPaneCount == 4, "All 4 visited top tabs remain mounted in memory")
+
+    // 5. Switch back to Settings, Tutorial, and Logbook -> verify exact scroll & state preserved
+    appState.selectedTab = .general
+    pumpLayout()
+    expect(!generalPane.isHidden && workspacesPane.isHidden, "Settings pane restored")
+    expect(
+        abs(generalScroll.contentView.bounds.origin.y - savedGeneralY) < 1.0,
+        "Settings scroll position preserved (\(generalScroll.contentView.bounds.origin.y) vs \(savedGeneralY))"
+    )
+
+    appState.selectedTab = .tutorial
+    pumpLayout()
+    expect(!tutorialPane.isHidden && generalPane.isHidden, "Tutorial pane restored")
+    expect(
+        abs(tutorialScroll.contentView.bounds.origin.y - savedTutorialY) < 1.0,
+        "Tutorial scroll position preserved (\(tutorialScroll.contentView.bounds.origin.y) vs \(savedTutorialY))"
+    )
+
+    appState.selectedTab = .liveActivity
+    pumpLayout()
+    expect(!logbookPane.isHidden && tutorialPane.isHidden, "Logbook pane restored")
+    expect(
+        abs(logbookConsole.scrollView.contentView.bounds.origin.y - 18.0) < 1.0,
+        "Logbook scroll position preserved (\(logbookConsole.scrollView.contentView.bounds.origin.y))"
+    )
+    expect(!logbookConsole.isAutoScrollEnabled, "Logbook paused autoScroll state preserved across tab switches")
+
+    print("✓ Top tabs & workspace sections state, section & scroll preservation passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1561,6 +1708,7 @@ struct MACAppTests {
                 try testAutoSaveStatusPillAndAutoApproveCommitsPersistence()
                 try testFileDiffLoadingAndSyntaxHighlighting()
                 try testWorkHistoryStatPillsAndHoverTooltips()
+                try testTopTabStateSectionAndScrollPreservation()
             }
             print("✅ All MAC macOS native app tests passed!")
         } catch {

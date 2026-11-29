@@ -442,8 +442,11 @@ public struct MACSettingsRootView: View {
             tabNavigationBar
             Divider()
 
-            Group {
-                switch appState.selectedTab {
+            MACPersistentPanesHost(
+                keys: MACSettingsTab.allCases,
+                selectedKey: appState.selectedTab
+            ) { tab in
+                switch tab {
                 case .general:
                     GeneralTabView(appState: appState)
                 case .workspaces:
@@ -576,6 +579,7 @@ public struct MACSettingsRootView: View {
 private final class GeneralTabVM: ObservableObject {
     private var isSyncing: Bool = false
     private var cancellables = Set<AnyCancellable>()
+    var didInitialLoad: Bool = false
     var onAutoSave: (() -> Void)?
 
     init() {
@@ -806,7 +810,19 @@ private struct GeneralTabView: View {
             vm.onAutoSave = {
                 saveAllGeneralSettings(silent: true)
             }
-            loadFromAppState()
+            if !vm.didInitialLoad {
+                vm.didInitialLoad = true
+                loadFromAppState(preserveSubtabs: false)
+            } else {
+                loadFromAppState(preserveSubtabs: true)
+            }
+        }
+        .onChange(of: appState.selectedTab) { oldTab, newTab in
+            if oldTab == .general && newTab != .general {
+                saveAllGeneralSettings(silent: true)
+            } else if newTab == .general && vm.didInitialLoad {
+                loadFromAppState(preserveSubtabs: true)
+            }
         }
         .onDisappear {
             saveAllGeneralSettings(silent: true)
@@ -1359,6 +1375,7 @@ private struct GeneralTabView: View {
                         Button {
                             DispatchQueue.main.async {
                                 MACConfigExportImportManager.importConfig(appState: appState)
+                                loadFromAppState(preserveSubtabs: true)
                             }
                         } label: {
                             HStack(spacing: 6) {
@@ -1949,7 +1966,7 @@ private struct GeneralTabView: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))
     }
 
-    private func loadFromAppState() {
+    private func loadFromAppState(preserveSubtabs: Bool = false) {
         appState.reloadConfigFromDisk()
         vm.performSync {
             vm.jenkinsDraft = appState.config.jenkins
@@ -1968,7 +1985,9 @@ private struct GeneralTabView: View {
             vm.cloudCodeBinPath = appState.config.cloudCodeBin
             let loadedEngine = (appState.config.agentEngine == "auto" || appState.config.agentEngine.isEmpty) ? "agy" : appState.config.agentEngine
             vm.agentEngine = loadedEngine
-            vm.selectedEngineTab = ["agy", "cloudcode", "codex", "direct-api", "aider"].contains(loadedEngine) ? loadedEngine : "agy"
+            if !preserveSubtabs {
+                vm.selectedEngineTab = ["agy", "cloudcode", "codex", "direct-api", "aider"].contains(loadedEngine) ? loadedEngine : "agy"
+            }
             vm.deepseekApiKey = appState.config.deepseekApiKey
             vm.openaiApiKey = appState.config.openaiApiKey
             vm.anthropicApiKey = appState.config.anthropicApiKey
@@ -2219,9 +2238,33 @@ private final class WorkspacesTabVM: ObservableObject {
     @Published var entries: [WorkspaceSidebarEntry] = []
     @Published var selectedUID: UUID?
     @Published var selectedDetailTab: WorkspaceDetailTab = .general
+    @Published var detailTabByUID: [UUID: WorkspaceDetailTab] = [:]
+    @Published var lastEditorTabByUID: [UUID: WorkspaceDetailTab] = [:]
     @Published var workingWorkspaceIds: Set<String> = []
     private var didBootstrap: Bool = false
     private var activityPollTimer: Timer?
+
+    func activeDetailTab(for uid: UUID) -> WorkspaceDetailTab {
+        detailTabByUID[uid] ?? (selectedUID == uid ? selectedDetailTab : .general)
+    }
+
+    func activeEditorTab(for uid: UUID) -> WorkspaceDetailTab {
+        let current = activeDetailTab(for: uid)
+        if current != .history {
+            return current
+        }
+        return lastEditorTabByUID[uid] ?? .general
+    }
+
+    func setDetailTab(_ tab: WorkspaceDetailTab, for uid: UUID) {
+        detailTabByUID[uid] = tab
+        if tab != .history {
+            lastEditorTabByUID[uid] = tab
+        }
+        if selectedUID == uid {
+            selectedDetailTab = tab
+        }
+    }
 
     deinit {
         activityPollTimer?.invalidate()
@@ -2383,78 +2426,94 @@ private struct WorkspacesTabView: View {
 
             Divider()
 
-            // Right Detail Editor (Same Form for Editing & Newly Added '+' Empty Record)
+            // Right Detail Editor (Preserves State, Selected Section & Scroll Offsets Per Workspace)
             Group {
-                if let idx = selectedIndex, vm.entries.indices.contains(idx) {
-                    let entry = vm.entries[idx]
-                    VStack(alignment: .leading, spacing: 0) {
-                        // 2 Tabs in Workspace Detail: Settings (default) | Work History
-                        HStack(spacing: 8) {
-                            ForEach(WorkspaceDetailTab.allCases) { tab in
-                                Button {
-                                    vm.selectedDetailTab = tab
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: tab.systemImage)
-                                            .font(.system(size: 11, weight: .semibold))
-                                        Text(tab.title)
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(vm.selectedDetailTab == tab ? Color.accentColor : Color.primary.opacity(0.06))
-                                    )
-                                    .foregroundColor(vm.selectedDetailTab == tab ? .white : .primary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            Spacer()
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 2)
-                        .padding(.bottom, 10)
-
-                        Divider()
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 10)
-
-                        if vm.selectedDetailTab == .history {
-                            WorkspaceWorkHistoryTimelineView(
-                                workspace: entry.draft,
-                                dataDir: appState.configStore.dataDir
-                            )
-                            .id("history-\(entry.uid)")
-                            .padding(.leading, 14)
-                        } else {
-                            WorkspaceEditorFormView(
-                                draft: Binding<MACWorkspace>(
-                                    get: {
-                                        guard let i = vm.entries.firstIndex(where: { $0.uid == entry.uid }) else {
-                                            return entry.draft
+                if let selUID = vm.selectedUID, vm.entries.contains(where: { $0.uid == selUID }) {
+                    MACPersistentPanesHost(
+                        keys: vm.entries.map(\.uid),
+                        selectedKey: selUID
+                    ) { uid in
+                        if let entry = vm.entries.first(where: { $0.uid == uid }) {
+                            let currentDetailTab = vm.activeDetailTab(for: uid)
+                            let currentEditorTab = vm.activeEditorTab(for: uid)
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(spacing: 8) {
+                                    ForEach(WorkspaceDetailTab.allCases) { tab in
+                                        Button {
+                                            vm.setDetailTab(tab, for: uid)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: tab.systemImage)
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                Text(tab.title)
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                    .fill(currentDetailTab == tab ? Color.accentColor : Color.primary.opacity(0.06))
+                                            )
+                                            .foregroundColor(currentDetailTab == tab ? .white : .primary)
                                         }
-                                        return vm.entries[i].draft
-                                    },
-                                    set: { newVal in
-                                        guard let i = vm.entries.firstIndex(where: { $0.uid == entry.uid }) else { return }
-                                        vm.entries[i].draft = newVal
+                                        .buttonStyle(.plain)
                                     }
-                                ),
-                                isNewWorkspace: entry.isNewUnsaved,
-                                selectedTab: vm.selectedDetailTab,
-                                config: appState.config,
-                                onAutoSave: {
-                                    guard let i = vm.entries.firstIndex(where: { $0.uid == entry.uid }) else { return }
-                                    saveWorkspaceEntry(at: i, silent: true)
-                                },
-                                onDelete: {
-                                    deleteWorkspaceEntry(uid: entry.uid)
+
+                                    Spacer()
                                 }
-                            )
-                            .id(entry.uid)
-                            .padding(.leading, 14)
+                                .padding(.horizontal, 14)
+                                .padding(.top, 2)
+                                .padding(.bottom, 10)
+
+                                Divider()
+                                    .padding(.horizontal, 14)
+                                    .padding(.bottom, 10)
+
+                                MACPersistentPanesHost(
+                                    keys: ["editor", "history"],
+                                    selectedKey: currentDetailTab == .history ? "history" : "editor"
+                                ) { mode in
+                                    if mode == "history" {
+                                        WorkspaceWorkHistoryTimelineView(
+                                            workspace: entry.draft,
+                                            dataDir: appState.configStore.dataDir,
+                                            isActive: appState.selectedTab == .workspaces
+                                                && vm.selectedUID == uid
+                                                && currentDetailTab == .history
+                                        )
+                                        .padding(.leading, 14)
+                                    } else {
+                                        WorkspaceEditorFormView(
+                                            draft: Binding<MACWorkspace>(
+                                                get: {
+                                                    guard let i = vm.entries.firstIndex(where: { $0.uid == uid }) else {
+                                                        return entry.draft
+                                                    }
+                                                    return vm.entries[i].draft
+                                                },
+                                                set: { newVal in
+                                                    guard let i = vm.entries.firstIndex(where: { $0.uid == uid }) else { return }
+                                                    vm.entries[i].draft = newVal
+                                                }
+                                            ),
+                                            isNewWorkspace: entry.isNewUnsaved,
+                                            selectedTab: currentEditorTab,
+                                            config: appState.config,
+                                            onAutoSave: {
+                                                guard let i = vm.entries.firstIndex(where: { $0.uid == uid }) else { return }
+                                                saveWorkspaceEntry(at: i, silent: true)
+                                            },
+                                            onDelete: {
+                                                deleteWorkspaceEntry(uid: uid)
+                                            }
+                                        )
+                                        .padding(.leading, 14)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        } else {
+                            EmptyView()
                         }
                     }
                 } else {
@@ -2487,7 +2546,20 @@ private struct WorkspacesTabView: View {
         }
         .onAppear {
             vm.syncFromConfig(appState.config, preferredWorkspaceId: appState.selectedWorkspaceId)
-            vm.startActivityPolling(dataDir: appState.configStore.dataDir)
+            if appState.selectedTab == .workspaces {
+                vm.startActivityPolling(dataDir: appState.configStore.dataDir)
+            }
+        }
+        .onChange(of: appState.selectedTab) { oldTab, newTab in
+            if newTab == .workspaces {
+                vm.syncFromConfig(appState.config, preferredWorkspaceId: appState.selectedWorkspaceId)
+                vm.startActivityPolling(dataDir: appState.configStore.dataDir)
+            } else if oldTab == .workspaces {
+                vm.stopActivityPolling()
+                if let idx = selectedIndex, vm.entries.indices.contains(idx) {
+                    saveWorkspaceEntry(at: idx, silent: true)
+                }
+            }
         }
         .onDisappear {
             vm.stopActivityPolling()
@@ -2540,6 +2612,7 @@ private struct WorkspacesTabView: View {
                 saveWorkspaceEntry(at: currIdx, silent: true)
             }
             vm.selectedUID = entry.uid
+            vm.selectedDetailTab = vm.activeDetailTab(for: entry.uid)
             if let savedId = entry.originalSavedId {
                 appState.selectedWorkspaceId = savedId
             }
@@ -2738,7 +2811,14 @@ private struct WorkspacesTabView: View {
                 return nil
             }
         }()
+        vm.detailTabByUID.removeValue(forKey: uid)
+        vm.lastEditorTabByUID.removeValue(forKey: uid)
         vm.selectedUID = nextUID
+        if let nextUID = nextUID {
+            vm.selectedDetailTab = vm.activeDetailTab(for: nextUID)
+        } else {
+            vm.selectedDetailTab = .general
+        }
 
         vm.entries.remove(at: idx)
 
@@ -2901,29 +2981,45 @@ private struct WorkspaceEditorFormView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                switch selectedTab {
-                case .general:
-                    workspaceNameAndPathsSection
-                    saveDeleteActionRow
-                case .aiEngineModel:
-                    aiEngineAndModelSection
-                    saveDeleteActionRow
-                case .cicd:
-                    environmentsAndCicdSection
-                    saveDeleteActionRow
-                case .repositories:
-                    repositoriesSection
-                    saveDeleteActionRow
-                case .history:
-                    EmptyView()
+        MACPersistentPanesHost(
+            keys: [
+                WorkspaceDetailTab.general,
+                WorkspaceDetailTab.aiEngineModel,
+                WorkspaceDetailTab.cicd,
+                WorkspaceDetailTab.repositories
+            ],
+            selectedKey: selectedTab == .history ? .general : selectedTab
+        ) { sectionTab in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch sectionTab {
+                    case .general:
+                        workspaceNameAndPathsSection
+                        saveDeleteActionRow
+                    case .aiEngineModel:
+                        aiEngineAndModelSection
+                        saveDeleteActionRow
+                    case .cicd:
+                        environmentsAndCicdSection
+                        saveDeleteActionRow
+                    case .repositories:
+                        repositoriesSection
+                        saveDeleteActionRow
+                    case .history:
+                        EmptyView()
+                    }
                 }
+                .padding(.trailing, 8)
             }
-            .padding(.trailing, 8)
         }
         .onAppear {
             loadFromDraft()
+        }
+        .onChange(of: selectedTab) { _, _ in
+            guard !vm.isDeleting else { return }
+            commitPendingJobInputs()
+            syncModelFields()
+            onAutoSave()
         }
         .onChange(of: draft) { _, _ in
             guard !vm.isDeleting else { return }
@@ -4765,9 +4861,21 @@ private struct LiveActivityTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
-            let state = appState
-            resourceMonitor.start { [weak state] in
-                state?.botProcessIdentifier
+            if appState.selectedTab == .liveActivity {
+                let state = appState
+                resourceMonitor.start { [weak state] in
+                    state?.botProcessIdentifier
+                }
+            }
+        }
+        .onChange(of: appState.selectedTab) { _, newTab in
+            if newTab == .liveActivity {
+                let state = appState
+                resourceMonitor.start { [weak state] in
+                    state?.botProcessIdentifier
+                }
+            } else {
+                resourceMonitor.stop()
             }
         }
         .onDisappear {
