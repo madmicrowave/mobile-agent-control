@@ -751,11 +751,11 @@ public final class MACAppState: ObservableObject {
     }
 
     private func updateStageFromLogLine(_ line: String) {
-        if line.contains("[stage]") {
-            let stageText = line.replacingOccurrences(of: #".*\[stage\]\s*"#, with: "", options: .regularExpression)
+        if line.hasPrefix("[stage] ") {
+            let stageText = String(line.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines)
             activeStage = stageText
-            isTaskRunning = true
-        } else if line.contains("[agent]") && (line.contains("Executing") || line.contains("Starting") || line.contains("Running")) {
+            isTaskRunning = !(stageText.contains("Ready for Telegram requests") || stageText.contains("Succeeded") || stageText.contains("Failed"))
+        } else if line.hasPrefix("[agent] ") && (line.contains("Executing ") || line.contains("Starting ") || line.contains("Running ")) {
             activeStage = "AI Agent Executing"
             isTaskRunning = true
             activeStageDetail = line.replacingOccurrences(of: #".*\[agent\]\s*"#, with: "", options: .regularExpression)

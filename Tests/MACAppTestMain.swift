@@ -1682,6 +1682,78 @@ private func testTopTabStateSectionAndScrollPreservation() throws {
     print("✓ Top tabs & workspace sections state, section & scroll preservation passed")
 }
 
+private func testLogbookWorkspaceBadgeExtractionWithEmbeddedCodeTags() throws {
+    let workspaces = [
+        MACWorkspace(id: "mac-os", label: "MAC OS", path: "/tmp/mac"),
+        MACWorkspace(id: "sticky-ai", label: "Sticky AI", path: "/tmp/sai")
+    ]
+    let canonical = MACLogbookWorkspaceParser.buildCanonicalMap(from: workspaces)
+
+    // Exact 6 lines from user screenshot where embedded `[ws:...` in grep/code output previously corrupted badge names
+    let r1 = MACLogbookWorkspaceParser.extract(
+        from: #"[agent] $ cd /Users/microwave/code/domonk/macos/mobile-agent-control && grep -rn "\[ws:" src/ Sources/ [ws:MAC OS]"#,
+        canonicalMap: canonical
+    )
+    expect(r1.workspaceName == "MAC OS", "Row 427 badge must be MAC OS, got \(String(describing: r1.workspaceName))")
+    expect(r1.cleanMessage == #"$ cd /Users/microwave/code/domonk/macos/mobile-agent-control && grep -rn "\[ws:" src/ Sources/"#, "Row 427 grep command preserved intact: \(r1.cleanMessage)")
+
+    let r2 = MACLogbookWorkspaceParser.extract(
+        from: "[agent] src/bot-controller.mjs:280:      const wsTag = workspace ? ` [ws:${workspace}]` : ''; [ws:MAC OS]",
+        canonicalMap: canonical
+    )
+    expect(r2.workspaceName == "MAC OS", "Row 433 badge must be MAC OS (not ${workspace}), got \(String(describing: r2.workspaceName))")
+    expect(r2.cleanMessage == "src/bot-controller.mjs:280:      const wsTag = workspace ? ` [ws:${workspace}]` : '';", "Row 433 code preserved intact: \(r2.cleanMessage)")
+
+    let r3 = MACLogbookWorkspaceParser.extract(
+        from: "[agent] Sources/MACCore/SettingsView.swift:4654:        // Extract [ws:NAME] tag if present [ws:MAC OS]",
+        canonicalMap: canonical
+    )
+    expect(r3.workspaceName == "MAC OS", "Row 434 badge must be MAC OS (not NAME), got \(String(describing: r3.workspaceName))")
+    expect(r3.cleanMessage == "Sources/MACCore/SettingsView.swift:4654:        // Extract [ws:NAME] tag if present", "Row 434 comment preserved intact: \(r3.cleanMessage)")
+
+    let r4 = MACLogbookWorkspaceParser.extract(
+        from: ##"[agent] Sources/MACCore/SettingsView.swift:4655:        if let wsRange = cleanMsg.range(of: #"\s*\[ws:([^\]]+)\]"#, options: .regularExpression) { [ws:MAC OS]"##,
+        canonicalMap: canonical
+    )
+    expect(r4.workspaceName == "MAC OS", "Row 435 badge must be MAC OS (not ([^\\), got \(String(describing: r4.workspaceName))")
+    expect(r4.cleanMessage == ##"Sources/MACCore/SettingsView.swift:4655:        if let wsRange = cleanMsg.range(of: #"\s*\[ws:([^\]]+)\]"#, options: .regularExpression) {"##, "Row 435 regex preserved intact: \(r4.cleanMessage)")
+
+    let r5 = MACLogbookWorkspaceParser.extract(
+        from: #"[agent] Sources/MACCore/SettingsView.swift:4657:            if let innerStart = matched.range(of: "[ws:")?.upperBound, [ws:MAC OS]"#,
+        canonicalMap: canonical
+    )
+    expect(r5.workspaceName == "MAC OS", "Row 436 badge must be MAC OS (not \")?.upperBound), got \(String(describing: r5.workspaceName))")
+    expect(r5.cleanMessage == #"Sources/MACCore/SettingsView.swift:4657:            if let innerStart = matched.range(of: "[ws:")?.upperBound,"#, "Row 436 Swift code preserved intact: \(r5.cleanMessage)")
+
+    let r6 = MACLogbookWorkspaceParser.extract(
+        from: "[agent] Sources/MACCore/SettingsView.swift:4667:        // Fallback extraction if no [ws:NAME] tag [ws:MAC OS]",
+        canonicalMap: canonical
+    )
+    expect(r6.workspaceName == "MAC OS", "Row 437 badge must be MAC OS (not NAME), got \(String(describing: r6.workspaceName))")
+    expect(r6.cleanMessage == "Sources/MACCore/SettingsView.swift:4667:        // Fallback extraction if no [ws:NAME] tag", "Row 437 comment preserved intact: \(r6.cleanMessage)")
+
+    // Canonical workspace ID -> Label resolution & untagged code protection
+    let slugResolved = MACLogbookWorkspaceParser.extract(
+        from: "[git] Created commit abc1234 [ws:mac-os]",
+        canonicalMap: canonical
+    )
+    expect(slugResolved.workspaceName == "MAC OS", "Slug mac-os resolves to canonical label MAC OS")
+
+    let untaggedCode = MACLogbookWorkspaceParser.extract(
+        from: "[agent] const msg = `workspace \"fake-ws\"` [ws:${workspace}]",
+        canonicalMap: canonical
+    )
+    expect(untaggedCode.workspaceName == nil, "Template expression [ws:${workspace}] rejected when untagged")
+
+    let genuineStage = MACLogbookWorkspaceParser.extract(
+        from: "[stage] AI Agent Executing: Sticky AI",
+        canonicalMap: canonical
+    )
+    expect(genuineStage.workspaceName == "Sticky AI", "Genuine [stage] AI Agent Executing extracts Sticky AI")
+
+    print("✓ Logbook workspace badge extraction & embedded [ws:...] code immunity passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -1697,6 +1769,7 @@ struct MACAppTests {
             try testEngineModelFilteringAndEngineConfiguration()
             try testWorkspaceDetailTabsAndTimelineHistory()
             try testSleepPreventerAndLaunchAgent()
+            try testLogbookWorkspaceBadgeExtractionWithEmbeddedCodeTags()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()

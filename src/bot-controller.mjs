@@ -277,7 +277,8 @@ export class BotController {
 
   log(category, msg, workspace) {
     if (this.logger?.log) {
-      const wsTag = workspace ? ` [ws:${workspace}]` : '';
+      const cleanWs = workspace ? String(workspace).replace(/[\[\]\r\n]+/g, ' ').trim() : '';
+      const wsTag = cleanWs ? ` [ws:${cleanWs}]` : '';
       const text = String(msg ?? '');
       if (text.includes('\n')) {
         for (const line of text.split(/\r?\n/)) {

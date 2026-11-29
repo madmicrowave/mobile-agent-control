@@ -4608,13 +4608,17 @@ private final class LiveActivityTabVM: ObservableObject {
     @Published var scrollTrigger: Int = 0
 
     private(set) var lastRevision: Int = -1
+    private(set) var lastWorkspacesSignature: String = ""
     private(set) var cachedParsedLines: [MACParsedLogLine] = []
     private(set) var categoryCounts: [MACLogCategory: Int] = [:]
 
     func updateLogsIfNeeded(appState: MACAppState) {
-        guard appState.logRevision != lastRevision else { return }
+        let wsSignature = appState.config.workspaces.map { "\($0.id):\($0.label)" }.joined(separator: "|")
+        guard appState.logRevision != lastRevision || wsSignature != lastWorkspacesSignature else { return }
         lastRevision = appState.logRevision
+        lastWorkspacesSignature = wsSignature
 
+        let canonicalWorkspaces = MACLogbookWorkspaceParser.buildCanonicalMap(from: appState.config.workspaces)
         var currentActiveWorkspace: String? = nil
         var lines: [MACParsedLogLine] = []
         lines.reserveCapacity(appState.logLines.count)
@@ -4623,16 +4627,21 @@ private final class LiveActivityTabVM: ObservableObject {
         let startSeq = appState.logStartSequence
         for (idx, line) in appState.logLines.enumerated() {
             let seqId = startSeq &+ UInt64(idx)
-            var item = Self.parseLogLine(line, index: idx, sequenceId: seqId)
+            var item = Self.parseLogLine(
+                line,
+                index: idx,
+                sequenceId: seqId,
+                canonicalWorkspaces: canonicalWorkspaces
+            )
             if let explicitWs = item.workspaceName, !explicitWs.isEmpty {
                 currentActiveWorkspace = explicitWs
             } else if item.source == .agent && item.workspaceName == nil {
                 item = item.withWorkspaceName(currentActiveWorkspace)
             }
 
-            if line.contains("Turn execution finished") ||
-               line.contains("Agent stopped/failed") ||
-               line.contains("Ready for Telegram requests") ||
+            if line.hasPrefix("[agent] Turn execution finished in workspace ") ||
+               line.hasPrefix("[agent] Agent stopped/failed in workspace ") ||
+               line.hasPrefix("[stage] Ready for Telegram requests") ||
                line.contains("⚪ Bot stopped") {
                 currentActiveWorkspace = nil
             }
@@ -4672,7 +4681,12 @@ private final class LiveActivityTabVM: ObservableObject {
         return selectedCategories.contains(cat)
     }
 
-    static func parseLogLine(_ line: String, index: Int, sequenceId: UInt64) -> MACParsedLogLine {
+    static func parseLogLine(
+        _ line: String,
+        index: Int,
+        sequenceId: UInt64,
+        canonicalWorkspaces: [String: String] = [:]
+    ) -> MACParsedLogLine {
         let lower = line.lowercased()
         let isError = line.contains("❌") || line.contains("🔴") || lower.contains("error:") || lower.contains("failed") || lower.contains("fatal") || line.contains("⛔")
         let isSuccess = line.contains("✅") || lower.contains("success") || lower.contains("restored")
@@ -4744,62 +4758,12 @@ private final class LiveActivityTabVM: ObservableObject {
             msgColor = Color.primary.opacity(0.88)
         }
 
-        var cleanMsg = line
-        var wsName: String? = nil
-
-        // Extract [ws:NAME] tag if present
-        if let wsRange = cleanMsg.range(of: #"\s*\[ws:([^\]]+)\]"#, options: .regularExpression) {
-            let matched = String(cleanMsg[wsRange])
-            if let innerStart = matched.range(of: "[ws:")?.upperBound,
-               let innerEnd = matched.range(of: "]", options: .backwards)?.lowerBound {
-                let candidate = String(matched[innerStart..<innerEnd]).trimmingCharacters(in: .whitespaces)
-                if !candidate.isEmpty {
-                    wsName = candidate
-                }
-            }
-            cleanMsg.removeSubrange(wsRange)
-        }
-
-        // Fallback extraction if no [ws:NAME] tag
-        if wsName == nil {
-            if let quoteRange = cleanMsg.range(of: #"workspace\s+"([^"]+)""#, options: .regularExpression) {
-                let matched = String(cleanMsg[quoteRange])
-                if let firstQuote = matched.firstIndex(of: "\""),
-                   let lastQuote = matched.lastIndex(of: "\""),
-                   firstQuote < lastQuote {
-                    let candidate = String(matched[matched.index(after: firstQuote)..<lastQuote]).trimmingCharacters(in: .whitespaces)
-                    if !candidate.isEmpty {
-                        wsName = candidate
-                    }
-                }
-            } else if let execRange = cleanMsg.range(of: #"AI Agent Executing:\s*(.+)$"#, options: .regularExpression) {
-                let matched = String(cleanMsg[execRange])
-                if let colon = matched.firstIndex(of: ":") {
-                    let candidate = String(matched[matched.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-                    if !candidate.isEmpty {
-                        wsName = candidate
-                    }
-                }
-            }
-        }
-
-        if cleanMsg.hasPrefix("[MAC] ") {
-            cleanMsg = String(cleanMsg.dropFirst(6))
-        } else if cleanMsg.hasPrefix("[bot] ") {
-            cleanMsg = String(cleanMsg.dropFirst(6))
-        } else if cleanMsg.hasPrefix("[telegram] ") {
-            cleanMsg = String(cleanMsg.dropFirst(11))
-        } else if cleanMsg.hasPrefix("[agent] ") {
-            cleanMsg = String(cleanMsg.dropFirst(8))
-        } else if cleanMsg.hasPrefix("[tool] ") {
-            cleanMsg = String(cleanMsg.dropFirst(7))
-        } else if cleanMsg.hasPrefix("[git] ") {
-            cleanMsg = String(cleanMsg.dropFirst(6))
-        } else if cleanMsg.hasPrefix("[jenkins] ") {
-            cleanMsg = String(cleanMsg.dropFirst(10))
-        } else if cleanMsg.hasPrefix("[stage] ") {
-            cleanMsg = String(cleanMsg.dropFirst(8))
-        }
+        let extracted = MACLogbookWorkspaceParser.extract(
+            from: line,
+            canonicalMap: canonicalWorkspaces
+        )
+        let wsName = extracted.workspaceName
+        let cleanMsg = extracted.cleanMessage
 
         let displayNum = sequenceId &+ 1
         let lineNumStr = displayNum < 1000 ? String(format: "%03llu", displayNum) : "\(displayNum)"

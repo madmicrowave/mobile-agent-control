@@ -905,3 +905,137 @@ public struct MACPersistentPanesHost<Key: Hashable>: NSViewRepresentable {
         nsView.update(keys: keys, selectedKey: selectedKey, makeContent: makeContent)
     }
 }
+
+// MARK: - Logbook Workspace Tag & Message Extractor (Immune to Embedded [ws:...] in Code/Grep Output)
+
+public enum MACLogbookWorkspaceParser {
+    private static let trailingWsRegex = try? NSRegularExpression(pattern: #"\s+\[ws:([^\[\]\r\n]+)\]\s*$"#)
+    private static let stageExecRegex = try? NSRegularExpression(pattern: #"^\[stage\]\s+AI Agent Executing:\s*(.+)$"#)
+    private static let wsSelectedRegex = try? NSRegularExpression(pattern: #"^\[workspace\]\s*.*Workspace selected:\s*(.+)$"#)
+    private static let quotedWsRegex = try? NSRegularExpression(pattern: #"workspace\s+"([^"\\$`\[\]\r\n]+)""#)
+
+    public static func buildCanonicalMap(from workspaces: [MACWorkspace]) -> [String: String] {
+        var map: [String: String] = [:]
+        for ws in workspaces {
+            let label = ws.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = ws.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let canonical = !label.isEmpty ? label : id
+            guard !canonical.isEmpty else { continue }
+            if !label.isEmpty {
+                map[label.lowercased()] = canonical
+            }
+            if !id.isEmpty {
+                map[id.lowercased()] = canonical
+            }
+        }
+        return map
+    }
+
+    public static func sanitizeWorkspaceCandidate(
+        _ raw: String,
+        canonicalMap: [String: String],
+        isExplicitTrailingTag: Bool
+    ) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 48 else { return nil }
+
+        if let matchedCanonical = canonicalMap[trimmed.lowercased()] {
+            return matchedCanonical
+        }
+
+        // Reject obvious source code, shell, template literal, or regex fragments
+        let disallowedTokens = [
+            "${", "\\(", "\\", "`", "\"", "?.upperBound", "?.lowerBound",
+            ");", "==", "&&", "||", "[", "]", "{ ", " }"
+        ]
+        for tok in disallowedTokens where trimmed.contains(tok) {
+            return nil
+        }
+
+        if trimmed == "NAME" && !canonicalMap.isEmpty {
+            return nil
+        }
+
+        // For untagged fallback matches, require an actual configured workspace match whenever workspaces exist
+        if !isExplicitTrailingTag && !canonicalMap.isEmpty {
+            return nil
+        }
+
+        return trimmed
+    }
+
+    public static func extract(
+        from rawLine: String,
+        canonicalMap: [String: String] = [:]
+    ) -> (workspaceName: String?, cleanMessage: String) {
+        var cleanMsg = rawLine
+        var wsName: String? = nil
+
+        // 1. Strictly match ONLY a trailing ` [ws:...]` tag at the end of the line
+        let nsMsg = cleanMsg as NSString
+        if let regex = trailingWsRegex,
+           let match = regex.firstMatch(in: cleanMsg, options: [], range: NSRange(location: 0, length: nsMsg.length)),
+           match.numberOfRanges >= 2 {
+            let candidateRaw = nsMsg.substring(with: match.range(at: 1))
+            if let validWs = sanitizeWorkspaceCandidate(
+                candidateRaw,
+                canonicalMap: canonicalMap,
+                isExplicitTrailingTag: true
+            ) {
+                wsName = validWs
+                if let swiftRange = Range(match.range(at: 0), in: cleanMsg) {
+                    cleanMsg.removeSubrange(swiftRange)
+                }
+            }
+        }
+
+        // 2. Safe fallback extraction on genuine status lines when no trailing [ws:...] tag is present
+        if wsName == nil {
+            let currentNS = cleanMsg as NSString
+            let fullRange = NSRange(location: 0, length: currentNS.length)
+            if let execMatch = stageExecRegex?.firstMatch(in: cleanMsg, options: [], range: fullRange),
+               execMatch.numberOfRanges >= 2 {
+                let raw = currentNS.substring(with: execMatch.range(at: 1))
+                wsName = sanitizeWorkspaceCandidate(raw, canonicalMap: canonicalMap, isExplicitTrailingTag: false)
+            } else if let selMatch = wsSelectedRegex?.firstMatch(in: cleanMsg, options: [], range: fullRange),
+                      selMatch.numberOfRanges >= 2 {
+                let raw = currentNS.substring(with: selMatch.range(at: 1))
+                wsName = sanitizeWorkspaceCandidate(raw, canonicalMap: canonicalMap, isExplicitTrailingTag: false)
+            } else if !Self.looksLikeCodeOrCommandOutput(cleanMsg),
+                      let quoteMatch = quotedWsRegex?.firstMatch(in: cleanMsg, options: [], range: fullRange),
+                      quoteMatch.numberOfRanges >= 2 {
+                let raw = currentNS.substring(with: quoteMatch.range(at: 1))
+                wsName = sanitizeWorkspaceCandidate(raw, canonicalMap: canonicalMap, isExplicitTrailingTag: false)
+            }
+        }
+
+        // 3. Strip leading [category] prefix
+        let prefixes = [
+            "[MAC] ", "[bot] ", "[telegram] ", "[agent] ", "[tool] ",
+            "[git] ", "[jenkins] ", "[github] ", "[gcp] ", "[ci] ",
+            "[cli] ", "[stage] ", "[workspace] "
+        ]
+        for prefix in prefixes where cleanMsg.hasPrefix(prefix) {
+            cleanMsg = String(cleanMsg.dropFirst(prefix.count))
+            break
+        }
+
+        return (wsName, cleanMsg)
+    }
+
+    private static func looksLikeCodeOrCommandOutput(_ line: String) -> Bool {
+        var body = line
+        for p in ["[agent] ", "[tool] ", "[cli] "] where body.hasPrefix(p) {
+            body = String(body.dropFirst(p.count))
+            break
+        }
+        let trimmed = body.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("$ ") || trimmed.hasPrefix("//") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("*") {
+            return true
+        }
+        if trimmed.range(of: #"^[A-Za-z0-9_./-]+:\d+:"#, options: .regularExpression) != nil {
+            return true
+        }
+        return false
+    }
+}
