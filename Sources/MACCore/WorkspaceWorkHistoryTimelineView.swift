@@ -758,45 +758,23 @@ private struct TimelineItemRow: View {
                                                     .lineLimit(1)
                                                     .frame(maxWidth: 170, alignment: .leading)
 
-                                                HStack(spacing: 6) {
-                                                    Button {
-                                                        onViewFile(att.path)
-                                                    } label: {
-                                                        HStack(spacing: 3) {
-                                                            Image(systemName: "eye")
-                                                                .font(.system(size: 9))
-                                                            Text("View")
-                                                                .font(.system(size: 10, weight: .semibold))
-                                                                .lineLimit(1)
-                                                        }
-                                                        .lineLimit(1)
-                                                        .fixedSize(horizontal: true, vertical: false)
-                                                        .foregroundColor(.accentColor)
+                                                Button {
+                                                    onViewFile(att.path)
+                                                } label: {
+                                                    HStack(spacing: 3) {
+                                                        Image(systemName: "eye")
+                                                            .font(.system(size: 9))
+                                                        Text("View")
+                                                            .font(.system(size: 10, weight: .semibold))
+                                                            .lineLimit(1)
                                                     }
-                                                    .buttonStyle(.plain)
+                                                    .lineLimit(1)
                                                     .fixedSize(horizontal: true, vertical: false)
-                                                    .help("View attached file")
-
-                                                    Button {
-                                                        openInDefaultApp(relativePath: att.path)
-                                                    } label: {
-                                                        Image(systemName: "arrow.up.right.square")
-                                                            .font(.system(size: 9.5))
-                                                            .foregroundColor(.secondary)
-                                                    }
-                                                    .buttonStyle(.plain)
-                                                    .help("Open in default viewer")
-
-                                                    Button {
-                                                        revealFile(relativePath: att.path)
-                                                    } label: {
-                                                        Image(systemName: "folder")
-                                                            .font(.system(size: 9.5))
-                                                            .foregroundColor(.secondary)
-                                                    }
-                                                    .buttonStyle(.plain)
-                                                    .help("Show in Finder")
+                                                    .foregroundColor(.accentColor)
                                                 }
+                                                .buttonStyle(.plain)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                                .help("View attached file")
                                             }
                                         }
                                         .padding(5)
@@ -916,29 +894,7 @@ private struct TimelineItemRow: View {
                                     }
                                     .buttonStyle(.plain)
                                     .fixedSize(horizontal: true, vertical: false)
-                                    .help("View file content and diff right here")
-
-                                    // Open in Default App
-                                    Button {
-                                        openInDefaultApp(relativePath: file)
-                                    } label: {
-                                        Image(systemName: "arrow.up.right.square")
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Open in default editor or viewer")
-
-                                    // Reveal in Finder if file exists on disk
-                                    Button {
-                                        revealFile(relativePath: file)
-                                    } label: {
-                                        Image(systemName: "folder")
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Show in Finder")
+                                    .help("View file diff")
                                 }
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
@@ -1124,34 +1080,6 @@ private struct TimelineItemRow: View {
         case "png", "jpg", "jpeg", "gif", "webp", "svg", "ico": return "photo"
         case "sh", "bash", "zsh": return "terminal"
         default: return "doc.text"
-        }
-    }
-
-    private func resolvePath(relativePath: String) -> String? {
-        MACWorkspaceTimelineReader.resolveFilePath(file: relativePath, workspace: workspace)
-    }
-
-    private func openInDefaultApp(relativePath: String) {
-        if let resolved = resolvePath(relativePath: relativePath) {
-            NSWorkspace.shared.open(URL(fileURLWithPath: resolved))
-        } else {
-            let full = URL(fileURLWithPath: workspace.path).appendingPathComponent(relativePath).path
-            if FileManager.default.fileExists(atPath: full) {
-                NSWorkspace.shared.open(URL(fileURLWithPath: full))
-            }
-        }
-    }
-
-    private func revealFile(relativePath: String) {
-        if let resolved = resolvePath(relativePath: relativePath) {
-            NSWorkspace.shared.selectFile(resolved, inFileViewerRootedAtPath: "")
-        } else {
-            let fullPath = URL(fileURLWithPath: workspace.path).appendingPathComponent(relativePath).path
-            if FileManager.default.fileExists(atPath: fullPath) {
-                NSWorkspace.shared.selectFile(fullPath, inFileViewerRootedAtPath: workspace.path)
-            } else if FileManager.default.fileExists(atPath: workspace.path) {
-                NSWorkspace.shared.selectFile(workspace.path, inFileViewerRootedAtPath: "")
-            }
         }
     }
 }
