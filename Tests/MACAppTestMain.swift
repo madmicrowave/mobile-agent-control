@@ -1248,6 +1248,42 @@ private func testLogbookMultiRowSelectionAndSmartAutoScroll() throws {
         expect(Set(msgOffsets).count == 1, "Message text column must align across nil and varying-length workspaces: \(msgOffsets)")
     }
 
+    // Verify last log row badges have identical full vertical height as preceding rows (never cut off at bottom)
+    if let lm = console.textView.layoutManager, let tc = console.textView.textContainer {
+        lm.ensureLayout(for: tc)
+        let nsStr = console.textView.string as NSString
+        let firstBadgeRange = nsStr.range(of: "MAC")
+        let secondWsRange = nsStr.range(of: "SAI")
+        let lastBadgeRange = nsStr.range(of: "AGENT", options: .backwards)
+        let lastWsRange = nsStr.range(of: "MAC OS", options: .backwards)
+        let unselected = NSRange(location: NSNotFound, length: 0)
+        var rc = 0
+        if let r1 = lm.rectArray(forCharacterRange: firstBadgeRange, withinSelectedCharacterRange: unselected, in: tc, rectCount: &rc), rc > 0 {
+            let h1 = r1[0].height
+            if let rLast = lm.rectArray(forCharacterRange: lastBadgeRange, withinSelectedCharacterRange: unselected, in: tc, rectCount: &rc), rc > 0 {
+                let hLast = rLast[0].height
+                expect(
+                    abs(hLast - h1) < 0.01 && hLast >= 15.0,
+                    "Last row first-column badge height (\(hLast)) must equal preceding row badge height (\(h1)) without bottom cutoff"
+                )
+            } else {
+                expect(false, "Expected rect for last row AGENT badge")
+            }
+        }
+        if let ws2 = lm.rectArray(forCharacterRange: secondWsRange, withinSelectedCharacterRange: unselected, in: tc, rectCount: &rc), rc > 0 {
+            let hWs2 = ws2[0].height
+            if let wsLast = lm.rectArray(forCharacterRange: lastWsRange, withinSelectedCharacterRange: unselected, in: tc, rectCount: &rc), rc > 0 {
+                let hWsLast = wsLast[0].height
+                expect(
+                    abs(hWsLast - hWs2) < 0.01 && hWsLast >= 15.0,
+                    "Last row workspace badge height (\(hWsLast)) must equal preceding row workspace badge height (\(hWs2)) without bottom cutoff"
+                )
+            } else {
+                expect(false, "Expected rect for last row MAC OS workspace badge")
+            }
+        }
+    }
+
     print("✓ Logbook column order, alignment, multi-row selection & smart auto-scroll behavior passed")
 }
 

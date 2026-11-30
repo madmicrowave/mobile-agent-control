@@ -302,7 +302,7 @@ public final class MACLogbookScrollView: NSScrollView {
     }
 }
 
-public final class MACLogbookConsoleContainerView: NSView {
+public final class MACLogbookConsoleContainerView: NSView, NSLayoutManagerDelegate {
     public let scrollView: MACLogbookScrollView
     public let textView: NSTextView
 
@@ -313,6 +313,7 @@ public final class MACLogbookConsoleContainerView: NSView {
     private var renderedWorkspaceColWidth: Int = 0
     private var renderedLineNumColWidth: Int = 3
     private var renderedEmptyMessage: String? = nil
+    private var isShowingEmptyPlaceholder: Bool = false
     private var lastAppliedScrollTrigger: Int = 0
     private var isProgrammaticScroll: Bool = false
 
@@ -354,6 +355,7 @@ public final class MACLogbookConsoleContainerView: NSView {
             .backgroundColor: NSColor.selectedTextBackgroundColor,
             .foregroundColor: NSColor.selectedTextColor
         ]
+        textView.layoutManager?.delegate = self
 
         scrollView.documentView = textView
         addSubview(scrollView)
@@ -465,6 +467,7 @@ public final class MACLogbookConsoleContainerView: NSView {
                 renderedWorkspaceColWidth = 0
                 renderedLineNumColWidth = 3
                 renderedEmptyMessage = emptyMessage
+                isShowingEmptyPlaceholder = true
                 isProgrammaticScroll = true
                 storage.beginEditing()
                 storage.setAttributedString(Self.makeEmptyAttributedString(emptyMessage))
@@ -475,6 +478,7 @@ public final class MACLogbookConsoleContainerView: NSView {
         }
 
         renderedEmptyMessage = nil
+        isShowingEmptyPlaceholder = false
 
         let preservedScrollOrigin = scrollView.contentView.bounds.origin
         let preservedSelections = textView.selectedRanges
@@ -574,7 +578,32 @@ public final class MACLogbookConsoleContainerView: NSView {
     private static let lineNumberFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
     private static let messageSeparatorFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
     private static let messageFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
+    private static let rowLineSpacing: CGFloat = 2.5
+    private static let rowParagraphSpacing: CGFloat = 3.0
+    private static let minimumEntryUsedLineHeight: CGFloat = {
+        NSLayoutManager().defaultLineHeight(for: messageFont) + rowLineSpacing
+    }()
     private static let maxWorkspaceBadgeChars: Int = 18
+
+    public func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
+        lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
+        baselineOffset: UnsafeMutablePointer<CGFloat>,
+        in textContainer: NSTextContainer,
+        forGlyphRange glyphRange: NSRange
+    ) -> Bool {
+        guard !isShowingEmptyPlaceholder else { return false }
+        let minUsed = Self.minimumEntryUsedLineHeight
+        if lineFragmentUsedRect.pointee.size.height < minUsed {
+            lineFragmentUsedRect.pointee.size.height = minUsed
+            if lineFragmentRect.pointee.size.height < minUsed {
+                lineFragmentRect.pointee.size.height = minUsed
+            }
+            return true
+        }
+        return false
+    }
 
     private static func normalizedWorkspaceLabel(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
