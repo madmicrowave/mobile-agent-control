@@ -4571,7 +4571,7 @@ private enum MACLogCategory: String, CaseIterable, Identifiable {
         case .agent: return .purple
         case .cicd: return .blue
         case .git: return .mint
-        case .system: return .secondary
+        case .system: return Color(red: 0.25, green: 0.29, blue: 0.36)
         case .errors: return .red
         }
     }
@@ -4734,12 +4734,12 @@ private final class LiveActivityTabVM: ObservableObject {
         } else if line.contains("[MAC]") || lower.contains("sleep") || lower.contains("session auth") || lower.contains("login item") {
             category = .system
             badgeLabel = "MAC"
-            badgeColor = isSuccess ? .green : .secondary
+            badgeColor = isSuccess ? .green : Color(red: 0.25, green: 0.29, blue: 0.36)
             icon = "apple.logo"
         } else {
             category = .system
             badgeLabel = "LOG"
-            badgeColor = .secondary.opacity(0.8)
+            badgeColor = Color(red: 0.22, green: 0.25, blue: 0.31)
             icon = "terminal"
         }
 

@@ -1594,7 +1594,7 @@ private func testTopTabStateSectionAndScrollPreservation() throws {
         sleepPreventer: SleepPreventer(),
         launchAtLoginManager: launchMgr
     )
-    appState.logLines = (1...45).map { "[agent] Log entry \($0) for scroll preservation [ws:Alpha]" }
+    appState.logLines = ["General telemetry line without category tag"] + (1...45).map { "[agent] Log entry \($0) for scroll preservation [ws:Alpha]" }
     appState.logRevision &+= 1
 
     let rootView = MACSettingsRootView(
@@ -1669,6 +1669,23 @@ private func testTopTabStateSectionAndScrollPreservation() throws {
         return
     }
     expect(!logbookPane.isHidden, "Logbook pane visible")
+    win.appearance = NSAppearance(named: .darkAqua)
+    pumpLayout()
+    if let storage = logbookConsole.textView.textStorage,
+       let logBadgeRange = storage.string.range(of: "LOG") {
+        let nsRange = NSRange(logBadgeRange, in: storage.string)
+        let bg = storage.attribute(.backgroundColor, at: nsRange.location, effectiveRange: nil) as? NSColor
+        let srgb = bg?.usingColorSpace(.sRGB)
+        expect(srgb != nil, "Expected sRGB background color on LOG badge")
+        if let srgb {
+            expect(
+                srgb.redComponent < 0.32 && srgb.greenComponent < 0.35 && srgb.blueComponent < 0.42,
+                "LOG badge background must stay dark gray for high contrast with white text in Dark Mode, got (\(srgb.redComponent), \(srgb.greenComponent), \(srgb.blueComponent))"
+            )
+        }
+    } else {
+        expect(false, "Expected LOG badge in first Logbook row")
+    }
     logbookConsole.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 18))
     logbookConsole.scrollView.reflectScrolledClipView(logbookConsole.scrollView.contentView)
     logbookConsole.handleUserScroll(scrollingDeltaY: 20)
