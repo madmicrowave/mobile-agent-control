@@ -2167,6 +2167,166 @@ func testActiveTurnContextualButtonsAndSubFixPrompt() throws {
     print("✓ Active turn contextual buttons & sub-fix prompt passed")
 }
 
+@MainActor
+private func testFullApplicationRebootOnRestart() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-reboot-test-\(UUID().uuidString)", isDirectory: true)
+    let runtimeDir = tempDir.appendingPathComponent("runtime", isDirectory: true)
+    let srcDir = runtimeDir.appendingPathComponent("src", isDirectory: true)
+    let dataDir = tempDir.appendingPathComponent("data", isDirectory: true)
+    let launchDir = tempDir.appendingPathComponent("LaunchAgents", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+    // 1. Verify bundle path resolution walks Contents/MacOS/MAC up to mac.app
+    let resolvedAppURL = MACAppRelaunchManager.resolveAppBundleOrExecutableURL(
+        bundleURL: URL(fileURLWithPath: "/tmp/bin"),
+        executableURL: URL(fileURLWithPath: "/Applications/mac.app/Contents/MacOS/MAC")
+    )
+    expect(resolvedAppURL.path == "/Applications/mac.app", "Expected executable inside .app bundle to resolve to mac.app")
+
+    // 2. Verify detached shell relauncher waits for old PID to exit, then launches target executable
+    let markerPath = tempDir.appendingPathComponent("relaunch-fired.txt").path
+    let mockTargetURL = tempDir.appendingPathComponent("mock-mac-relaunch.sh")
+    let mockTargetScript = """
+    #!/bin/sh
+    printf "REBOOTED_OK" > "\(markerPath)"
+    """
+    try mockTargetScript.write(to: mockTargetURL, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mockTargetURL.path)
+
+    let dummyOldApp = Process()
+    dummyOldApp.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    dummyOldApp.arguments = ["0.25"]
+    try dummyOldApp.run()
+
+    try MACAppRelaunchManager.spawnDetachedRelauncher(waitingForPid: dummyOldApp.processIdentifier, targetURL: mockTargetURL)
+    expect(!FileManager.default.fileExists(atPath: markerPath), "Relauncher must wait while old PID is still running")
+
+    let relaunchWaitDeadline = Date().addingTimeInterval(3.0)
+    while Date() < relaunchWaitDeadline && !FileManager.default.fileExists(atPath: markerPath) {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
+    let markerText = (try? String(contentsOfFile: markerPath, encoding: .utf8)) ?? ""
+    expect(markerText == "REBOOTED_OK", "Detached relauncher must launch target after old PID exits")
+
+    // 3. Verify clicking Restart... triggers full application reboot (not just bot restart),
+    //    preserving open window/tab/workspace and restarting Telegram polling in the fresh app instance
+    let argsFilePath = dataDir.appendingPathComponent("reboot-bot-args.txt").path
+    let mockBot = """
+    import fs from 'node:fs';
+    import readline from 'node:readline';
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.once('line', (pw) => {
+      if (!pw || !pw.trim()) process.exit(2);
+      fs.writeFileSync(\( String(reflecting: argsFilePath) ), process.argv.slice(2).join(' '), 'utf8');
+      console.log('  Telegram Bot    : @mac_reboot_bot (https://t.me/mac_reboot_bot)');
+      console.log('  Long-polling active');
+      setInterval(() => {}, 1000);
+    });
+    process.on('SIGTERM', () => process.exit(0));
+    """
+    try mockBot.write(to: srcDir.appendingPathComponent("bot.mjs"), atomically: true, encoding: .utf8)
+
+    let wsAlpha = MACWorkspace(id: "alpha", label: "Alpha", path: tempDir.path)
+    let wsBeta = MACWorkspace(id: "beta", label: "Beta", path: tempDir.path)
+    let store = MACConfigFileStore(dataDir: dataDir)
+    try store.save(MACConfig(workspaces: [wsAlpha, wsBeta], telegramBotToken: "999999:REBOOT_TOKEN"))
+
+    let launchMgr = LaunchAtLoginManager(
+        launchAgentsDirectory: launchDir,
+        executablePathProvider: { "/Applications/mac.app/Contents/MacOS/MAC" }
+    )
+    let oldAppState = MACAppState(
+        dataDir: dataDir,
+        runtimeRootURL: runtimeDir,
+        sleepPreventer: SleepPreventer(),
+        launchAtLoginManager: launchMgr
+    )
+
+    let nextPassword = "same-password-123"
+    var capturedRelaunchStates: [MACAppRelaunchState] = []
+    let oldController = MACStatusBarController(
+        appState: oldAppState,
+        isHeadlessTestMode: true,
+        passwordProvider: { _ in nextPassword },
+        appRelaunchHandler: { state in
+            capturedRelaunchStates.append(state)
+        }
+    )
+    defer { oldController.removeStatusItem() }
+
+    // Start bot in old app instance
+    oldController.handleStartClicked()
+    let startWait = Date().addingTimeInterval(4.0)
+    while Date() < startWait && oldAppState.status != .running(botUsername: "mac_reboot_bot") {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
+    expect(oldAppState.status == .running(botUsername: "mac_reboot_bot"), "Old app instance bot running")
+
+    oldAppState.selectedTab = .workspaces
+    oldAppState.selectedWorkspaceId = "beta"
+
+    // Click Restart... keeping same password -> must stop old bot & invoke full app relaunch with preserveUnlockedSessions=true
+    oldController.handleRestartClicked()
+    expect(oldAppState.status == .stopped, "Old app bot stopped cleanly prior to process termination")
+    expect(capturedRelaunchStates.count == 1, "Expected 1 full application relaunch invocation")
+    expect(capturedRelaunchStates[0].shouldStartBot == true, "Relaunch state marks shouldStartBot == true")
+    expect(capturedRelaunchStates[0].preserveUnlockedSessions == true, "Keeping same password preserves unlocked Telegram sessions")
+    expect(capturedRelaunchStates[0].selectedTab == MACSettingsTab.workspaces.rawValue, "Relaunch state preserves selected tab")
+    expect(capturedRelaunchStates[0].selectedWorkspaceId == "beta", "Relaunch state preserves selected workspace")
+
+    // Simulate freshly launched mac.app process booting up
+    let newAppState = MACAppState(
+        dataDir: dataDir,
+        runtimeRootURL: runtimeDir,
+        sleepPreventer: SleepPreventer(),
+        launchAtLoginManager: launchMgr
+    )
+    let newController = MACStatusBarController(
+        appState: newAppState,
+        isHeadlessTestMode: true,
+        passwordProvider: { _ in "rotated-password-456" },
+        appRelaunchHandler: { state in
+            capturedRelaunchStates.append(state)
+        }
+    )
+    defer { newController.removeStatusItem() }
+
+    let restoredStart = newController.restoreRelaunchStateOrAutoStart()
+    expect(restoredStart == true, "Rebooted app instance automatically starts Telegram bot")
+    expect(newAppState.selectedTab == .workspaces, "Rebooted app instance restores selected tab")
+    expect(newAppState.selectedWorkspaceId == "beta", "Rebooted app instance restores selected workspace")
+    expect(
+        !FileManager.default.fileExists(atPath: MACAppRelaunchManager.stateFileURL(dataDir: dataDir).path),
+        "One-shot app-relaunch-state.json consumed and deleted on startup"
+    )
+
+    let newBootWait = Date().addingTimeInterval(4.0)
+    while Date() < newBootWait && newAppState.status != .running(botUsername: "mac_reboot_bot") {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
+    expect(newAppState.status == .running(botUsername: "mac_reboot_bot"), "Rebooted app instance reaches .running")
+    let samePwArgs = (try? String(contentsOfFile: argsFilePath, encoding: .utf8)) ?? ""
+    expect(samePwArgs.contains("--preserve-sessions"), "Keeping same password passes --preserve-sessions on app reboot")
+
+    // Click Restart... with a rotated password -> preserveUnlockedSessions must be false
+    newController.handleRestartClicked()
+    expect(capturedRelaunchStates.count == 2, "Second Restart... triggers full app reboot")
+    expect(capturedRelaunchStates[1].preserveUnlockedSessions == false, "Rotated password resets unlocked Telegram sessions")
+    _ = MACAppRelaunchManager.consumePendingRelaunchState(dataDir: dataDir)
+    newAppState.stopBot()
+
+    // Click Restart... while Stopped -> reboots app without prompting for password and stays stopped
+    expect(newController.restartMenuItem.isEnabled, "Restart... menu item remains enabled even when bot is stopped")
+    newController.handleRestartClicked()
+    expect(capturedRelaunchStates.count == 3 && capturedRelaunchStates[2].shouldStartBot == false, "Restart while stopped reboots app in stopped state")
+    _ = MACAppRelaunchManager.consumePendingRelaunchState(dataDir: dataDir)
+
+    print("✓ Full application & Telegram bot reboot on Restart... passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -2198,6 +2358,7 @@ struct MACAppTests {
                 try testFileDiffLoadingAndSyntaxHighlighting()
                 try testWorkHistoryStatPillsAndHoverTooltips()
                 try testTopTabStateSectionAndScrollPreservation()
+                try testFullApplicationRebootOnRestart()
             }
             print("✅ All MAC macOS native app tests passed!")
         } catch {

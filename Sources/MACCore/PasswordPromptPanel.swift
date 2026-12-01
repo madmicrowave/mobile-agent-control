@@ -2,14 +2,17 @@ import AppKit
 
 @MainActor
 public enum PasswordPromptPanel {
-    public static func promptForSessionPassword(isRestart: Bool) -> String? {
+    public static func promptForSessionPassword(isRestart: Bool, initialPassword: String? = nil) -> String? {
         NSApp.activate(ignoringOtherApps: true)
 
+        let prefill = initialPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = isRestart ? "Restart MAC Bot Session" : "Start MAC Bot Session"
+        alert.messageText = isRestart ? "Restart AI MAC Application" : "Start MAC Bot Session"
         alert.informativeText = isRestart
-            ? "Enter a new session password for the restarted bot run. Previous Telegram sessions will re-authenticate with this password."
+            ? (prefill.isEmpty
+                ? "Enter a session password to reboot the AI MAC application and Telegram bot:"
+                : "AI MAC and the Telegram bot will reboot completely. Press Return to keep your current session password, or enter a new password:")
             : "Enter a session password for this bot run (used to unlock Telegram). Your Mac will be prevented from sleeping while MAC is running."
 
         let containerWidth: CGFloat = 320
@@ -18,11 +21,17 @@ public enum PasswordPromptPanel {
         let secureField = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: containerWidth, height: 26))
         secureField.placeholderString = "Session password..."
         secureField.usesSingleLineMode = true
+        if !prefill.isEmpty {
+            secureField.stringValue = prefill
+        }
 
         let plainField = NSTextField(frame: NSRect(x: 0, y: 28, width: containerWidth, height: 26))
         plainField.placeholderString = "Session password..."
         plainField.usesSingleLineMode = true
         plainField.isHidden = true
+        if !prefill.isEmpty {
+            plainField.stringValue = prefill
+        }
 
         let showToggle = ButtonToggleHelper(secureField: secureField, plainField: plainField)
         let checkbox = NSButton(checkboxWithTitle: "Show password", target: showToggle, action: #selector(ButtonToggleHelper.toggleChanged(_:)))
@@ -33,7 +42,7 @@ public enum PasswordPromptPanel {
         container.addSubview(checkbox)
 
         alert.accessoryView = container
-        let okButton = alert.addButton(withTitle: isRestart ? "Restart Bot" : "Start Bot")
+        let okButton = alert.addButton(withTitle: isRestart ? "Restart AI MAC" : "Start Bot")
         okButton.keyEquivalent = "\r"
         alert.addButton(withTitle: "Cancel")
 
@@ -43,6 +52,9 @@ public enum PasswordPromptPanel {
 
         DispatchQueue.main.async {
             alert.window.makeFirstResponder(secureField)
+            if !prefill.isEmpty {
+                secureField.selectText(nil)
+            }
         }
 
         while true {

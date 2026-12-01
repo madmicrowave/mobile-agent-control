@@ -552,6 +552,11 @@ public struct MACSettingsRootView: View {
                     .tint(.red)
                     .fixedSize()
                 } else {
+                    Button("Restart...") {
+                        onRestartRequested()
+                    }
+                    .fixedSize()
+
                     Button("Start...") {
                         onStartRequested()
                     }

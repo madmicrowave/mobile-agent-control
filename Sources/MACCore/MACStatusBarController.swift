@@ -24,17 +24,22 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
     public let isHeadlessTestMode: Bool
 
     private let passwordProvider: @MainActor (Bool) -> String?
+    private let appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)?
 
     public init(
         appState: MACAppState,
         isHeadlessTestMode: Bool = ProcessInfo.processInfo.environment["MAC_HEADLESS_TEST"] == "1",
-        passwordProvider: (@MainActor (Bool) -> String?)? = nil
+        passwordProvider: (@MainActor (Bool) -> String?)? = nil,
+        appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)? = nil
     ) {
         self.appState = appState
         self.isHeadlessTestMode = isHeadlessTestMode
+        let defaultDataDir = appState.configStore.dataDir
         self.passwordProvider = passwordProvider ?? { isRestart in
-            PasswordPromptPanel.promptForSessionPassword(isRestart: isRestart)
+            let existing = isRestart ? MACBotAutoStartStore.loadPassword(dataDir: defaultDataDir) : nil
+            return PasswordPromptPanel.promptForSessionPassword(isRestart: isRestart, initialPassword: existing)
         }
+        self.appRelaunchHandler = appRelaunchHandler
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.menu = NSMenu(title: "MAC")
         super.init()
@@ -340,7 +345,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
         let active = appState.status.isRunningOrStarting
         startMenuItem.isEnabled = !active
-        restartMenuItem.isEnabled = active
+        restartMenuItem.isEnabled = true
         stopMenuItem.isEnabled = active
 
         launchAtLoginMenuItem.state = appState.launchAtLogin ? .on : .off
@@ -388,8 +393,113 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
     }
 
     @objc public func handleRestartClicked() {
-        guard let password = passwordProvider(true) else { return }
-        appState.restartBot(sessionPassword: password)
+        let dataDir = appState.configStore.dataDir
+        let wasWindowVisible = (settingsWindow?.isVisible == true)
+        let relaunchState: MACAppRelaunchState
+
+        if appState.status.isRunningOrStarting {
+            let previousPassword = MACBotAutoStartStore.loadPassword(dataDir: dataDir)
+            guard let rawPassword = passwordProvider(true) else { return }
+            let cleanPassword = rawPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanPassword.isEmpty else { return }
+            let preserveSessions = (previousPassword != nil && previousPassword == cleanPassword)
+            MACBotAutoStartStore.savePassword(cleanPassword, dataDir: dataDir)
+            relaunchState = MACAppRelaunchState(
+                wasWindowVisible: wasWindowVisible,
+                selectedTab: appState.selectedTab.rawValue,
+                selectedWorkspaceId: appState.selectedWorkspaceId,
+                shouldStartBot: true,
+                preserveUnlockedSessions: preserveSessions
+            )
+        } else {
+            MACBotAutoStartStore.clear(dataDir: dataDir)
+            relaunchState = MACAppRelaunchState(
+                wasWindowVisible: wasWindowVisible,
+                selectedTab: appState.selectedTab.rawValue,
+                selectedWorkspaceId: appState.selectedWorkspaceId,
+                shouldStartBot: false,
+                preserveUnlockedSessions: false
+            )
+        }
+
+        _ = MACAppRelaunchManager.savePendingRelaunchState(relaunchState, dataDir: dataDir)
+
+        if let customRelaunch = appRelaunchHandler {
+            if relaunchState.shouldStartBot {
+                appState.stopBotForAppTermination()
+            } else {
+                appState.stopBot(silent: true, preserveAutoStart: false)
+            }
+            customRelaunch(relaunchState)
+            return
+        }
+
+        if isHeadlessTestMode {
+            // In headless unit tests without a custom relaunch handler, perform a full state tear-down & reboot restore cycle in-process
+            if relaunchState.shouldStartBot {
+                appState.stopBotForAppTermination()
+            } else {
+                appState.stopBot(silent: true, preserveAutoStart: false)
+            }
+            _ = restoreRelaunchStateOrAutoStart()
+            return
+        }
+
+        rebootApplicationNow(relaunchState: relaunchState)
+    }
+
+    private func rebootApplicationNow(relaunchState: MACAppRelaunchState) {
+        appState.appendLog("[MAC] 🔄 Rebooting AI MAC application & Telegram bot...")
+        if relaunchState.shouldStartBot {
+            appState.stopBotForAppTermination()
+        } else {
+            appState.stopBot(silent: true, preserveAutoStart: false)
+        }
+
+        let targetURL = MACAppRelaunchManager.resolveAppBundleOrExecutableURL()
+        _ = try? MACAppRelaunchManager.spawnDetachedRelauncher(waitingForPid: getpid(), targetURL: targetURL)
+
+        settingsWindow?.orderOut(nil)
+        aboutWindow?.orderOut(nil)
+        removeStatusItem()
+        NSApp.terminate(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            Darwin.exit(0)
+        }
+    }
+
+    @discardableResult
+    public func restoreRelaunchStateOrAutoStart() -> Bool {
+        if let relaunch = MACAppRelaunchManager.consumePendingRelaunchState(dataDir: appState.configStore.dataDir) {
+            if let savedWsId = relaunch.selectedWorkspaceId,
+               appState.config.workspaces.contains(where: { $0.id == savedWsId }) {
+                appState.selectedWorkspaceId = savedWsId
+            }
+            let targetTab = MACSettingsTab(rawValue: relaunch.selectedTab) ?? .general
+            appState.selectedTab = targetTab
+
+            var didStart = false
+            if relaunch.shouldStartBot {
+                didStart = appState.autoStartIfPreviouslyRunning(
+                    preserveUnlockedSessions: relaunch.preserveUnlockedSessions,
+                    customLogMessage: "[MAC] 🔄 Rebooted AI MAC application — starting Telegram Bot..."
+                )
+            }
+            if relaunch.wasWindowVisible {
+                openApp(tab: targetTab)
+            } else if appState.config.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                openApp(tab: .general)
+            }
+            refreshUI()
+            return didStart
+        }
+
+        if appState.config.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            openApp(tab: .general)
+            return false
+        } else {
+            return appState.autoStartIfPreviouslyRunning()
+        }
     }
 
     @objc public func handleStopClicked() {

@@ -12,13 +12,9 @@ final class MACAppDelegate: NSObject, NSApplicationDelegate {
         appState = MACAppState()
         statusBarController = MACStatusBarController(appState: appState)
 
-        // If Telegram Bot Token hasn't been configured yet on first run, open General tab;
-        // otherwise automatically resume the bot if it was active prior to app restart.
-        if appState.config.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            statusBarController.openApp(tab: .general)
-        } else {
-            _ = appState.autoStartIfPreviouslyRunning()
-        }
+        // Restore full app & bot state after an application reboot (Restart...),
+        // or open General on first run if token is missing, or auto-start if previously running.
+        _ = statusBarController.restoreRelaunchStateOrAutoStart()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

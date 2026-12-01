@@ -61,6 +61,122 @@ public enum MACBotAutoStartStore {
     }
 }
 
+public struct MACAppRelaunchState: Codable, Equatable {
+    public var relaunchAt: String
+    public var wasWindowVisible: Bool
+    public var selectedTab: String
+    public var selectedWorkspaceId: String?
+    public var shouldStartBot: Bool
+    public var preserveUnlockedSessions: Bool
+
+    public init(
+        relaunchAt: String = ISO8601DateFormatter().string(from: Date()),
+        wasWindowVisible: Bool,
+        selectedTab: String,
+        selectedWorkspaceId: String?,
+        shouldStartBot: Bool,
+        preserveUnlockedSessions: Bool
+    ) {
+        self.relaunchAt = relaunchAt
+        self.wasWindowVisible = wasWindowVisible
+        self.selectedTab = selectedTab
+        self.selectedWorkspaceId = selectedWorkspaceId
+        self.shouldStartBot = shouldStartBot
+        self.preserveUnlockedSessions = preserveUnlockedSessions
+    }
+}
+
+public enum MACAppRelaunchManager {
+    public static let stateFileName = "app-relaunch-state.json"
+
+    public static func stateFileURL(dataDir: URL) -> URL {
+        dataDir.appendingPathComponent(stateFileName)
+    }
+
+    @discardableResult
+    public static func savePendingRelaunchState(_ state: MACAppRelaunchState, dataDir: URL) -> Bool {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dataDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = stateFileURL(dataDir: dataDir)
+        guard let encoded = try? JSONEncoder().encode(state) else {
+            return false
+        }
+        do {
+            try encoded.write(to: url, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public static func consumePendingRelaunchState(dataDir: URL) -> MACAppRelaunchState? {
+        let url = stateFileURL(dataDir: dataDir)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        defer {
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let raw = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(MACAppRelaunchState.self, from: raw) else {
+            return nil
+        }
+        return state
+    }
+
+    public static func resolveAppBundleOrExecutableURL(
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL
+    ) -> URL {
+        if bundleURL.pathExtension.lowercased() == "app" {
+            return bundleURL
+        }
+        if let execURL = executableURL {
+            var current = execURL.deletingLastPathComponent()
+            for _ in 0..<4 {
+                if current.pathExtension.lowercased() == "app" {
+                    return current
+                }
+                let parent = current.deletingLastPathComponent()
+                if parent.path == current.path { break }
+                current = parent
+            }
+            return execURL
+        }
+        return bundleURL
+    }
+
+    @discardableResult
+    public static func spawnDetachedRelauncher(waitingForPid pid: pid_t, targetURL: URL) throws -> Process {
+        let script = """
+        (
+          pid="$1"
+          target="$2"
+          i=0
+          while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 60 ]; do
+            /bin/sleep 0.1
+            i=$((i + 1))
+          done
+          if [ -d "$target" ]; then
+            /usr/bin/open "$target"
+          elif [ -x "$target" ]; then
+            "$target" >/dev/null 2>&1 &
+          fi
+        ) >/dev/null 2>&1 &
+        """
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", script, "--", "\(pid)", targetURL.path]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        proc.waitUntilExit()
+        return proc
+    }
+}
+
 public enum MACBotRunStatus: Equatable {
     case stopped
     case starting
@@ -412,7 +528,10 @@ public final class MACAppState: ObservableObject {
     }
 
     @discardableResult
-    public func autoStartIfPreviouslyRunning() -> Bool {
+    public func autoStartIfPreviouslyRunning(
+        preserveUnlockedSessions: Bool = true,
+        customLogMessage: String? = nil
+    ) -> Bool {
         guard !status.isRunningOrStarting else { return true }
         guard let restoredPassword = MACBotAutoStartStore.loadPassword(dataDir: configStore.dataDir) else {
             return false
@@ -421,8 +540,8 @@ public final class MACAppState: ObservableObject {
         guard !config.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        appendLog("[MAC] 🔄 Auto-starting Telegram Bot from previous active session...")
-        startBot(sessionPassword: restoredPassword, preserveUnlockedSessions: true)
+        appendLog(customLogMessage ?? "[MAC] 🔄 Auto-starting Telegram Bot from previous active session...")
+        startBot(sessionPassword: restoredPassword, preserveUnlockedSessions: preserveUnlockedSessions)
         return status.isRunningOrStarting
     }
 
