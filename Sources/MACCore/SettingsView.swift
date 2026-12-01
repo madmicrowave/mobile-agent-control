@@ -3641,14 +3641,19 @@ private struct WorkspaceEditorFormView: View {
                                             Text("Branch:")
                                                 .font(.system(size: 11.5))
                                                 .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
                                             TextField("master (default)", text: $repo.branch)
                                                 .textFieldStyle(.roundedBorder)
-                                                .frame(width: 140)
+                                                .frame(minWidth: 100, idealWidth: 140, maxWidth: 150)
                                         }
+                                        .layoutPriority(1)
 
                                         Toggle("No origin", isOn: $repo.noOrigin)
                                             .toggleStyle(.checkbox)
                                             .font(.system(size: 11.5))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .help("If enabled, commits changes locally without pushing (no git remote origin).")
 
                                         if !repo.noOrigin {
@@ -3664,14 +3669,17 @@ private struct WorkspaceEditorFormView: View {
                                                         .font(.system(size: 11))
                                                     Text("Open Repository")
                                                         .font(.system(size: 11.5, weight: .medium))
+                                                        .lineLimit(1)
                                                 }
+                                                .fixedSize(horizontal: true, vertical: false)
                                             }
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .help("Open remote Git repository in browser (GitHub, GitLab, Bitbucket)")
                                         }
 
-                                        Spacer()
+                                        Spacer(minLength: 0)
                                     }
 
                                     if draft.ciProvider != "none" && !draft.ciProvider.isEmpty {
