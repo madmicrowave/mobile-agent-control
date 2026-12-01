@@ -34,8 +34,11 @@ import {
   isFatalAgentResponseError,
   isAgyTimeoutError,
   normalizeAgyTimeout,
+  normalizeAgentTimeoutMinutes,
   isAgyTimeoutDisabled,
   DEFAULT_AGY_TIMEOUT,
+  DEFAULT_AGENT_TIMEOUT_MINUTES,
+  MIN_AGENT_TIMEOUT_MINUTES,
   MAX_AGY_TIMEOUT_SECONDS,
   resolveEffectiveModelAndLevel
 } from '../src/agy-runner.mjs';
@@ -545,26 +548,50 @@ describe('Unit Helpers & Interactive Setup Wizard', () => {
     assert.match(args[1], /Attached User Photo\(s\)/);
     assert.match(args[1], /\/tmp\/bot-uploads\/shot1\.jpg/);
 
-    // Timeout normalization & capping: defaults to 30m0s, strictly capped at 30 minutes max, supports disabling with 0s/none/disabled/off
-    assert.equal(normalizeAgyTimeout(), '30m0s');
+    // Timeout normalization: defaults to 45m0s (45 min), min non-zero 5 min in settings, 0 = unlimited ('0s'), uncapped above 30m
+    assert.equal(DEFAULT_AGENT_TIMEOUT_MINUTES, 45);
+    assert.equal(MIN_AGENT_TIMEOUT_MINUTES, 5);
+    assert.equal(DEFAULT_AGY_TIMEOUT, '45m0s');
+    assert.equal(normalizeAgyTimeout(), '45m0s');
+    assert.equal(normalizeAgyTimeout('45m0s'), '45m0s');
+    assert.equal(normalizeAgyTimeout('45m'), '45m0s');
+    assert.equal(normalizeAgyTimeout(45), '45m0s');
+    assert.equal(normalizeAgyTimeout('60m'), '60m0s');
+    assert.equal(normalizeAgyTimeout('120m'), '120m0s');
     assert.equal(normalizeAgyTimeout('30m0s'), '30m0s');
     assert.equal(normalizeAgyTimeout('30m'), '30m0s');
     assert.equal(normalizeAgyTimeout('10m'), '10m0s');
     assert.equal(normalizeAgyTimeout('600s'), '10m0s');
     assert.equal(normalizeAgyTimeout('2m30s'), '2m30s');
     assert.equal(normalizeAgyTimeout('120s'), '2m0s');
-    assert.equal(normalizeAgyTimeout('45m'), '30m0s');
-    assert.equal(normalizeAgyTimeout('60m'), '30m0s');
+    assert.equal(normalizeAgyTimeout(0), '0s');
     assert.equal(normalizeAgyTimeout('0'), '0s');
     assert.equal(normalizeAgyTimeout('0s'), '0s');
     assert.equal(normalizeAgyTimeout('none'), '0s');
     assert.equal(normalizeAgyTimeout('disabled'), '0s');
     assert.equal(normalizeAgyTimeout('off'), '0s');
+    assert.equal(normalizeAgyTimeout('unlimited'), '0s');
+    assert.ok(isAgyTimeoutDisabled(0));
     assert.ok(isAgyTimeoutDisabled('0s'));
     assert.ok(isAgyTimeoutDisabled('disabled'));
-    assert.equal(isAgyTimeoutDisabled('30m0s'), false);
+    assert.ok(isAgyTimeoutDisabled('unlimited'));
+    assert.equal(isAgyTimeoutDisabled('45m0s'), false);
+
+    // Settings minutes normalization: default 45, min non-zero 5, 0 = unlimited, legacy '30m0s' migrates to 45
+    assert.equal(normalizeAgentTimeoutMinutes(undefined, ''), 45);
+    assert.equal(normalizeAgentTimeoutMinutes(undefined, '30m0s'), 45);
+    assert.equal(normalizeAgentTimeoutMinutes(30, '30m0s'), 30);
+    assert.equal(normalizeAgentTimeoutMinutes(45), 45);
+    assert.equal(normalizeAgentTimeoutMinutes(90), 90);
+    assert.equal(normalizeAgentTimeoutMinutes(5), 5);
+    assert.equal(normalizeAgentTimeoutMinutes(3), 5);
+    assert.equal(normalizeAgentTimeoutMinutes(1), 5);
+    assert.equal(normalizeAgentTimeoutMinutes(0), 0);
+    assert.equal(normalizeAgentTimeoutMinutes(-5), 0);
+    assert.equal(normalizeAgentTimeoutMinutes(undefined, '0s'), 0);
 
     // Timeout error detection & non-fatal resolution
+    assert.ok(isAgyTimeoutError('[agy] print timeout after 45m0s with turn in progress; returning partial output'));
     assert.ok(isAgyTimeoutError('[agy] print timeout after 30m0s with turn in progress; returning partial output'));
     assert.ok(isAgyTimeoutError('[agy] print timeout after 5m0s with turn in progress; returning partial output'));
     assert.ok(isAgyTimeoutError('AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}'));
@@ -572,11 +599,11 @@ describe('Unit Helpers & Interactive Setup Wizard', () => {
     assert.equal(isAgyTimeoutError('syntax error: unexpected token'), false);
     assert.equal(isFatalAgentResponseError('[agy] print timeout after 5m0s'), false);
 
-    // buildAgyArgs default timeout is 30m0s, caps at 30m0s, and supports disabled 0s
+    // buildAgyArgs default timeout is 45m0s, supports custom durations (e.g. 60m0s), and supports disabled 0s
     assert.ok(args.includes('--print-timeout'));
-    assert.equal(args[args.indexOf('--print-timeout') + 1], '30m0s');
-    const cappedArgs = buildAgyArgs({ prompt: 'test', timeout: '45m' });
-    assert.equal(cappedArgs[cappedArgs.indexOf('--print-timeout') + 1], '30m0s');
+    assert.equal(args[args.indexOf('--print-timeout') + 1], '45m0s');
+    const customArgs = buildAgyArgs({ prompt: 'test', timeout: '60m' });
+    assert.equal(customArgs[customArgs.indexOf('--print-timeout') + 1], '60m0s');
     const disabledArgs = buildAgyArgs({ prompt: 'test', timeout: '0' });
     assert.equal(disabledArgs[disabledArgs.indexOf('--print-timeout') + 1], '0s');
 

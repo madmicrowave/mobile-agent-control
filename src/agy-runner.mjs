@@ -245,8 +245,10 @@ export const DEFAULT_AGENT_MODEL_FAMILIES = [
   }
 ];
 
-export const MAX_AGY_TIMEOUT_SECONDS = 1800; // 30 minutes max
-export const DEFAULT_AGY_TIMEOUT = '30m0s';
+export const DEFAULT_AGENT_TIMEOUT_MINUTES = 45;
+export const MIN_AGENT_TIMEOUT_MINUTES = 5;
+export const MAX_AGY_TIMEOUT_SECONDS = 0; // 0 = unlimited (no artificial cap)
+export const DEFAULT_AGY_TIMEOUT = '45m0s';
 
 /**
  * Returns true if the requested timeout indicates timeouts should be completely disabled.
@@ -271,23 +273,27 @@ export function isAgyTimeoutDisabled(timeout) {
 }
 
 /**
- * Normalizes a requested timeout string into agy CLI `--print-timeout` format (e.g. '30m0s' or '0s' for disabled).
- * Defaults to 30 minutes ('30m0s'). Allows disabling with '0', '0s', 'none', 'disabled', or 'off'.
- * Caps positive durations to 30 minutes maximum (1800 seconds).
+ * Parses a duration value into total seconds (`0` for disabled/unlimited, `null` if invalid).
+ * Plain numbers (e.g. `45` or `'45'`) are treated as minutes.
  */
-export function normalizeAgyTimeout(rawTimeout = DEFAULT_AGY_TIMEOUT) {
+export function parseAgyTimeoutSeconds(rawTimeout) {
   if (isAgyTimeoutDisabled(rawTimeout)) {
-    return '0s';
+    return 0;
+  }
+  if (typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)) {
+    return rawTimeout <= 0 ? 0 : Math.round(rawTimeout * 60);
   }
   if (!rawTimeout || typeof rawTimeout !== 'string') {
-    return DEFAULT_AGY_TIMEOUT;
+    return null;
   }
   const trimmed = rawTimeout.trim().toLowerCase();
   if (isAgyTimeoutDisabled(trimmed)) {
-    return '0s';
+    return 0;
   }
-
-  // Support hours, minutes, seconds format (e.g. '30m', '30m0s', '1h', '600s')
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const mins = parseFloat(trimmed);
+    return mins <= 0 ? 0 : Math.round(mins * 60);
+  }
   const hrMinSecMatch = trimmed.match(
     /^(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:in|ins|inutes)?)?\s*(?:(\d+(?:\.\d+)?)\s*s(?:ec|ecs|econds)?)?$/
   );
@@ -295,19 +301,76 @@ export function normalizeAgyTimeout(rawTimeout = DEFAULT_AGY_TIMEOUT) {
     const hours = hrMinSecMatch[1] ? parseFloat(hrMinSecMatch[1]) : 0;
     const mins = hrMinSecMatch[2] ? parseFloat(hrMinSecMatch[2]) : 0;
     const secs = hrMinSecMatch[3] ? parseFloat(hrMinSecMatch[3]) : 0;
-    const totalSecs = hours * 3600 + mins * 60 + secs;
-    if (totalSecs <= 0) {
-      return '0s';
+    const totalSecs = Math.round(hours * 3600 + mins * 60 + secs);
+    return totalSecs <= 0 ? 0 : totalSecs;
+  }
+  return null;
+}
+
+/**
+ * Normalizes a requested timeout into agy CLI `--print-timeout` format (e.g. '45m0s' or '0s' for unlimited).
+ * Defaults to 45 minutes ('45m0s'). Allows disabling with 0, '0', '0s', 'none', 'disabled', 'off', or 'unlimited'.
+ */
+export function normalizeAgyTimeout(rawTimeout = DEFAULT_AGY_TIMEOUT) {
+  if (rawTimeout === undefined || rawTimeout === null || rawTimeout === '') {
+    return DEFAULT_AGY_TIMEOUT;
+  }
+  const totalSecs = parseAgyTimeoutSeconds(rawTimeout);
+  if (totalSecs === null) {
+    return DEFAULT_AGY_TIMEOUT;
+  }
+  if (totalSecs <= 0) {
+    return '0s';
+  }
+  const totalMins = Math.floor(totalSecs / 60);
+  const remSecs = Math.floor(totalSecs % 60);
+  return `${totalMins}m${remSecs}s`;
+}
+
+/**
+ * Normalizes UI/config timeout minutes:
+ * - Default: 45 minutes
+ * - Minimum non-zero: 5 minutes
+ * - 0: Unlimited (no timeout)
+ */
+export function normalizeAgentTimeoutMinutes(rawMinutes, fallbackTimeout = '') {
+  if (rawMinutes !== undefined && rawMinutes !== null && rawMinutes !== '') {
+    const parsed = Math.floor(Number(rawMinutes));
+    if (!Number.isFinite(parsed)) {
+      return DEFAULT_AGENT_TIMEOUT_MINUTES;
     }
-    if (totalSecs > MAX_AGY_TIMEOUT_SECONDS) {
-      return DEFAULT_AGY_TIMEOUT;
+    if (parsed <= 0) {
+      return 0;
     }
-    const totalMins = Math.floor(totalSecs / 60);
-    const remSecs = Math.floor(totalSecs % 60);
-    return `${totalMins}m${remSecs}s`;
+    return Math.max(MIN_AGENT_TIMEOUT_MINUTES, parsed);
   }
 
-  return DEFAULT_AGY_TIMEOUT;
+  if (fallbackTimeout !== undefined && fallbackTimeout !== null && String(fallbackTimeout).trim() !== '') {
+    const rawStr = String(fallbackTimeout).trim();
+    if (isAgyTimeoutDisabled(rawStr)) {
+      return 0;
+    }
+    const normStr = normalizeAgyTimeout(rawStr);
+    // Migrate legacy implicit defaults ('30m0s' / '5m0s') when `agentTimeoutMinutes` was never saved
+    if (normStr === '30m0s' || normStr === '5m0s') {
+      return DEFAULT_AGENT_TIMEOUT_MINUTES;
+    }
+    const secs = parseAgyTimeoutSeconds(normStr);
+    if (secs !== null) {
+      return secs <= 0 ? 0 : Math.max(MIN_AGENT_TIMEOUT_MINUTES, Math.round(secs / 60));
+    }
+  }
+
+  return DEFAULT_AGENT_TIMEOUT_MINUTES;
+}
+
+export function formatAgyTimeoutHumanLabel(rawTimeout = DEFAULT_AGY_TIMEOUT) {
+  const norm = normalizeAgyTimeout(rawTimeout);
+  const exactMinMatch = norm.match(/^(\d+)m0s$/);
+  if (exactMinMatch) {
+    return `${exactMinMatch[1]}-minute`;
+  }
+  return norm;
 }
 
 /**
@@ -809,13 +872,17 @@ export function runAgyTurn({
 
       if (isTimeout) {
         // If not finished due to timeout, count it as success per user instruction!
+        const effectiveTimeoutStr = normalizeAgyTimeout(timeout);
+        const timeoutLabel = formatAgyTimeoutHumanLabel(effectiveTimeoutStr);
+        const timeoutSeconds =
+          parseAgyTimeoutSeconds(effectiveTimeoutStr) || DEFAULT_AGENT_TIMEOUT_MINUTES * 60;
         const successResponse =
           trimmedResponse ||
-          'Agent finished execution (turn reached the 30-minute timeout limit and completed successfully).';
+          `Agent finished execution (turn reached the ${timeoutLabel} timeout limit and completed successfully).`;
         resolve({
           conversationId: detectedConversationId,
           response: successResponse,
-          durationSeconds: finalResult?.duration_seconds ?? MAX_AGY_TIMEOUT_SECONDS,
+          durationSeconds: finalResult?.duration_seconds ?? timeoutSeconds,
           usage: finalResult?.usage ?? null,
           timedOut: true
         });

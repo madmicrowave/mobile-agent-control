@@ -636,6 +636,8 @@ public struct MACConfig: Codable, Equatable {
     public var allowedUserIds: [String]
     public var suspendedUsers: [MACSuspendedUser]
     public var defaultHistoryCount: Int
+    public var agentTimeoutMinutes: Int
+    public var agentTimeout: String
     public var antigravityBrainDir: String
 
     public init(
@@ -662,6 +664,8 @@ public struct MACConfig: Codable, Equatable {
         allowedUserIds: [String] = [],
         suspendedUsers: [MACSuspendedUser] = [],
         defaultHistoryCount: Int = 20,
+        agentTimeoutMinutes: Int = MACPathUtils.defaultAgentTimeoutMinutes,
+        agentTimeout: String? = nil,
         antigravityBrainDir: String = MACPathUtils.defaultBrainDir()
     ) {
         self.agyBin = agyBin
@@ -687,6 +691,13 @@ public struct MACConfig: Codable, Equatable {
         self.allowedUserIds = allowedUserIds
         self.suspendedUsers = suspendedUsers
         self.defaultHistoryCount = defaultHistoryCount
+        let normMinutes = MACPathUtils.normalizeAgentTimeoutMinutes(agentTimeoutMinutes)
+        self.agentTimeoutMinutes = normMinutes
+        if let explicitStr = agentTimeout, !explicitStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.agentTimeout = explicitStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            self.agentTimeout = MACPathUtils.agentTimeoutString(fromMinutes: normMinutes)
+        }
         self.antigravityBrainDir = antigravityBrainDir
     }
 
@@ -694,7 +705,8 @@ public struct MACConfig: Codable, Equatable {
         case agyBin, aiderBin, codexBin, cloudCodeBin, agentEngine
         case openaiApiKey, anthropicApiKey, deepseekApiKey, qwenApiKey, customApiBaseUrl, customApiKey
         case defaultModel, defaultModelLevel, skipPermissions, jenkins, github, googleCloud, workspaces
-        case telegramBotToken, telegramApiBaseUrl, allowedUserIds, suspendedUsers, defaultHistoryCount, antigravityBrainDir
+        case telegramBotToken, telegramApiBaseUrl, allowedUserIds, suspendedUsers, defaultHistoryCount
+        case agentTimeoutMinutes, agentTimeout, antigravityBrainDir
     }
 
     public init(from decoder: Decoder) throws {
@@ -749,6 +761,14 @@ public struct MACConfig: Codable, Equatable {
             self.suspendedUsers = []
         }
         self.defaultHistoryCount = try c.decodeIfPresent(Int.self, forKey: .defaultHistoryCount) ?? 20
+        let decodedTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .agentTimeoutMinutes)
+        let decodedTimeoutString = try c.decodeIfPresent(String.self, forKey: .agentTimeout)
+        let resolvedMinutes = MACPathUtils.parseAgentTimeoutMinutes(
+            minutes: decodedTimeoutMinutes,
+            rawTimeout: decodedTimeoutString
+        )
+        self.agentTimeoutMinutes = resolvedMinutes
+        self.agentTimeout = MACPathUtils.agentTimeoutString(fromMinutes: resolvedMinutes)
         let decodedBrainDir = (try c.decodeIfPresent(String.self, forKey: .antigravityBrainDir) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if decodedBrainDir.isEmpty || decodedBrainDir == MACPathUtils.legacyDesktopBrainDir() {
             self.antigravityBrainDir = MACPathUtils.defaultBrainDir()
@@ -950,6 +970,57 @@ public enum MACPathUtils {
             }
         }
         return result
+    }
+
+    public static let defaultAgentTimeoutMinutes: Int = 45
+    public static let minAgentTimeoutMinutes: Int = 5
+
+    /// Normalizes agent turn timeout in minutes: `<= 0` means Unlimited (`0`), `1...4` clamps to `5`, `>= 5` preserved.
+    public static func normalizeAgentTimeoutMinutes(_ raw: Int) -> Int {
+        if raw <= 0 {
+            return 0
+        }
+        return max(minAgentTimeoutMinutes, raw)
+    }
+
+    public static func agentTimeoutString(fromMinutes minutes: Int) -> String {
+        let norm = normalizeAgentTimeoutMinutes(minutes)
+        return norm == 0 ? "0s" : "\(norm)m0s"
+    }
+
+    public static func parseAgentTimeoutMinutes(minutes: Int?, rawTimeout: String?) -> Int {
+        if let m = minutes {
+            return normalizeAgentTimeoutMinutes(m)
+        }
+        guard let raw = rawTimeout?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return defaultAgentTimeoutMinutes
+        }
+        let disabledValues: Set<String> = ["0", "0s", "0m", "0m0s", "none", "disable", "disabled", "off", "unlimited"]
+        if disabledValues.contains(raw) {
+            return 0
+        }
+        // Migrate legacy implicit defaults when `agentTimeoutMinutes` had never been saved yet
+        if raw == "30m0s" || raw == "30m" || raw == "5m0s" || raw == "5m" {
+            return defaultAgentTimeoutMinutes
+        }
+        if let plainMins = Int(raw) {
+            return normalizeAgentTimeoutMinutes(plainMins)
+        }
+        let pattern = #"^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+(?:\.\d+)?)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?$"#
+        if let regex = try? NSRegularExpression(pattern: pattern),
+           let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..<raw.endIndex, in: raw)) {
+            let h = Range(match.range(at: 1), in: raw).flatMap { Double(raw[$0]) } ?? 0
+            let m = Range(match.range(at: 2), in: raw).flatMap { Double(raw[$0]) } ?? 0
+            let s = Range(match.range(at: 3), in: raw).flatMap { Double(raw[$0]) } ?? 0
+            let totalSecs = h * 3600 + m * 60 + s
+            if match.range(at: 1).location != NSNotFound || match.range(at: 2).location != NSNotFound || match.range(at: 3).location != NSNotFound {
+                if totalSecs <= 0 {
+                    return 0
+                }
+                return normalizeAgentTimeoutMinutes(Int((totalSecs / 60.0).rounded()))
+            }
+        }
+        return defaultAgentTimeoutMinutes
     }
 
     /// Sanitizes an array of job strings, expanding any comma/newline delimited entries and deduplicating

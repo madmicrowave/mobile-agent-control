@@ -597,6 +597,7 @@ private final class GeneralTabVM: ObservableObject {
     init() {
         bindAutoSaveField($jenkinsDraft)
         bindAutoSaveField($timeoutMinutes)
+        bindAutoSaveField($agentTimeoutMinutes)
         bindAutoSaveField($githubDraft)
         bindAutoSaveField($googleCloudDraft)
         bindAutoSaveField($botToken)
@@ -641,7 +642,51 @@ private final class GeneralTabVM: ObservableObject {
     @Published var jenkinsDraft: MACJenkinsConfig = MACJenkinsConfig()
     @Published var showJenkinsToken: Bool = false
     @Published var timeoutMinutes: Int = 25
+    @Published var agentTimeoutMinutes: Int = MACPathUtils.defaultAgentTimeoutMinutes
+    @Published var agentTimeoutText: String = "\(MACPathUtils.defaultAgentTimeoutMinutes)"
     @Published var isTestingJenkins: Bool = false
+
+    func handleAgentTimeoutTextChanged(_ rawText: String) {
+        let digits = String(rawText.filter { $0.isNumber }.prefix(4))
+        if digits != rawText {
+            agentTimeoutText = digits
+        }
+        if let val = Int(digits) {
+            let norm = MACPathUtils.normalizeAgentTimeoutMinutes(val)
+            if agentTimeoutMinutes != norm {
+                agentTimeoutMinutes = norm
+            }
+        }
+    }
+
+    func commitAgentTimeoutText() {
+        let digits = agentTimeoutText.filter { $0.isNumber }
+        let norm: Int
+        if digits.isEmpty {
+            norm = MACPathUtils.defaultAgentTimeoutMinutes
+        } else {
+            norm = MACPathUtils.normalizeAgentTimeoutMinutes(Int(digits) ?? MACPathUtils.defaultAgentTimeoutMinutes)
+        }
+        if agentTimeoutMinutes != norm {
+            agentTimeoutMinutes = norm
+        }
+        let formatted = "\(norm)"
+        if agentTimeoutText != formatted {
+            agentTimeoutText = formatted
+        }
+    }
+
+    func stepAgentTimeoutUp() {
+        let next = agentTimeoutMinutes == 0 ? MACPathUtils.minAgentTimeoutMinutes : min(1440, agentTimeoutMinutes + 5)
+        agentTimeoutMinutes = next
+        agentTimeoutText = "\(next)"
+    }
+
+    func stepAgentTimeoutDown() {
+        let next = agentTimeoutMinutes <= MACPathUtils.minAgentTimeoutMinutes ? 0 : agentTimeoutMinutes - 5
+        agentTimeoutMinutes = next
+        agentTimeoutText = "\(next)"
+    }
     @Published var jenkinsTestMessage: String?
     @Published var jenkinsTestSucceeded: Bool = false
 
@@ -1354,6 +1399,10 @@ private struct GeneralTabView: View {
 
                 Divider()
 
+                agentTimeoutSection
+
+                Divider()
+
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
@@ -1399,6 +1448,71 @@ private struct GeneralTabView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var agentTimeoutSection: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "timer")
+                        .foregroundColor(.secondary)
+                        .font(.system(size: 13))
+                    Text("Agent Timeout")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                Text("Maximum execution time per AI agent turn in minutes (default 45 min, min 5 min, 0 = unlimited).")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8) {
+                if vm.agentTimeoutMinutes == 0 {
+                    Text("Unlimited")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.12))
+                        .cornerRadius(4)
+                        .fixedSize()
+                }
+
+                TextField(
+                    "45",
+                    text: $vm.agentTimeoutText,
+                    onEditingChanged: { editing in
+                        if !editing {
+                            vm.commitAgentTimeoutText()
+                        }
+                    }
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .multilineTextAlignment(.trailing)
+                .frame(width: 58)
+                .onSubmit {
+                    vm.commitAgentTimeoutText()
+                }
+                .onChange(of: vm.agentTimeoutText) { _, newValue in
+                    vm.handleAgentTimeoutTextChanged(newValue)
+                }
+
+                Text("min")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .fixedSize()
+
+                Stepper(
+                    "",
+                    onIncrement: { vm.stepAgentTimeoutUp() },
+                    onDecrement: { vm.stepAgentTimeoutDown() }
+                )
+                .labelsHidden()
+                .fixedSize()
+            }
+            .fixedSize()
         }
     }
 
@@ -1981,6 +2095,9 @@ private struct GeneralTabView: View {
         vm.performSync {
             vm.jenkinsDraft = appState.config.jenkins
             vm.timeoutMinutes = max(5, vm.jenkinsDraft.buildTimeoutMs / 60_000)
+            let loadedAgentMins = MACPathUtils.normalizeAgentTimeoutMinutes(appState.config.agentTimeoutMinutes)
+            vm.agentTimeoutMinutes = loadedAgentMins
+            vm.agentTimeoutText = "\(loadedAgentMins)"
             vm.githubDraft = appState.config.github
             vm.googleCloudDraft = appState.config.googleCloud
 
@@ -2023,6 +2140,10 @@ private struct GeneralTabView: View {
         updatedJenkins.apiToken = updatedJenkins.apiToken.trimmingCharacters(in: .whitespacesAndNewlines)
         updatedJenkins.buildTimeoutMs = vm.timeoutMinutes * 60 * 1000
         appState.config.jenkins = updatedJenkins
+
+        let normAgentTimeoutMins = MACPathUtils.normalizeAgentTimeoutMinutes(vm.agentTimeoutMinutes)
+        appState.config.agentTimeoutMinutes = normAgentTimeoutMins
+        appState.config.agentTimeout = MACPathUtils.agentTimeoutString(fromMinutes: normAgentTimeoutMins)
 
         var updatedGithub = vm.githubDraft
         updatedGithub.token = updatedGithub.token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4461,7 +4582,7 @@ private struct TutorialTabView: View {
                         "Open @BotFather in Telegram and send /newbot to create your personal bot.",
                         "Pick a display name (e.g. My Mac Agent) and a username ending in 'bot' (e.g. my_mac_agent_bot).",
                         "Copy the HTTP API Token (123456789:ABC-DEF...), paste it into Settings → Telegram, and click 'Verify Token' (all changes auto-save).",
-                        "Optional in Settings → General: enable macOS Autostart and use Backup & Restore (Export... / Import...) for encrypted JSON config backups."
+                        "Optional in Settings → General: enable macOS Autostart, set Agent Timeout (default 45 min, min 5 min, 0 = unlimited), and use Backup & Restore (Export... / Import...) for encrypted JSON config backups."
                     ],
                     actionTitle: "@BotFather",
                     actionURL: "https://t.me/BotFather",

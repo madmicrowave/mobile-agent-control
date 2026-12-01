@@ -2455,6 +2455,52 @@ private func testRepoUrlsAndStrictCiCdJobRescan() throws {
     print("✓ Per-repository Staging/Production URLs & strict CI/CD job re-scan passed")
 }
 
+private func testAgentTimeoutSettingsAndMigration() throws {
+    expect(MACPathUtils.defaultAgentTimeoutMinutes == 45, "Default agent timeout must be 45 minutes")
+    expect(MACPathUtils.minAgentTimeoutMinutes == 5, "Minimum non-zero agent timeout must be 5 minutes")
+
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(45) == 45, "45 minutes preserved")
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(90) == 90, "90 minutes preserved without 30m cap")
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(5) == 5, "5 minutes preserved")
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(3) == 5, "1..4 minutes clamped to min 5")
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(1) == 5, "1 minute clamped to min 5")
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(0) == 0, "0 means unlimited")
+    expect(MACPathUtils.normalizeAgentTimeoutMinutes(-10) == 0, "Negative clamps to 0 unlimited")
+
+    expect(MACPathUtils.agentTimeoutString(fromMinutes: 45) == "45m0s", "45 min -> 45m0s")
+    expect(MACPathUtils.agentTimeoutString(fromMinutes: 5) == "5m0s", "5 min -> 5m0s")
+    expect(MACPathUtils.agentTimeoutString(fromMinutes: 0) == "0s", "0 min -> 0s unlimited")
+
+    // Legacy config with only `"agentTimeout": "30m0s"` and no `agentTimeoutMinutes` migrates to 45m0s
+    let legacyJson = """
+    {
+      "telegramBotToken": "123:ABC",
+      "agentTimeout": "30m0s"
+    }
+    """.data(using: .utf8)!
+    let migratedCfg = try JSONDecoder().decode(MACConfig.self, from: legacyJson)
+    expect(migratedCfg.agentTimeoutMinutes == 45 && migratedCfg.agentTimeout == "45m0s", "Legacy implicit 30m0s must migrate to 45m0s")
+
+    // Explicit `agentTimeoutMinutes: 0` (Unlimited) and `agentTimeoutMinutes: 30` round-trip accurately
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-timeout-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let store = MACConfigFileStore(dataDir: tempDir)
+
+    try store.save(MACConfig(agentTimeoutMinutes: 0))
+    let unlimitedLoaded = store.load()
+    expect(unlimitedLoaded.agentTimeoutMinutes == 0 && unlimitedLoaded.agentTimeout == "0s", "Unlimited timeout (0 -> 0s) must persist")
+
+    try store.save(MACConfig(agentTimeoutMinutes: 3))
+    let clampedLoaded = store.load()
+    expect(clampedLoaded.agentTimeoutMinutes == 5 && clampedLoaded.agentTimeout == "5m0s", "Sub-minimum timeout (3 -> 5m0s) must clamp and persist")
+
+    try store.save(MACConfig(agentTimeoutMinutes: 60))
+    let sixtyLoaded = store.load()
+    expect(sixtyLoaded.agentTimeoutMinutes == 60 && sixtyLoaded.agentTimeout == "60m0s", "60-minute timeout must persist without cap")
+
+    print("✓ Agent Timeout settings (default 45 min, min 5 min, 0 = unlimited) & migration passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -2475,6 +2521,7 @@ struct MACAppTests {
             try testWorkHistoryStrictChronologicalOrderingAndConcurrency()
             try testActiveTurnContextualButtonsAndSubFixPrompt()
             try testRepoUrlsAndStrictCiCdJobRescan()
+            try testAgentTimeoutSettingsAndMigration()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()
