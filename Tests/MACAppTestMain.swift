@@ -350,6 +350,31 @@ private func testMenuBarControllerAndBotLifecycle() throws {
     expect(controller.restartMenuItem.title == "Restart...", "Menu has Restart...")
     expect(controller.stopMenuItem.title == "Stop", "Menu has Stop")
     expect(controller.aboutMenuItem.title == "About", "Menu has About")
+
+    // Verify Restart... is placed in its own separate menu block after Start... / Stop
+    let menuLayout = controller.menu.items.map { $0.isSeparatorItem ? "---" : $0.title }
+    if let startIdx = menuLayout.firstIndex(of: "Start..."),
+       let stopIdx = menuLayout.firstIndex(of: "Stop"),
+       let restartIdx = menuLayout.firstIndex(of: "Restart..."),
+       let launchIdx = menuLayout.firstIndex(of: "Launch at Startup") {
+        expect(stopIdx == startIdx + 1, "Start... and Stop must be grouped together, got \(menuLayout)")
+        expect(menuLayout[stopIdx + 1] == "---", "Separator must immediately follow Start.../Stop block, got \(menuLayout)")
+        expect(restartIdx == stopIdx + 2, "Restart... must follow the separator after Start.../Stop, got \(menuLayout)")
+        expect(menuLayout[restartIdx + 1] == "---" && launchIdx == restartIdx + 2, "Restart... must be isolated in its own separator block before Launch at Startup, got \(menuLayout)")
+    } else {
+        expect(false, "Expected Start..., Stop, Restart..., and Launch at Startup in status menu: \(menuLayout)")
+    }
+
+    // Verify Restart AI MAC dialog places Cancel on left and Restart AI MAC on right on the exact same horizontal line
+    let restartDialog = PasswordPromptPanel.makeDialogController(isRestart: true, initialPassword: "prefilled-secret")
+    restartDialog.panel.contentView?.layoutSubtreeIfNeeded()
+    let cancelFrame = restartDialog.cancelButton.convert(restartDialog.cancelButton.bounds, to: nil)
+    let confirmFrame = restartDialog.confirmButton.convert(restartDialog.confirmButton.bounds, to: nil)
+    expect(restartDialog.cancelButton.title == "Cancel", "Dialog left button is Cancel")
+    expect(restartDialog.confirmButton.title == "Restart AI MAC", "Dialog right button is Restart AI MAC")
+    expect(abs(cancelFrame.midY - confirmFrame.midY) < 1.0, "Cancel and Restart AI MAC must be on the same horizontal line (midY \(cancelFrame.midY) vs \(confirmFrame.midY))")
+    expect(cancelFrame.maxX <= confirmFrame.minX, "Cancel (\(cancelFrame.minX)..<\(cancelFrame.maxX)) must be to the left of Restart AI MAC (\(confirmFrame.minX)..<\(confirmFrame.maxX))")
+    expect(restartDialog.secureField.stringValue == "prefilled-secret", "Restart dialog pre-fills existing session password")
     expect(controller.startMenuItem.isEnabled && !controller.stopMenuItem.isEnabled, "Initial menu enabled state")
     expect(controller.effectiveActivationPolicy == .accessory, "Expected initial effectiveActivationPolicy == .accessory (no Dock icon)")
     expect(NSApp.activationPolicy() == .accessory, "Expected test runner NSApp.activationPolicy() == .accessory")

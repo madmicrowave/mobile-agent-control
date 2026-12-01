@@ -265,13 +265,15 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         startMenuItem.target = self
         menu.addItem(startMenuItem)
 
-        restartMenuItem = NSMenuItem(title: "Restart...", action: #selector(handleRestartClicked), keyEquivalent: "")
-        restartMenuItem.target = self
-        menu.addItem(restartMenuItem)
-
         stopMenuItem = NSMenuItem(title: "Stop", action: #selector(handleStopClicked), keyEquivalent: "")
         stopMenuItem.target = self
         menu.addItem(stopMenuItem)
+
+        menu.addItem(.separator())
+
+        restartMenuItem = NSMenuItem(title: "Restart...", action: #selector(handleRestartClicked), keyEquivalent: "")
+        restartMenuItem.target = self
+        menu.addItem(restartMenuItem)
 
         menu.addItem(.separator())
 
