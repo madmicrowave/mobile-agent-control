@@ -508,6 +508,10 @@ public struct MACSettingsRootView: View {
         .fixedSize()
     }
 
+    public static func headerActionButtonTitles(for status: MACBotRunStatus) -> [String] {
+        status.isRunningOrStarting ? ["Stop"] : ["Start..."]
+    }
+
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -540,28 +544,20 @@ public struct MACSettingsRootView: View {
             Spacer()
 
             HStack(spacing: 8) {
-                if appState.status.isRunningOrStarting {
-                    Button("Restart...") {
-                        onRestartRequested()
+                ForEach(Self.headerActionButtonTitles(for: appState.status), id: \.self) { title in
+                    if title == "Stop" {
+                        Button("Stop") {
+                            onStopRequested()
+                        }
+                        .tint(.red)
+                        .fixedSize()
+                    } else if title == "Start..." {
+                        Button("Start...") {
+                            onStartRequested()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .fixedSize()
                     }
-                    .fixedSize()
-
-                    Button("Stop") {
-                        onStopRequested()
-                    }
-                    .tint(.red)
-                    .fixedSize()
-                } else {
-                    Button("Restart...") {
-                        onRestartRequested()
-                    }
-                    .fixedSize()
-
-                    Button("Start...") {
-                        onStartRequested()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .fixedSize()
                 }
             }
         }

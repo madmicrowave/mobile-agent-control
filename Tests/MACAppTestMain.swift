@@ -1662,6 +1662,18 @@ private func testTopTabStateSectionAndScrollPreservation() throws {
     }
 
     pumpLayout()
+    expect(
+        MACSettingsRootView.headerActionButtonTitles(for: .stopped) == ["Start..."],
+        "Window header must show only Start... when stopped (no Restart...)"
+    )
+    expect(
+        MACSettingsRootView.headerActionButtonTitles(for: .running(botUsername: "macbook_agy_bot")) == ["Stop"],
+        "Window header must show only Stop when running (no Restart...)"
+    )
+    expect(
+        MACSettingsRootView.headerActionButtonTitles(for: .starting) == ["Stop"],
+        "Window header must show only Stop when starting (no Restart...)"
+    )
 
     guard let rootPanes = findFirst(MACPersistentPanesNSView.self, in: hosting) else {
         expect(false, "Expected MACPersistentPanesNSView in MACSettingsRootView")
