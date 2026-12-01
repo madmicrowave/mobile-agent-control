@@ -2364,6 +2364,97 @@ private func testFullApplicationRebootOnRestart() throws {
     print("✓ Full application & Telegram bot reboot on Restart... passed")
 }
 
+private func testRepoUrlsAndStrictCiCdJobRescan() throws {
+    let daiRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mac-dai-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: daiRoot) }
+
+    let chatApiRepo = daiRoot.appendingPathComponent("ai-chat-api", isDirectory: true)
+    let copiedMastRepo = daiRoot.appendingPathComponent("mast", isDirectory: true)
+    try FileManager.default.createDirectory(at: chatApiRepo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: copiedMastRepo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+
+    // Both repos have Jenkinsfiles defining `def name = ...`, but ONLY domonkai-api is configured in DAI's CI/CD jobs!
+    try "def name = 'domonkai-api'\n".write(
+        to: chatApiRepo.appendingPathComponent("Jenkinsfile"),
+        atomically: true,
+        encoding: .utf8
+    )
+    try "def name = 'mast'\n".write(
+        to: copiedMastRepo.appendingPathComponent("Jenkinsfile"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let configuredStagingJobs = ["HS-1/DomonkAI/domonkai-api"]
+    let configuredProdJobs = ["PROD/DomonkAI/domonkai-api"]
+
+    let scanned = MACPathUtils.discoverGitRepos(
+        at: daiRoot.path,
+        stagingJobs: configuredStagingJobs,
+        prodJobs: configuredProdJobs
+    )
+    expect(scanned.count == 2, "Expected both ai-chat-api and mast repos to be discovered, got \(scanned.count)")
+
+    let apiEntry = scanned.first(where: { $0.name == "ai-chat-api" })
+    let mastEntry = scanned.first(where: { $0.name == "mast" })
+
+    expect(apiEntry?.jenkinsJobs == ["HS-1/DomonkAI/domonkai-api"], "Expected Jenkinsfile hint to match configured staging job")
+    expect(apiEntry?.prodJenkinsJobs == ["PROD/DomonkAI/domonkai-api"], "Expected Jenkinsfile hint to match configured prod job")
+    expect(apiEntry?.deployEnabled == true, "Expected matched CI/CD repo to have deployEnabled == true")
+
+    expect(mastEntry != nil, "Expected copied 'mast' folder to appear as a new repository")
+    expect(mastEntry?.jenkinsJob == "", "Copied 'mast' repo must NOT inherit unconfigured Jenkinsfile job 'mast', got '\(mastEntry?.jenkinsJob ?? "nil")'")
+    expect(mastEntry?.jenkinsJobs.isEmpty == true, "Copied 'mast' repo must have empty staging jenkinsJobs")
+    expect(mastEntry?.prodJenkinsJobs.isEmpty == true, "Copied 'mast' repo must have empty prodJenkinsJobs")
+    expect(mastEntry?.deployEnabled == false, "Copied 'mast' repo without configured CI/CD job must have deployEnabled == false")
+
+    // Verify re-scanning an existing repo that had a stale/unconfigured 'mast' job strips 'mast' while preserving URLs
+    let staleExisting = [
+        MACRepo(
+            name: "mast",
+            path: copiedMastRepo.path,
+            jenkinsJob: "mast",
+            prodJenkinsJob: "mast-prod",
+            deployEnabled: true,
+            jenkinsJobs: ["mast"],
+            prodJenkinsJobs: ["mast-prod"],
+            liveUrl: "https://staging-mast.example.com",
+            prodLiveUrl: "https://mast.example.com"
+        )
+    ]
+    let rescanned = MACPathUtils.discoverGitRepos(
+        at: daiRoot.path,
+        existingRepos: staleExisting,
+        stagingJobs: configuredStagingJobs,
+        prodJobs: configuredProdJobs
+    )
+    let cleanedMast = rescanned.first(where: { $0.name == "mast" })
+    expect(cleanedMast?.jenkinsJob == "" && cleanedMast?.jenkinsJobs.isEmpty == true, "Re-scan must prune unconfigured 'mast' staging job")
+    expect(cleanedMast?.prodJenkinsJob == "" && cleanedMast?.prodJenkinsJobs.isEmpty == true, "Re-scan must prune unconfigured 'mast-prod' prod job")
+    expect(cleanedMast?.deployEnabled == false, "Re-scan must disable deploy when no valid CI/CD jobs remain")
+    expect(cleanedMast?.liveUrl == "https://staging-mast.example.com", "Re-scan must preserve per-repo Staging URL")
+    expect(cleanedMast?.prodLiveUrl == "https://mast.example.com", "Re-scan must preserve per-repo Production URL")
+
+    // Verify per-repo liveUrl & prodLiveUrl JSON round-trip and alias decoding
+    let aliasJson = """
+    {
+      "name": "web",
+      "path": "/tmp/web",
+      "stagingUrl": "https://stg.web.example.com",
+      "productionUrl": "https://web.example.com"
+    }
+    """.data(using: .utf8)!
+    let decodedAliasRepo = try JSONDecoder().decode(MACRepo.self, from: aliasJson)
+    expect(decodedAliasRepo.liveUrl == "https://stg.web.example.com", "Expected stagingUrl alias to decode into MACRepo.liveUrl")
+    expect(decodedAliasRepo.prodLiveUrl == "https://web.example.com", "Expected productionUrl alias to decode into MACRepo.prodLiveUrl")
+
+    let encodedRepoData = try JSONEncoder().encode(decodedAliasRepo)
+    let roundTrippedRepo = try JSONDecoder().decode(MACRepo.self, from: encodedRepoData)
+    expect(roundTrippedRepo.liveUrl == "https://stg.web.example.com" && roundTrippedRepo.prodLiveUrl == "https://web.example.com", "Expected MACRepo URLs to round-trip cleanly")
+
+    print("✓ Per-repository Staging/Production URLs & strict CI/CD job re-scan passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -2383,6 +2474,7 @@ struct MACAppTests {
             try testWorkHistoryLiveQueuedAndWorkingTimers()
             try testWorkHistoryStrictChronologicalOrderingAndConcurrency()
             try testActiveTurnContextualButtonsAndSubFixPrompt()
+            try testRepoUrlsAndStrictCiCdJobRescan()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()

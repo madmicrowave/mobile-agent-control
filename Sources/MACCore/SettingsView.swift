@@ -3182,45 +3182,6 @@ private struct WorkspaceEditorFormView: View {
                             .fixedSize()
                         }
                     }
-
-                    if draft.environmentMode == "multi" {
-                        HStack(alignment: .top, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Staging URL")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                TextField(text: $draft.liveUrl, prompt: Text(verbatim: "https://staging.example.com")) {}
-                                    .textFieldStyle(.roundedBorder)
-                                if let status = MACValidationUtils.validateUrl(draft.liveUrl, label: "Staging URL") {
-                                    MACValidationMessage(status: status)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Production URL")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                TextField(text: $draft.prodLiveUrl, prompt: Text(verbatim: "https://example.com")) {}
-                                    .textFieldStyle(.roundedBorder)
-                                if let status = MACValidationUtils.validateUrl(draft.prodLiveUrl, label: "Production URL") {
-                                    MACValidationMessage(status: status)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Live URL")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            TextField(text: $draft.liveUrl, prompt: Text(verbatim: "https://example.com")) {}
-                                .textFieldStyle(.roundedBorder)
-                            if let status = MACValidationUtils.validateUrl(draft.liveUrl, label: "Live URL") {
-                                MACValidationMessage(status: status)
-                            }
-                        }
-                    }
                 }
             }
 
@@ -3407,6 +3368,7 @@ private struct WorkspaceEditorFormView: View {
                                             Spacer()
                                             Button(role: .destructive) {
                                                 draft.jenkinsJobs.remove(at: idx)
+                                                pruneRepoJobsAgainstWorkspaceCiCd()
                                             } label: {
                                                 Image(systemName: "minus.circle.fill")
                                             }
@@ -3463,6 +3425,7 @@ private struct WorkspaceEditorFormView: View {
                                                 Spacer()
                                                 Button(role: .destructive) {
                                                     draft.prodJenkinsJobs.remove(at: idx)
+                                                    pruneRepoJobsAgainstWorkspaceCiCd()
                                                 } label: {
                                                     Image(systemName: "minus.circle.fill")
                                                 }
@@ -3572,19 +3535,6 @@ private struct WorkspaceEditorFormView: View {
     private var repositoriesSection: some View {
         MACSectionCard(title: "Repositories", systemImage: "point.3.connected.trianglepath.dotted") {
                     HStack(spacing: 8) {
-                        Button {
-                            if let chosen = chooseDirectory(initialPath: draft.path.isEmpty ? "~" : draft.path) {
-                                addCustomRepo(at: chosen)
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "plus")
-                                Text("Add Repo...")
-                            }
-                        }
-                        .controlSize(.small)
-                        .fixedSize()
-
                         Button("Re-Scan") {
                             rescanRepos()
                         }
@@ -3682,25 +3632,38 @@ private struct WorkspaceEditorFormView: View {
                                         Spacer(minLength: 0)
                                     }
 
-                                    if draft.ciProvider != "none" && !draft.ciProvider.isEmpty {
-                                        Divider()
-                                            .padding(.vertical, 2)
-                                    }
+                                    Divider()
+                                        .padding(.vertical, 2)
 
-                                    // Line under Branch: Job Dropdowns (Full Width, Stacked with Spacing)
+                                    // Line under Branch: Job Dropdowns & Inline Staging / Production URLs
                                     if draft.ciProvider == "jenkins" {
                                         VStack(alignment: .leading, spacing: 10) {
                                             // Staging Jobs Column (Full Width)
                                             VStack(alignment: .leading, spacing: 4) {
-                                                HStack(spacing: 4) {
-                                                    Text("Staging Jobs")
-                                                        .font(.system(size: 11, weight: .medium))
-                                                        .foregroundColor(.secondary)
-                                                    if !repo.jenkinsJobs.isEmpty {
-                                                        Text("(\(repo.jenkinsJobs.count))")
-                                                            .font(.system(size: 10.5, weight: .semibold))
-                                                            .foregroundColor(.blue)
+                                                HStack(alignment: .center, spacing: 8) {
+                                                    HStack(spacing: 4) {
+                                                        Text("Staging Jobs")
+                                                            .font(.system(size: 11, weight: .medium))
+                                                            .foregroundColor(.secondary)
+                                                            .lineLimit(1)
+                                                            .fixedSize(horizontal: true, vertical: false)
+                                                        if !repo.jenkinsJobs.isEmpty {
+                                                            Text("(\(repo.jenkinsJobs.count))")
+                                                                .font(.system(size: 10.5, weight: .semibold))
+                                                                .foregroundColor(.blue)
+                                                                .lineLimit(1)
+                                                                .fixedSize(horizontal: true, vertical: false)
+                                                        }
                                                     }
+                                                    Spacer(minLength: 8)
+                                                    repoInlineUrlField(
+                                                        label: "Staging URL:",
+                                                        placeholder: "https://staging.example.com",
+                                                        text: $repo.liveUrl
+                                                    )
+                                                }
+                                                if let status = MACValidationUtils.validateUrl(repo.liveUrl, label: "Staging URL") {
+                                                    MACValidationMessage(status: status)
                                                 }
 
                                                 Menu {
@@ -3725,7 +3688,7 @@ private struct WorkspaceEditorFormView: View {
                                                     HStack(spacing: 6) {
                                                         Image(systemName: "hammer")
                                                             .font(.system(size: 10.5))
-                                                        Text(repo.jenkinsJobs.isEmpty ? "Select Staging Job..." : "\(repo.jenkinsJobs.count) Staging Job(s)")
+                                                        Text(repo.jenkinsJobs.isEmpty ? "Select Job" : "\(repo.jenkinsJobs.count) Staging Job(s)")
                                                             .font(.system(size: 11.5))
                                                             .lineLimit(1)
                                                         Spacer()
@@ -3781,15 +3744,30 @@ private struct WorkspaceEditorFormView: View {
                                             // Production Jobs Column
                                             if draft.environmentMode == "multi" || !draft.prodJenkinsJobs.isEmpty || !repo.prodJenkinsJobs.isEmpty {
                                                 VStack(alignment: .leading, spacing: 4) {
-                                                    HStack(spacing: 4) {
-                                                        Text("Production Jobs")
-                                                            .font(.system(size: 11, weight: .medium))
-                                                            .foregroundColor(.secondary)
-                                                        if !repo.prodJenkinsJobs.isEmpty {
-                                                            Text("(\(repo.prodJenkinsJobs.count))")
-                                                                .font(.system(size: 10.5, weight: .semibold))
-                                                                .foregroundColor(.purple)
+                                                    HStack(alignment: .center, spacing: 8) {
+                                                        HStack(spacing: 4) {
+                                                            Text("Production Jobs")
+                                                                .font(.system(size: 11, weight: .medium))
+                                                                .foregroundColor(.secondary)
+                                                                .lineLimit(1)
+                                                                .fixedSize(horizontal: true, vertical: false)
+                                                            if !repo.prodJenkinsJobs.isEmpty {
+                                                                Text("(\(repo.prodJenkinsJobs.count))")
+                                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                                    .foregroundColor(.purple)
+                                                                    .lineLimit(1)
+                                                                    .fixedSize(horizontal: true, vertical: false)
+                                                            }
                                                         }
+                                                        Spacer(minLength: 8)
+                                                        repoInlineUrlField(
+                                                            label: "Production URL:",
+                                                            placeholder: "https://example.com",
+                                                            text: $repo.prodLiveUrl
+                                                        )
+                                                    }
+                                                    if let status = MACValidationUtils.validateUrl(repo.prodLiveUrl, label: "Production URL") {
+                                                        MACValidationMessage(status: status)
                                                     }
 
                                                     Menu {
@@ -3814,7 +3792,7 @@ private struct WorkspaceEditorFormView: View {
                                                         HStack(spacing: 6) {
                                                             Image(systemName: "bolt.horizontal.circle")
                                                                 .font(.system(size: 10.5))
-                                                            Text(repo.prodJenkinsJobs.isEmpty ? "Select Production Job..." : "\(repo.prodJenkinsJobs.count) Prod Job(s)")
+                                                            Text(repo.prodJenkinsJobs.isEmpty ? "Select Job" : "\(repo.prodJenkinsJobs.count) Prod Job(s)")
                                                                 .font(.system(size: 11.5))
                                                                 .lineLimit(1)
                                                             Spacer()
@@ -3866,37 +3844,128 @@ private struct WorkspaceEditorFormView: View {
                                             }
                                         }
                                     } else if draft.ciProvider == "github" {
-                                        HStack(spacing: 8) {
-                                            TextField("Workflow (e.g. deploy.yml)", text: $repo.githubWorkflow)
-                                                .textFieldStyle(.roundedBorder)
-                                                .frame(maxWidth: .infinity)
-                                                .onChange(of: repo.githubWorkflow) { _, val in
-                                                    if !val.trimmingCharacters(in: .whitespaces).isEmpty && !repo.deployEnabled {
-                                                        repo.deployEnabled = true
-                                                    }
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack(alignment: .center, spacing: 8) {
+                                                    Text("Staging Job")
+                                                        .font(.system(size: 11, weight: .medium))
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                        .fixedSize(horizontal: true, vertical: false)
+                                                    Spacer(minLength: 8)
+                                                    repoInlineUrlField(
+                                                        label: "Staging URL:",
+                                                        placeholder: "https://staging.example.com",
+                                                        text: $repo.liveUrl
+                                                    )
                                                 }
-
-                                            if draft.environmentMode == "multi" {
-                                                TextField("Prod Workflow", text: $repo.prodGithubWorkflow)
+                                                TextField("Workflow (e.g. deploy.yml)", text: $repo.githubWorkflow)
                                                     .textFieldStyle(.roundedBorder)
                                                     .frame(maxWidth: .infinity)
+                                                    .onChange(of: repo.githubWorkflow) { _, val in
+                                                        if !val.trimmingCharacters(in: .whitespaces).isEmpty && !repo.deployEnabled {
+                                                            repo.deployEnabled = true
+                                                        }
+                                                    }
+                                            }
+
+                                            if draft.environmentMode == "multi" {
+                                                VStack(alignment: .leading, spacing: 4) {
+                                                    HStack(alignment: .center, spacing: 8) {
+                                                        Text("Production Job")
+                                                            .font(.system(size: 11, weight: .medium))
+                                                            .foregroundColor(.secondary)
+                                                            .lineLimit(1)
+                                                            .fixedSize(horizontal: true, vertical: false)
+                                                        Spacer(minLength: 8)
+                                                        repoInlineUrlField(
+                                                            label: "Production URL:",
+                                                            placeholder: "https://example.com",
+                                                            text: $repo.prodLiveUrl
+                                                        )
+                                                    }
+                                                    TextField("Prod Workflow", text: $repo.prodGithubWorkflow)
+                                                        .textFieldStyle(.roundedBorder)
+                                                        .frame(maxWidth: .infinity)
+                                                }
                                             }
                                         }
                                     } else if draft.ciProvider == "google" {
-                                        HStack(spacing: 8) {
-                                            TextField("GCP Trigger ID", text: $repo.gcpTrigger)
-                                                .textFieldStyle(.roundedBorder)
-                                                .frame(maxWidth: .infinity)
-                                                .onChange(of: repo.gcpTrigger) { _, val in
-                                                    if !val.trimmingCharacters(in: .whitespaces).isEmpty && !repo.deployEnabled {
-                                                        repo.deployEnabled = true
-                                                    }
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack(alignment: .center, spacing: 8) {
+                                                    Text("Staging Job")
+                                                        .font(.system(size: 11, weight: .medium))
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                        .fixedSize(horizontal: true, vertical: false)
+                                                    Spacer(minLength: 8)
+                                                    repoInlineUrlField(
+                                                        label: "Staging URL:",
+                                                        placeholder: "https://staging.example.com",
+                                                        text: $repo.liveUrl
+                                                    )
                                                 }
-
-                                            if draft.environmentMode == "multi" {
-                                                TextField("Prod Trigger ID", text: $repo.prodGcpTrigger)
+                                                TextField("GCP Trigger ID", text: $repo.gcpTrigger)
                                                     .textFieldStyle(.roundedBorder)
                                                     .frame(maxWidth: .infinity)
+                                                    .onChange(of: repo.gcpTrigger) { _, val in
+                                                        if !val.trimmingCharacters(in: .whitespaces).isEmpty && !repo.deployEnabled {
+                                                            repo.deployEnabled = true
+                                                        }
+                                                    }
+                                            }
+
+                                            if draft.environmentMode == "multi" {
+                                                VStack(alignment: .leading, spacing: 4) {
+                                                    HStack(alignment: .center, spacing: 8) {
+                                                        Text("Production Job")
+                                                            .font(.system(size: 11, weight: .medium))
+                                                            .foregroundColor(.secondary)
+                                                            .lineLimit(1)
+                                                            .fixedSize(horizontal: true, vertical: false)
+                                                        Spacer(minLength: 8)
+                                                        repoInlineUrlField(
+                                                            label: "Production URL:",
+                                                            placeholder: "https://example.com",
+                                                            text: $repo.prodLiveUrl
+                                                        )
+                                                    }
+                                                    TextField("Prod Trigger ID", text: $repo.prodGcpTrigger)
+                                                        .textFieldStyle(.roundedBorder)
+                                                        .frame(maxWidth: .infinity)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack(alignment: .center, spacing: 8) {
+                                                Text("Staging")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                                Spacer(minLength: 8)
+                                                repoInlineUrlField(
+                                                    label: "Staging URL:",
+                                                    placeholder: "https://staging.example.com",
+                                                    text: $repo.liveUrl
+                                                )
+                                            }
+                                            if draft.environmentMode == "multi" {
+                                                HStack(alignment: .center, spacing: 8) {
+                                                    Text("Production")
+                                                        .font(.system(size: 11, weight: .medium))
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                        .fixedSize(horizontal: true, vertical: false)
+                                                    Spacer(minLength: 8)
+                                                    repoInlineUrlField(
+                                                        label: "Production URL:",
+                                                        placeholder: "https://example.com",
+                                                        text: $repo.prodLiveUrl
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -4106,9 +4175,75 @@ private struct WorkspaceEditorFormView: View {
                 stagingJobs: draft.jenkinsJobs,
                 prodJobs: draft.prodJenkinsJobs
             )
-            if discovered.count > draft.repos.count || draft.repos.isEmpty {
+            if !discovered.isEmpty || draft.repos.isEmpty {
                 draft.repos = discovered
             }
+        }
+        pruneRepoJobsAgainstWorkspaceCiCd()
+        migrateLegacyWorkspaceUrlsToReposIfNeeded()
+    }
+
+    private func repoInlineUrlField(
+        label: String,
+        placeholder: String,
+        text: Binding<String>
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            TextField(text: text, prompt: Text(verbatim: placeholder)) {}
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+                .controlSize(.small)
+                .frame(minWidth: 165, idealWidth: 225, maxWidth: 260)
+        }
+    }
+
+    private func pruneRepoJobsAgainstWorkspaceCiCd() {
+        let validStaging = Set(definedStagingJobs())
+        let validProd = Set(definedProdJobs())
+        for idx in draft.repos.indices {
+            let rawStaging = !draft.repos[idx].jenkinsJobs.isEmpty
+                ? draft.repos[idx].jenkinsJobs
+                : MACPathUtils.parseJobList(draft.repos[idx].jenkinsJob)
+            draft.repos[idx].jenkinsJobs = MACPathUtils.sanitizeJobList(rawStaging).filter { validStaging.contains($0) }
+            draft.repos[idx].jenkinsJob = draft.repos[idx].jenkinsJobs.joined(separator: ", ")
+
+            let rawProd = !draft.repos[idx].prodJenkinsJobs.isEmpty
+                ? draft.repos[idx].prodJenkinsJobs
+                : MACPathUtils.parseJobList(draft.repos[idx].prodJenkinsJob)
+            draft.repos[idx].prodJenkinsJobs = MACPathUtils.sanitizeJobList(rawProd).filter { validProd.contains($0) }
+            draft.repos[idx].prodJenkinsJob = draft.repos[idx].prodJenkinsJobs.joined(separator: ", ")
+
+            let hasOtherDeploy = !draft.repos[idx].githubWorkflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draft.repos[idx].prodGithubWorkflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draft.repos[idx].gcpTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draft.repos[idx].prodGcpTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draft.repos[idx].stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draft.repos[idx].prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if draft.repos[idx].jenkinsJobs.isEmpty && draft.repos[idx].prodJenkinsJobs.isEmpty && !hasOtherDeploy {
+                draft.repos[idx].deployEnabled = false
+            }
+        }
+    }
+
+    private func migrateLegacyWorkspaceUrlsToReposIfNeeded() {
+        guard !draft.repos.isEmpty else { return }
+        let legacyStaging = draft.liveUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyProd = draft.prodLiveUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !legacyStaging.isEmpty && draft.repos.allSatisfy({ $0.liveUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            let targetIdx = draft.repos.firstIndex(where: { !$0.jenkinsJobs.isEmpty || $0.deployEnabled }) ?? 0
+            draft.repos[targetIdx].liveUrl = legacyStaging
+            draft.liveUrl = ""
+        }
+        if !legacyProd.isEmpty && draft.repos.allSatisfy({ $0.prodLiveUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            let targetIdx = draft.repos.firstIndex(where: { !$0.prodJenkinsJobs.isEmpty || $0.deployEnabled }) ?? 0
+            draft.repos[targetIdx].prodLiveUrl = legacyProd
+            draft.prodLiveUrl = ""
         }
     }
 
@@ -4162,58 +4297,8 @@ private struct WorkspaceEditorFormView: View {
             stagingJobs: draft.jenkinsJobs,
             prodJobs: draft.prodJenkinsJobs
         )
-    }
-
-    private func addCustomRepo(at folderPath: String) {
-        let clean = MACPathUtils.expandPath(folderPath)
-        guard !clean.isEmpty else { return }
-        let cleanNorm = (clean as NSString).standardizingPath
-        let fm = FileManager.default
-
-        let discovered = MACPathUtils.discoverGitRepos(
-            at: clean,
-            existingRepos: draft.repos,
-            stagingJobs: draft.jenkinsJobs,
-            prodJobs: draft.prodJenkinsJobs
-        )
-
-        var addedAny = false
-        if !discovered.isEmpty {
-            for r in discovered {
-                let rPathNorm = (r.path as NSString).standardizingPath
-                if !draft.repos.contains(where: { ($0.path as NSString).standardizingPath == rPathNorm }) {
-                    draft.repos.append(r)
-                    addedAny = true
-                }
-            }
-        } else {
-            let gitPath = (clean as NSString).appendingPathComponent(".git")
-            if fm.fileExists(atPath: gitPath) {
-                let repoName = URL(fileURLWithPath: clean).lastPathComponent
-                if !draft.repos.contains(where: { ($0.path as NSString).standardizingPath == cleanNorm }) {
-                    let matchedStaging = MACPathUtils.bestMatchingJob(forRepo: repoName, workspacePath: draft.path, jobs: draft.jenkinsJobs) ?? ""
-                    let matchedProd = MACPathUtils.bestMatchingJob(forRepo: repoName, workspacePath: draft.path, jobs: draft.prodJenkinsJobs) ?? ""
-                    draft.repos.append(MACRepo(
-                        name: repoName,
-                        path: clean,
-                        jenkinsJob: matchedStaging,
-                        prodJenkinsJob: matchedProd,
-                        branch: "",
-                        deployEnabled: !matchedStaging.isEmpty,
-                        jenkinsJobs: !matchedStaging.isEmpty ? [matchedStaging] : [],
-                        prodJenkinsJobs: !matchedProd.isEmpty ? [matchedProd] : []
-                    ))
-                    addedAny = true
-                }
-            }
-        }
-
-        let rootNorm = (MACPathUtils.expandPath(draft.path) as NSString).standardizingPath
-        if addedAny && !cleanNorm.isEmpty && cleanNorm != rootNorm && !cleanNorm.hasPrefix(rootNorm + "/") {
-            if !draft.extraDirs.contains(where: { (MACPathUtils.expandPath($0) as NSString).standardizingPath == cleanNorm }) {
-                draft.extraDirs.append(clean)
-            }
-        }
+        pruneRepoJobsAgainstWorkspaceCiCd()
+        migrateLegacyWorkspaceUrlsToReposIfNeeded()
     }
 
     private func definedStagingJobs() -> [String] {
@@ -4411,7 +4496,7 @@ private struct TutorialTabView: View {
                         "In Settings → AI Engines & Models, configure AGY CLI, Cloud Code, Codex CLI, Direct API (DeepSeek, OpenAI, Anthropic, Qwen, or offline Custom / Local for Ollama, LM Studio & vLLM), or Aider CLI — each tab shows a live configured checkmark.",
                         "In Settings → CI/CD Deployment, connect Jenkins, GitHub, or Google Cloud credentials and verify with 1-click connection tests.",
                         "Open Workspaces (sidebar green/gray dots show live active agents in real time) and click '+' to create a Workspace.",
-                        "Configure each Workspace across 5 tabs: General (Name, Paths & Delete), AI Engine & Model, CI/CD (Git-only or Single / Multi Staging → Production), Repositories (Scan Git Repos, Branch, 'No origin' local-only commits, Deploy toggle & CLI commands), and Work History (saved attachments, modified files & in-app diff viewer)."
+                        "Configure each Workspace across 5 tabs: General (Name, Paths & Delete), AI Engine & Model, CI/CD (Git-only or Single / Multi Staging → Production), Repositories (Re-Scan Git Repos, Branch, Staging/Production URLs, 'No origin' local-only commits, Deploy toggle & CLI commands), and Work History (saved attachments, modified files & in-app diff viewer)."
                     ],
                     actionTitle: nil,
                     actionURL: nil,

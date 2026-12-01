@@ -147,6 +147,8 @@ public struct MACRepo: Identifiable, Codable, Equatable {
     public var prodGcpTrigger: String
     public var jenkinsJobs: [String]
     public var prodJenkinsJobs: [String]
+    public var liveUrl: String
+    public var prodLiveUrl: String
     public var stagingCommand: String
     public var prodCommand: String
     public var noOrigin: Bool
@@ -166,6 +168,8 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         prodGcpTrigger: String = "",
         jenkinsJobs: [String] = [],
         prodJenkinsJobs: [String] = [],
+        liveUrl: String = "",
+        prodLiveUrl: String = "",
         stagingCommand: String = "",
         prodCommand: String = "",
         noOrigin: Bool = false
@@ -179,6 +183,8 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         self.prodGithubWorkflow = prodGithubWorkflow
         self.gcpTrigger = gcpTrigger
         self.prodGcpTrigger = prodGcpTrigger
+        self.liveUrl = liveUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.prodLiveUrl = prodLiveUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         self.stagingCommand = stagingCommand
         self.prodCommand = prodCommand
         self.noOrigin = noOrigin
@@ -198,6 +204,7 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         case name, path, jenkinsJob, prodJenkinsJob, branch, deployEnabled
         case ciProvider, githubRepo, githubWorkflow, prodGithubWorkflow, gcpTrigger, prodGcpTrigger
         case jenkinsJobs, prodJenkinsJobs
+        case liveUrl, stagingUrl, stagingLiveUrl, prodLiveUrl, prodUrl, productionUrl
         case stagingCommand, prodCommand
         case noOrigin
     }
@@ -217,6 +224,31 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         self.prodGithubWorkflow = try c.decodeIfPresent(String.self, forKey: .prodGithubWorkflow) ?? ""
         self.gcpTrigger = try c.decodeIfPresent(String.self, forKey: .gcpTrigger) ?? ""
         self.prodGcpTrigger = try c.decodeIfPresent(String.self, forKey: .prodGcpTrigger) ?? ""
+
+        let rawLive: String
+        if let v = try c.decodeIfPresent(String.self, forKey: .liveUrl), !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawLive = v
+        } else if let v = try c.decodeIfPresent(String.self, forKey: .stagingUrl), !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawLive = v
+        } else if let v = try c.decodeIfPresent(String.self, forKey: .stagingLiveUrl) {
+            rawLive = v
+        } else {
+            rawLive = ""
+        }
+        self.liveUrl = rawLive.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let rawProdLive: String
+        if let v = try c.decodeIfPresent(String.self, forKey: .prodLiveUrl), !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawProdLive = v
+        } else if let v = try c.decodeIfPresent(String.self, forKey: .prodUrl), !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawProdLive = v
+        } else if let v = try c.decodeIfPresent(String.self, forKey: .productionUrl) {
+            rawProdLive = v
+        } else {
+            rawProdLive = ""
+        }
+        self.prodLiveUrl = rawProdLive.trimmingCharacters(in: .whitespacesAndNewlines)
+
         self.stagingCommand = try c.decodeIfPresent(String.self, forKey: .stagingCommand) ?? ""
         self.prodCommand = try c.decodeIfPresent(String.self, forKey: .prodCommand) ?? ""
         self.noOrigin = try c.decodeIfPresent(Bool.self, forKey: .noOrigin) ?? false
@@ -248,6 +280,8 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         try c.encode(prodGcpTrigger, forKey: .prodGcpTrigger)
         try c.encode(jenkinsJobs, forKey: .jenkinsJobs)
         try c.encode(prodJenkinsJobs, forKey: .prodJenkinsJobs)
+        try c.encode(liveUrl, forKey: .liveUrl)
+        try c.encode(prodLiveUrl, forKey: .prodLiveUrl)
         try c.encode(stagingCommand, forKey: .stagingCommand)
         try c.encode(prodCommand, forKey: .prodCommand)
         try c.encode(noOrigin, forKey: .noOrigin)
@@ -1015,7 +1049,7 @@ public enum MACPathUtils {
         return false
     }
 
-    /// Scans `workspacePath` (root, immediate subdirectories, and 2nd-level subdirectories if none detected above) as well as `extraDirs` for `.git` repositories and matches Jenkins jobs.
+    /// Scans `workspacePath` (root, immediate subdirectories, and 2nd-level subdirectories if none detected above) as well as `extraDirs` for `.git` repositories and matches Jenkins jobs strictly from configured `stagingJobs` / `prodJobs`.
     public static func discoverGitRepos(
         at workspacePath: String,
         extraDirs: [String] = [],
@@ -1027,6 +1061,11 @@ public enum MACPathUtils {
         let cleanExtraDirs = extraDirs.map { expandPath($0) }.filter { !$0.isEmpty }
         guard !rootPath.isEmpty || !cleanExtraDirs.isEmpty else { return existingRepos }
         let fm = FileManager.default
+        let cleanStagingJobs = sanitizeJobList(stagingJobs)
+        let cleanProdJobs = sanitizeJobList(prodJobs)
+        let validStagingSet = Set(cleanStagingJobs)
+        let validProdSet = Set(cleanProdJobs)
+
         var existingByPath: [String: MACRepo] = [:]
         var existingByName: [String: MACRepo] = [:]
         for r in existingRepos {
@@ -1056,25 +1095,61 @@ public enum MACPathUtils {
             if let prev = existingByPath[normalizedDirPath] ?? existingByName[repoName] {
                 var updated = prev
                 updated.path = normalizedDirPath
-                if updated.jenkinsJobs.isEmpty && updated.jenkinsJob.isEmpty, let matched = bestMatchingJob(forRepo: repoName, workspacePath: effectiveRoot, jobs: stagingJobs) {
+                let rawPrevStaging = !updated.jenkinsJobs.isEmpty ? updated.jenkinsJobs : parseJobList(updated.jenkinsJob)
+                updated.jenkinsJobs = sanitizeJobList(rawPrevStaging).filter { validStagingSet.contains($0) }
+                if updated.jenkinsJobs.isEmpty,
+                   let matched = bestMatchingJob(
+                       forRepo: repoName,
+                       detectedJenkinsfileJob: detectedJob,
+                       workspacePath: effectiveRoot,
+                       jobs: cleanStagingJobs
+                   ) {
                     updated.jenkinsJobs = [matched]
-                    updated.jenkinsJob = matched
                     updated.deployEnabled = true
-                } else if updated.jenkinsJobs.isEmpty && !updated.jenkinsJob.isEmpty {
-                    updated.jenkinsJobs = parseJobList(updated.jenkinsJob)
                 }
-                if updated.prodJenkinsJobs.isEmpty && updated.prodJenkinsJob.isEmpty, let matchedProd = bestMatchingJob(forRepo: repoName, workspacePath: effectiveRoot, jobs: prodJobs) {
+                updated.jenkinsJob = updated.jenkinsJobs.joined(separator: ", ")
+
+                let rawPrevProd = !updated.prodJenkinsJobs.isEmpty ? updated.prodJenkinsJobs : parseJobList(updated.prodJenkinsJob)
+                updated.prodJenkinsJobs = sanitizeJobList(rawPrevProd).filter { validProdSet.contains($0) }
+                if updated.prodJenkinsJobs.isEmpty,
+                   let matchedProd = bestMatchingJob(
+                       forRepo: repoName,
+                       detectedJenkinsfileJob: detectedJob,
+                       workspacePath: effectiveRoot,
+                       jobs: cleanProdJobs
+                   ) {
                     updated.prodJenkinsJobs = [matchedProd]
-                    updated.prodJenkinsJob = matchedProd
-                } else if updated.prodJenkinsJobs.isEmpty && !updated.prodJenkinsJob.isEmpty {
-                    updated.prodJenkinsJobs = parseJobList(updated.prodJenkinsJob)
                 }
+                updated.prodJenkinsJob = updated.prodJenkinsJobs.joined(separator: ", ")
+
+                let hasOtherDeployTarget = !updated.githubWorkflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !updated.prodGithubWorkflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !updated.gcpTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !updated.prodGcpTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !updated.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !updated.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if updated.jenkinsJobs.isEmpty && updated.prodJenkinsJobs.isEmpty && !hasOtherDeployTarget {
+                    updated.deployEnabled = false
+                }
+
                 discovered.append(updated)
                 return
             }
 
-            let matchedStaging = bestMatchingJob(forRepo: repoName, workspacePath: effectiveRoot, jobs: stagingJobs) ?? detectedJob
-            let matchedProd = bestMatchingJob(forRepo: repoName, workspacePath: effectiveRoot, jobs: prodJobs) ?? ""
+            // Strictly match ONLY against configured CI/CD jobs (`cleanStagingJobs` / `cleanProdJobs`);
+            // never assign an unconfigured job string directly from a repository's Jenkinsfile.
+            let matchedStaging = bestMatchingJob(
+                forRepo: repoName,
+                detectedJenkinsfileJob: detectedJob,
+                workspacePath: effectiveRoot,
+                jobs: cleanStagingJobs
+            ) ?? ""
+            let matchedProd = bestMatchingJob(
+                forRepo: repoName,
+                detectedJenkinsfileJob: detectedJob,
+                workspacePath: effectiveRoot,
+                jobs: cleanProdJobs
+            ) ?? ""
             let stagingList = !matchedStaging.isEmpty ? [matchedStaging] : []
             let prodList = !matchedProd.isEmpty ? [matchedProd] : []
             discovered.append(
@@ -1084,7 +1159,7 @@ public enum MACPathUtils {
                     jenkinsJob: matchedStaging,
                     prodJenkinsJob: matchedProd,
                     branch: "",
-                    deployEnabled: !matchedStaging.isEmpty,
+                    deployEnabled: !stagingList.isEmpty || !prodList.isEmpty,
                     jenkinsJobs: stagingList,
                     prodJenkinsJobs: prodList
                 )
@@ -1138,10 +1213,30 @@ public enum MACPathUtils {
         return discovered
     }
 
-    public static func bestMatchingJob(forRepo repoName: String, workspacePath: String, jobs: [String]) -> String? {
+    public static func bestMatchingJob(
+        forRepo repoName: String,
+        detectedJenkinsfileJob: String = "",
+        workspacePath: String,
+        jobs: [String]
+    ) -> String? {
         guard !jobs.isEmpty else { return nil }
-        if jobs.count == 1 && repoName == URL(fileURLWithPath: workspacePath).lastPathComponent {
+        let wsBaseName = URL(fileURLWithPath: workspacePath).lastPathComponent
+        if jobs.count == 1 && !wsBaseName.isEmpty && repoName.caseInsensitiveCompare(wsBaseName) == .orderedSame {
             return jobs[0]
+        }
+
+        let cleanDetected = normalizeJenkinsJobInput(detectedJenkinsfileJob)
+        if !cleanDetected.isEmpty {
+            if let exact = jobs.first(where: { $0.caseInsensitiveCompare(cleanDetected) == .orderedSame }) {
+                return exact
+            }
+            let detectedLeaf = (cleanDetected.split(separator: "/").last.map(String.init) ?? cleanDetected)
+            if let leafMatch = jobs.first(where: {
+                let jobLeaf = $0.split(separator: "/").last.map(String.init) ?? $0
+                return jobLeaf.caseInsensitiveCompare(detectedLeaf) == .orderedSame
+            }) {
+                return leafMatch
+            }
         }
 
         let normRepo = repoName.lowercased().replacingOccurrences(of: "_", with: "-")
@@ -1159,7 +1254,7 @@ public enum MACPathUtils {
             if normRepo == "dashboard-\(suffix)" || normRepo == "microservices-\(suffix)" || normRepo == "http-\(suffix)" {
                 return job
             }
-            if (suffix == "core" || suffix == "gate") && (normRepo == URL(fileURLWithPath: workspacePath).lastPathComponent.lowercased() || normRepo.contains("fusion") || normRepo.contains("payment-book")) {
+            if (suffix == "core" || suffix == "gate") && (normRepo == wsBaseName.lowercased() || normRepo.contains("fusion") || normRepo.contains("payment-book")) {
                 return job
             }
         }

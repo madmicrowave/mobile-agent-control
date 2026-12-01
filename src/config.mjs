@@ -567,6 +567,16 @@ export class ConfigStore {
         r.prodGcpTrigger = String(r.prodGcpTrigger || '').trim();
         r.stagingCommand = String(r.stagingCommand || '').trim();
         r.prodCommand = String(r.prodCommand || '').trim();
+        r.liveUrl = String(r.liveUrl || r.stagingUrl || r.stagingLiveUrl || '').trim();
+        r.prodLiveUrl = String(
+          r.prodLiveUrl ||
+            r.prodUrl ||
+            r.productionUrl ||
+            r.productionLiveUrl ||
+            r.prod_live_url ||
+            r.liveProdUrl ||
+            ''
+        ).trim();
         r.noOrigin = Boolean(r.noOrigin);
       }
 

@@ -457,10 +457,61 @@ export class BotController {
   }
 
   /**
+   * Resolves repositories matched to the active/deploying turn (via commits or deployed targets).
+   */
+  resolveTurnDeployedRepos(ws, st = null, turnOverride = null) {
+    const repos = Array.isArray(ws?.repos) ? ws.repos : [];
+    if (!st && !turnOverride) return [];
+    const turn = turnOverride || st?.deployingTurn || st?.activeTurn;
+    const commits = [...(st?.accumulatedCommits || []), ...(turn?.commits || [])];
+    const deployedTargets = Array.isArray(turn?.deployedTargets) ? turn.deployedTargets : [];
+    if (commits.length === 0 && deployedTargets.length === 0) return [];
+
+    const commitRepoNames = new Set(commits.map((c) => c?.repoName).filter(Boolean));
+    const targetJobs = new Set(deployedTargets.map((t) => t?.jenkinsJob).filter(Boolean));
+
+    return repos.filter((r) => {
+      if (!r || r.deployEnabled === false) return false;
+      if (r.name && commitRepoNames.has(r.name)) return true;
+      if (r.jenkinsJob && targetJobs.has(r.jenkinsJob)) return true;
+      if (Array.isArray(r.jenkinsJobs) && r.jenkinsJobs.some((j) => targetJobs.has(j))) return true;
+      return false;
+    });
+  }
+
+  /**
+   * Resolves the staging (or single-environment live) URL for a workspace, preferring per-repository
+   * `liveUrl` / `stagingUrl` values and falling back to workspace-level `liveUrl`.
+   */
+  resolveWorkspaceStagingLiveUrl(ws, st = null, turnOverride = null) {
+    if (!ws) return '';
+    const extractStagingUrl = (r) =>
+      String(r?.liveUrl || r?.stagingUrl || r?.stagingLiveUrl || '').trim();
+    const joinDistinct = (items) =>
+      Array.from(new Set(items.map((u) => String(u || '').trim()).filter(Boolean))).join(', ');
+
+    const turnRepos = this.resolveTurnDeployedRepos(ws, st, turnOverride);
+    if (turnRepos.length > 0) {
+      const matchedUrl = joinDistinct(turnRepos.map(extractStagingUrl));
+      if (matchedUrl) return matchedUrl;
+    }
+
+    if (Array.isArray(ws.repos) && ws.repos.length > 0) {
+      const enabledRepos = ws.repos.filter((r) => r && r.deployEnabled !== false);
+      const enabledUrl = joinDistinct(enabledRepos.map(extractStagingUrl));
+      if (enabledUrl) return enabledUrl;
+      const anyRepoUrl = joinDistinct(ws.repos.map(extractStagingUrl));
+      if (anyRepoUrl) return anyRepoUrl;
+    }
+
+    return String(ws.liveUrl || ws.stagingUrl || ws.stagingLiveUrl || '').trim();
+  }
+
+  /**
    * Resolves the production live URL for a workspace, supporting aliases across workspace
    * and repository configurations, falling back to liveUrl only in single-environment mode.
    */
-  resolveWorkspaceProductionLiveUrl(ws) {
+  resolveWorkspaceProductionLiveUrl(ws, st = null, turnOverride = null) {
     if (!ws) return '';
     const direct =
       ws.prodLiveUrl ||
@@ -472,21 +523,42 @@ export class BotController {
     if (direct && typeof direct === 'string' && direct.trim()) {
       return direct.trim();
     }
-    if (Array.isArray(ws.repos)) {
-      for (const r of ws.repos) {
-        const repoUrl =
-          r?.prodLiveUrl ||
+
+    const extractProdUrl = (r) =>
+      String(
+        r?.prodLiveUrl ||
           r?.prodUrl ||
           r?.productionUrl ||
           r?.productionLiveUrl ||
-          r?.prod_live_url;
-        if (repoUrl && typeof repoUrl === 'string' && repoUrl.trim()) {
-          return repoUrl.trim();
-        }
-      }
+          r?.prod_live_url ||
+          r?.liveProdUrl ||
+          ''
+      ).trim();
+    const joinDistinct = (items) =>
+      Array.from(new Set(items.map((u) => String(u || '').trim()).filter(Boolean))).join(', ');
+
+    const turnRepos = this.resolveTurnDeployedRepos(ws, st, turnOverride);
+    if (turnRepos.length > 0) {
+      const matchedProdUrl = joinDistinct(turnRepos.map(extractProdUrl));
+      if (matchedProdUrl) return matchedProdUrl;
     }
-    if (ws.environmentMode !== 'multi' && ws.liveUrl && typeof ws.liveUrl === 'string') {
-      return ws.liveUrl.trim();
+
+    if (Array.isArray(ws.repos)) {
+      const enabledRepos = ws.repos.filter((r) => r && r.deployEnabled !== false);
+      const enabledProdUrl = joinDistinct(enabledRepos.map(extractProdUrl));
+      if (enabledProdUrl) return enabledProdUrl;
+      const anyProdUrl = joinDistinct(ws.repos.map(extractProdUrl));
+      if (anyProdUrl) return anyProdUrl;
+    }
+
+    if (ws.environmentMode !== 'multi') {
+      if (ws.liveUrl && typeof ws.liveUrl === 'string' && ws.liveUrl.trim()) {
+        return ws.liveUrl.trim();
+      }
+      const repoSingleFallback = this.resolveWorkspaceStagingLiveUrl(ws, st, turnOverride);
+      if (repoSingleFallback) {
+        return repoSingleFallback;
+      }
     }
     return '';
   }
@@ -510,31 +582,32 @@ export class BotController {
       ''
     ).trim();
 
-    let repoProd = '';
-    let repoStaging = '';
+    const prodUrls = [];
+    const stagingUrls = [];
     if (Array.isArray(ws.repos)) {
       for (const r of ws.repos) {
-        if (!repoProd) {
-          const cand = String(
-            r?.prodLiveUrl ||
-            r?.prodUrl ||
-            r?.productionUrl ||
-            r?.productionLiveUrl ||
-            r?.prod_live_url ||
-            ''
-          ).trim();
-          if (cand) repoProd = cand;
-        }
-        if (!repoStaging) {
-          const sCand = String(
-            r?.stagingUrl ||
-            r?.stagingLiveUrl ||
-            (ws.environmentMode === 'multi' ? r?.liveUrl || '' : '')
-          ).trim();
-          if (sCand) repoStaging = sCand;
-        }
+        const cand = String(
+          r?.prodLiveUrl ||
+          r?.prodUrl ||
+          r?.productionUrl ||
+          r?.productionLiveUrl ||
+          r?.prod_live_url ||
+          r?.liveProdUrl ||
+          ''
+        ).trim();
+        if (cand && !prodUrls.includes(cand)) prodUrls.push(cand);
+
+        const sCand = String(
+          r?.liveUrl ||
+          r?.stagingUrl ||
+          r?.stagingLiveUrl ||
+          ''
+        ).trim();
+        if (sCand && !stagingUrls.includes(sCand)) stagingUrls.push(sCand);
       }
     }
+    const repoProd = prodUrls.join(', ');
+    const repoStaging = stagingUrls.join(', ');
 
     const rawLiveField = String(ws.liveUrl || '').trim();
     const rawStagingAlias = String(ws.stagingUrl || ws.stagingLiveUrl || '').trim();
@@ -542,20 +615,21 @@ export class BotController {
 
     if (ws.environmentMode === 'multi') {
       const liveUrl = prodCandidate;
-      const stagingCandidate = rawLiveField || rawStagingAlias || repoStaging;
+      const stagingCandidate = repoStaging || rawLiveField || rawStagingAlias;
       const stagingUrl = stagingCandidate && stagingCandidate !== liveUrl ? stagingCandidate : '';
       return { liveUrl, stagingUrl };
     }
 
     if (prodCandidate) {
-      const stagingCandidate = rawStagingAlias || (rawLiveField !== prodCandidate ? rawLiveField : '') || repoStaging;
+      const stagingCandidate =
+        rawStagingAlias || repoStaging || (rawLiveField !== prodCandidate ? rawLiveField : '');
       return {
         liveUrl: prodCandidate,
         stagingUrl: stagingCandidate && stagingCandidate !== prodCandidate ? stagingCandidate : ''
       };
     }
 
-    const liveUrl = rawLiveField;
+    const liveUrl = repoStaging || rawLiveField;
     const stagingUrl = rawStagingAlias && rawStagingAlias !== liveUrl ? rawStagingAlias : '';
     return { liveUrl, stagingUrl };
   }
@@ -6418,12 +6492,15 @@ export class BotController {
       }
       await this.configStore.saveState();
 
-      const hasProd = this.hasWorkspaceProdDeploy(ws);
+      await this.configStore.reloadConfigIfChanged().catch(() => {});
+      const parallelLiveWs = this.getWorkspace(ws.id) || ws;
+      const hasProd = this.hasWorkspaceProdDeploy(parallelLiveWs);
       const deployHeading = hasProd
         ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
         : '✅ <b>Jenkins Deploy Succeeded!</b>';
       const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
-      const liveLinkLine = ws.liveUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(ws.liveUrl)}` : '';
+      const stagingUrl = this.resolveWorkspaceStagingLiveUrl(parallelLiveWs, st, targetTurn);
+      const liveLinkLine = stagingUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(stagingUrl)}` : '';
 
       await this.telegram.sendMessage({
         chatId,
@@ -6446,7 +6523,8 @@ export class BotController {
       ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
       : '✅ <b>Jenkins Deploy Succeeded!</b>';
     const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
-    const liveLinkLine = liveWs.liveUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(liveWs.liveUrl)}` : '';
+    const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
+    const liveLinkLine = stagingUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(stagingUrl)}` : '';
 
     if (liveWs.autoApproveCommits) {
       if (hasProd) {
@@ -6592,7 +6670,8 @@ export class BotController {
 
     const hasProd = this.hasWorkspaceProdDeploy(liveWs);
     const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
-    const liveLinkLine = liveWs.liveUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(liveWs.liveUrl)}` : '';
+    const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
+    const liveLinkLine = stagingUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(stagingUrl)}` : '';
 
     if (liveWs.autoApproveCommits) {
       if (hasProd) {
@@ -7128,7 +7207,9 @@ export class BotController {
       st.deployingTurn = null;
     }
 
-    const prodUrl = this.resolveWorkspaceProductionLiveUrl(ws);
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const liveWs = this.getWorkspace(ws.id) || ws;
+    const prodUrl = this.resolveWorkspaceProductionLiveUrl(liveWs, st, targetTurn);
     const prodLiveLinkLine = prodUrl ? `\n\n🌐 Production Live: ${escapeHtml(prodUrl)}` : '';
 
     if (isParallelAgentActive) {
@@ -7262,7 +7343,9 @@ export class BotController {
       st.deployingTurn = null;
     }
 
-    const prodUrl = this.resolveWorkspaceProductionLiveUrl(ws);
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const liveWs = this.getWorkspace(ws.id) || ws;
+    const prodUrl = this.resolveWorkspaceProductionLiveUrl(liveWs, st, targetTurn);
     const prodLiveLinkLine = prodUrl ? `\n\n🌐 Production Live: ${escapeHtml(prodUrl)}` : '';
 
     if (isParallelAgentActive) {

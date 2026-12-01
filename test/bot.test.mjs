@@ -4756,4 +4756,74 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await configStore.saveState();
     }
   });
+
+  it('normalizes and resolves per-repository Staging and Production URLs across workspace cards and deploy messages', () => {
+    const multiRepoWs = {
+      id: 'dai',
+      label: 'DAI',
+      environmentMode: 'multi',
+      liveUrl: '',
+      prodLiveUrl: '',
+      repos: [
+        {
+          name: 'ai-chat-api',
+          jenkinsJob: 'HS-1/DomonkAI/domonkai-api',
+          prodJenkinsJob: 'PROD/DomonkAI/domonkai-api',
+          liveUrl: 'https://stg-api.domonkai.example.com',
+          prodLiveUrl: 'https://api.domonkai.example.com',
+          deployEnabled: true
+        },
+        {
+          name: 'ai-chat-web',
+          jenkinsJob: 'HS-1/DomonkAI/domonkai-web',
+          prodJenkinsJob: 'PROD/DomonkAI/domonkai-web',
+          liveUrl: 'https://stg-web.domonkai.example.com',
+          prodLiveUrl: 'https://domonkai.example.com',
+          deployEnabled: true
+        }
+      ]
+    };
+
+    const displayMulti = controller.resolveWorkspaceDisplayUrls(multiRepoWs);
+    assert.equal(displayMulti.liveUrl, 'https://api.domonkai.example.com, https://domonkai.example.com');
+    assert.equal(displayMulti.stagingUrl, 'https://stg-api.domonkai.example.com, https://stg-web.domonkai.example.com');
+
+    // Turn-matched URL resolution picks only the deployed repository's URL
+    const webTurnState = {
+      activeTurn: {
+        commits: [{ repoName: 'ai-chat-web', branch: 'master' }],
+        deployedTargets: [{ jenkinsJob: 'HS-1/DomonkAI/domonkai-web', branch: 'master' }]
+      }
+    };
+    assert.equal(
+      controller.resolveWorkspaceStagingLiveUrl(multiRepoWs, webTurnState),
+      'https://stg-web.domonkai.example.com'
+    );
+    assert.equal(
+      controller.resolveWorkspaceProductionLiveUrl(multiRepoWs, webTurnState),
+      'https://domonkai.example.com'
+    );
+
+    // Single-environment workspace with URL configured on repository
+    const singleRepoWs = {
+      id: 'single-repo-ws',
+      environmentMode: 'single',
+      liveUrl: '',
+      prodLiveUrl: '',
+      repos: [
+        {
+          name: 'landing',
+          liveUrl: 'https://landing.example.com',
+          prodLiveUrl: '',
+          deployEnabled: true
+        }
+      ]
+    };
+    assert.deepEqual(controller.resolveWorkspaceDisplayUrls(singleRepoWs), {
+      liveUrl: 'https://landing.example.com',
+      stagingUrl: ''
+    });
+    assert.equal(controller.resolveWorkspaceStagingLiveUrl(singleRepoWs), 'https://landing.example.com');
+    assert.equal(controller.resolveWorkspaceProductionLiveUrl(singleRepoWs), 'https://landing.example.com');
+  });
 });
