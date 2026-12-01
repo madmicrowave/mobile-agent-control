@@ -958,7 +958,7 @@ private struct GeneralTabView: View {
                     Text("Jenkins Username")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    TextField("tech", text: $vm.jenkinsDraft.username)
+                    TextField("username", text: $vm.jenkinsDraft.username)
                         .textFieldStyle(.roundedBorder)
                 }
                 .frame(width: 240, alignment: .leading)
@@ -1206,7 +1206,7 @@ private struct GeneralTabView: View {
                     Text("Allowed Telegram User IDs (comma-separated numeric IDs, blank = anyone with session password)")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    TextField("e.g. 652545688", text: $vm.allowedUsersText)
+                    TextField("e.g. 104928374", text: $vm.allowedUsersText)
                         .textFieldStyle(.roundedBorder)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -4391,7 +4391,7 @@ private struct TutorialTabView: View {
                     icon: "lock.shield.fill",
                     accent: .indigo,
                     bullets: [
-                        "Open @userinfobot in Telegram and tap Start — it replies with your numeric Telegram User ID (e.g. 652545688).",
+                        "Open @userinfobot in Telegram and tap Start — it replies with your numeric Telegram User ID (e.g. 104928374).",
                         "Paste your numeric ID into 'Allowed Telegram User IDs' inside Settings → Telegram (comma-separate multiple IDs if needed).",
                         "Even if someone discovers your bot's @username, unauthorized User IDs are silently ignored."
                     ],

@@ -94,7 +94,7 @@ private func testConfigStoreRoundTrip() throws {
         agyBin: "/Users/test/.local/bin/agy",
         defaultModel: "gemini-3.8-flash-high",
         defaultModelLevel: "high",
-        jenkins: MACJenkinsConfig(baseUrl: "https://jenkins.local", username: "tech", apiToken: "secret-tok"),
+        jenkins: MACJenkinsConfig(baseUrl: "https://jenkins.local", username: "username", apiToken: "secret-tok"),
         workspaces: [
             MACWorkspace(
                 id: "payment-book",
@@ -114,7 +114,7 @@ private func testConfigStoreRoundTrip() throws {
             )
         ],
         telegramBotToken: "123456:TEST_TOKEN",
-        allowedUserIds: ["652545688"],
+        allowedUserIds: ["104928374"],
         suspendedUsers: [
             MACSuspendedUser(
                 userId: "998877",
