@@ -634,6 +634,24 @@ export class BotController {
     return { liveUrl, stagingUrl };
   }
 
+  /**
+   * Formats one or more URLs into a multi-line bulleted Telegram HTML block:
+   *   🌐 Live:
+   *    - https://example.com
+   *    - https://app.example.com
+   */
+  formatTelegramLinkSection(title, rawUrls) {
+    const items = Array.isArray(rawUrls)
+      ? rawUrls
+      : String(rawUrls || '').split(/\s*[,\r\n]+\s*/);
+    const distinct = Array.from(
+      new Set(items.map((u) => String(u || '').trim()).filter(Boolean))
+    );
+    if (distinct.length === 0) return '';
+    const cleanTitle = String(title || '').replace(/:\s*$/, '');
+    return `${cleanTitle}:\n${distinct.map((u) => ` - ${escapeHtml(u)}`).join('\n')}`;
+  }
+
   resolveProdJenkinsTargets(ws, st) {
     if (!this.hasWorkspaceProdJenkins(ws)) return [];
     const commits = st?.activeTurn?.commits || [];
@@ -4155,13 +4173,13 @@ export class BotController {
 
     const urlLines = [];
     if (liveUrl) {
-      urlLines.push(`🌐 Live: ${escapeHtml(liveUrl)}`);
+      urlLines.push(this.formatTelegramLinkSection('🌐 Live', liveUrl));
     }
     if (stagingUrl) {
-      urlLines.push(`🧪 Staging: ${escapeHtml(stagingUrl)}`);
+      urlLines.push(this.formatTelegramLinkSection('🧪 Staging', stagingUrl));
     }
     if (urlLines.length > 0) {
-      infoSections.push(urlLines.join('\n'));
+      infoSections.push(urlLines.filter(Boolean).join('\n'));
     }
 
     if (hasProd) {
@@ -6500,7 +6518,8 @@ export class BotController {
         : '✅ <b>Jenkins Deploy Succeeded!</b>';
       const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
       const stagingUrl = this.resolveWorkspaceStagingLiveUrl(parallelLiveWs, st, targetTurn);
-      const liveLinkLine = stagingUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(stagingUrl)}` : '';
+      const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
+      const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
 
       await this.telegram.sendMessage({
         chatId,
@@ -6524,7 +6543,8 @@ export class BotController {
       : '✅ <b>Jenkins Deploy Succeeded!</b>';
     const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
-    const liveLinkLine = stagingUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(stagingUrl)}` : '';
+    const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
+    const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
 
     if (liveWs.autoApproveCommits) {
       if (hasProd) {
@@ -6671,7 +6691,8 @@ export class BotController {
     const hasProd = this.hasWorkspaceProdDeploy(liveWs);
     const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
-    const liveLinkLine = stagingUrl ? `\n\n${liveLinkTitle}: ${escapeHtml(stagingUrl)}` : '';
+    const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
+    const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
 
     if (liveWs.autoApproveCommits) {
       if (hasProd) {
@@ -7210,7 +7231,8 @@ export class BotController {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
     const prodUrl = this.resolveWorkspaceProductionLiveUrl(liveWs, st, targetTurn);
-    const prodLiveLinkLine = prodUrl ? `\n\n🌐 Production Live: ${escapeHtml(prodUrl)}` : '';
+    const prodLiveBlock = this.formatTelegramLinkSection('🌐 Production Live', prodUrl);
+    const prodLiveLinkLine = prodLiveBlock ? `\n\n${prodLiveBlock}` : '';
 
     if (isParallelAgentActive) {
       await this.configStore.saveState();
@@ -7346,7 +7368,8 @@ export class BotController {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
     const prodUrl = this.resolveWorkspaceProductionLiveUrl(liveWs, st, targetTurn);
-    const prodLiveLinkLine = prodUrl ? `\n\n🌐 Production Live: ${escapeHtml(prodUrl)}` : '';
+    const prodLiveBlock = this.formatTelegramLinkSection('🌐 Production Live', prodUrl);
+    const prodLiveLinkLine = prodLiveBlock ? `\n\n${prodLiveBlock}` : '';
 
     if (isParallelAgentActive) {
       await this.configStore.saveState();

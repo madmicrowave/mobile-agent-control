@@ -1316,7 +1316,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(REPLY_BTN_SWITCH_IDE, '🔀 Workspace');
     assert.match(
       selectMsg.text,
-      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live: https:\/\/payments\.example\.com/
+      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com/
     );
     assert.doesNotMatch(selectMsg.text, /Staging:/);
     assert.doesNotMatch(selectMsg.text, /📁/);
@@ -2473,7 +2473,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await controller.handleUpdate(makeCallback('ide:sel:payments'));
       assert.match(
         mockTg.lastSent().text,
-        /🧠 AI Model:[^\n]+\n\n🌐 Live: https:\/\/payments-prod\.example\.com\n🧪 Staging: https:\/\/payments\.example\.com/
+        /🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments-prod\.example\.com\n🧪 Staging:\n - https:\/\/payments\.example\.com/
       );
       assert.match(mockTg.lastSent().text, /Staging \(/);
       assert.match(mockTg.lastSent().text, /Prod \(1\):/);
@@ -2547,7 +2547,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.match(mockTg.lastSent().text, /Production Jenkins Deploy Succeeded!/);
       assert.match(
         mockTg.lastSent().text,
-        /🌐 Production Live: https:\/\/payments-prod\.example\.com/
+        /🌐 Production Live:\n - https:\/\/payments-prod\.example\.com/
       );
 
       // Turn 2: Staging deploy -> `✅ Yes (skip prod deploy)` must confirm WITHOUT triggering Prod Jenkins!
@@ -4852,5 +4852,20 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     });
     assert.equal(controller.resolveWorkspaceStagingLiveUrl(singleRepoWs), 'https://landing.example.com');
     assert.equal(controller.resolveWorkspaceProductionLiveUrl(singleRepoWs), 'https://landing.example.com');
+
+    // Multi-line bullet formatting for single and multiple URLs in Telegram messages
+    assert.equal(
+      controller.formatTelegramLinkSection('🌐 Live', displayMulti.liveUrl),
+      '🌐 Live:\n - https://api.domonkai.example.com\n - https://domonkai.example.com'
+    );
+    assert.equal(
+      controller.formatTelegramLinkSection('🧪 Staging:', displayMulti.stagingUrl),
+      '🧪 Staging:\n - https://stg-api.domonkai.example.com\n - https://stg-web.domonkai.example.com'
+    );
+    assert.equal(
+      controller.formatTelegramLinkSection('🌐 Live', 'https://landing.example.com'),
+      '🌐 Live:\n - https://landing.example.com'
+    );
+    assert.equal(controller.formatTelegramLinkSection('🌐 Live', ''), '');
   });
 });
