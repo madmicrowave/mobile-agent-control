@@ -808,21 +808,18 @@ private final class GeneralTabVM: ObservableObject {
     }
 
     var effectiveDefaultModelId: String {
-        MACModelOption.normalizeFamilyAndLevel(rawModel: defaultModelFamily, rawLevel: defaultModelLevel).modelId
+        MACModelOption.normalizeFamilyAndLevel(
+            rawModel: defaultModelFamily,
+            rawLevel: defaultModelLevel,
+            customOptions: autodetectedAgyModels
+        ).modelId
     }
 
     var availableModelOptions: [MACModelOption] {
-        let base = MACModelOption.options(forEngine: selectedEngineTab)
-        if selectedEngineTab == "agy" && !autodetectedAgyModels.isEmpty {
-            var merged = base
-            for m in autodetectedAgyModels {
-                if !merged.contains(where: { $0.id == m.id }) {
-                    merged.append(m)
-                }
-            }
-            return merged
-        }
-        return base
+        MACModelOption.options(
+            forEngine: selectedEngineTab,
+            autodetectedAgyModels: autodetectedAgyModels
+        )
     }
 
     var selectedDefaultModelLabel: String {
@@ -2122,11 +2119,18 @@ private struct GeneralTabView: View {
             vm.customApiBaseUrl = appState.config.customApiBaseUrl
             vm.customApiKey = appState.config.customApiKey
 
+            if !appState.autodetectedAgyModels.isEmpty {
+                vm.autodetectedAgyModels = appState.autodetectedAgyModels
+            }
             let norm = MACModelOption.normalizeFamilyAndLevel(
                 rawModel: appState.config.defaultModel,
-                rawLevel: appState.config.defaultModelLevel
+                rawLevel: appState.config.defaultModelLevel,
+                customOptions: vm.autodetectedAgyModels
             )
-            vm.defaultModelFamily = MACModelOption.allOptions.contains(where: { $0.id == norm.family }) ? norm.family : "gemini-3.8-flash"
+            vm.defaultModelFamily = vm.availableModelOptions.contains(where: { $0.id == norm.family })
+                || MACModelOption.allOptions.contains(where: { $0.id == norm.family })
+                ? norm.family
+                : "gemini-3.8-flash"
             vm.defaultModelLevel = norm.level
         }
     }
@@ -2193,7 +2197,8 @@ private struct GeneralTabView: View {
 
         let normModel = MACModelOption.normalizeFamilyAndLevel(
             rawModel: vm.defaultModelFamily,
-            rawLevel: vm.defaultModelLevel
+            rawLevel: vm.defaultModelLevel,
+            customOptions: vm.autodetectedAgyModels
         )
         appState.config.defaultModel = normModel.modelId
         appState.config.defaultModelLevel = normModel.level
@@ -2631,6 +2636,7 @@ private struct WorkspacesTabView: View {
                                             isNewWorkspace: entry.isNewUnsaved,
                                             selectedTab: currentEditorTab,
                                             config: appState.config,
+                                            autodetectedAgyModels: appState.autodetectedAgyModels,
                                             onAutoSave: {
                                                 guard let i = vm.entries.firstIndex(where: { $0.uid == uid }) else { return }
                                                 saveWorkspaceEntry(at: i, silent: true)
@@ -3007,13 +3013,17 @@ private struct WorkspaceEditorFormView: View {
     let isNewWorkspace: Bool
     var selectedTab: WorkspaceDetailTab = .general
     let config: MACConfig
+    var autodetectedAgyModels: [MACModelOption] = []
     let onAutoSave: () -> Void
     let onDelete: (() -> Void)?
 
     @StateObject private var vm = WorkspaceEditorFormVM()
 
     private var availableModelOptions: [MACModelOption] {
-        MACModelOption.options(forEngine: draft.engine)
+        MACModelOption.options(
+            forEngine: draft.engine,
+            autodetectedAgyModels: autodetectedAgyModels
+        )
     }
 
     private var selectedModelDisplayTitle: String {
@@ -3023,7 +3033,10 @@ private struct WorkspaceEditorFormView: View {
     }
 
     private var levelOptions: [MACSegmentedOption<String>] {
-        let supported = MACModelOption.supportedLevels(forModel: vm.selectedModelFamily)
+        let supported = MACModelOption.supportedLevels(
+            forModel: vm.selectedModelFamily,
+            customOptions: autodetectedAgyModels
+        )
         return supported.map {
             MACSegmentedOption(id: $0, title: $0 == "xhigh" ? "extra high" : $0, value: $0)
         }
@@ -4274,15 +4287,25 @@ private struct WorkspaceEditorFormView: View {
                 draft.engine = firstConfigured
             }
         }
-        let available = MACModelOption.options(forEngine: resolvedEngine)
+        let available = MACModelOption.options(
+            forEngine: resolvedEngine,
+            autodetectedAgyModels: autodetectedAgyModels
+        )
 
-        let norm = MACModelOption.normalizeFamilyAndLevel(rawModel: draft.model, rawLevel: draft.modelLevel)
+        let norm = MACModelOption.normalizeFamilyAndLevel(
+            rawModel: draft.model,
+            rawLevel: draft.modelLevel,
+            customOptions: autodetectedAgyModels
+        )
         if available.contains(where: { $0.id == norm.family }) {
             vm.selectedModelFamily = norm.family
         } else {
             vm.selectedModelFamily = available.first?.id ?? "gemini-3.8-flash"
         }
-        let supported = MACModelOption.supportedLevels(forModel: vm.selectedModelFamily)
+        let supported = MACModelOption.supportedLevels(
+            forModel: vm.selectedModelFamily,
+            customOptions: autodetectedAgyModels
+        )
         vm.selectedModelLevel = supported.contains(norm.level) ? norm.level : "high"
         syncModelFields()
         if draft.ciProvider != "none" && !draft.ciProvider.isEmpty {
@@ -4369,11 +4392,18 @@ private struct WorkspaceEditorFormView: View {
     }
 
     private func syncModelFields() {
-        let supported = MACModelOption.supportedLevels(forModel: vm.selectedModelFamily)
+        let supported = MACModelOption.supportedLevels(
+            forModel: vm.selectedModelFamily,
+            customOptions: autodetectedAgyModels
+        )
         if !supported.contains(vm.selectedModelLevel) {
             vm.selectedModelLevel = supported.contains("high") ? "high" : (supported.last ?? "high")
         }
-        let norm = MACModelOption.normalizeFamilyAndLevel(rawModel: vm.selectedModelFamily, rawLevel: vm.selectedModelLevel)
+        let norm = MACModelOption.normalizeFamilyAndLevel(
+            rawModel: vm.selectedModelFamily,
+            rawLevel: vm.selectedModelLevel,
+            customOptions: autodetectedAgyModels
+        )
         draft.model = norm.modelId
         draft.modelLevel = norm.level
     }

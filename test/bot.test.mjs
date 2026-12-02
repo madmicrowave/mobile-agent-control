@@ -459,6 +459,31 @@ describe('Unit Helpers & Interactive Setup Wizard', () => {
     assert.ok(GEMINI_MODEL_FAMILIES.some((f) => f.family === 'gemini-4-carbon'));
     assert.ok(GEMINI_MODEL_FAMILIES.some((f) => f.family === 'gemini-4-neon'));
     assert.ok(GEMINI_MODEL_FAMILIES.some((f) => f.family === 'gemini-4-hydrogen'));
+    assert.ok(GEMINI_MODEL_FAMILIES.some((f) => f.family === 'gemini-pro-orchestrator' && f.label === 'Orchestrator'));
+
+    // Orchestrator maps low -> argon, medium -> carbon (base), high -> neon without separate submodels
+    const orchLow = resolveEffectiveModelAndLevel({ model: 'orchestrator', modelLevel: 'low' });
+    assert.equal(orchLow.family, 'gemini-pro-orchestrator');
+    assert.equal(orchLow.modelId, 'gemini-pro-orchestrator-argon');
+    assert.equal(orchLow.effort, 'low');
+    assert.equal(orchLow.displayLabel, 'Orchestrator (low)');
+
+    const orchMed = resolveEffectiveModelAndLevel({ model: 'gemini-pro-orchestrator', modelLevel: 'medium' });
+    assert.equal(orchMed.family, 'gemini-pro-orchestrator');
+    assert.equal(orchMed.modelId, 'gemini-pro-orchestrator');
+    assert.equal(orchMed.effort, 'medium');
+    assert.equal(orchMed.displayLabel, 'Orchestrator (medium)');
+
+    const orchHigh = resolveEffectiveModelAndLevel({ model: 'gemini-pro-orchestrator', modelLevel: 'high' });
+    assert.equal(orchHigh.family, 'gemini-pro-orchestrator');
+    assert.equal(orchHigh.modelId, 'gemini-pro-orchestrator-neon');
+    assert.equal(orchHigh.effort, 'high');
+    assert.equal(orchHigh.displayLabel, 'Orchestrator (high)');
+
+    const orchFromSubmodel = resolveEffectiveModelAndLevel({ model: 'gemini-pro-orchestrator-argon', modelLevel: '' });
+    assert.equal(orchFromSubmodel.family, 'gemini-pro-orchestrator');
+    assert.equal(orchFromSubmodel.modelId, 'gemini-pro-orchestrator-argon');
+    assert.equal(orchFromSubmodel.effort, 'low');
 
     const resolved = resolveEffectiveModelAndLevel({ model: 'gemeni 3.8', modelLevel: 'high' });
     assert.equal(resolved.modelId, 'gemini-3.8-flash-high');

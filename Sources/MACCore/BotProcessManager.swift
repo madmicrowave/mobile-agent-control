@@ -233,6 +233,7 @@ public final class MACAppState: ObservableObject {
     }
     @Published public var selectedTab: MACSettingsTab = .general
     @Published public var selectedWorkspaceId: String?
+    @Published public var autodetectedAgyModels: [MACModelOption] = []
     @Published public var logLines: [String] = []
     @Published public var logRevision: Int = 0
     @Published public var logStartSequence: UInt64 = 0
@@ -459,55 +460,10 @@ public final class MACAppState: ObservableObject {
             proc.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             guard let text = String(data: data, encoding: .utf8) else { return [] }
-
-            var discovered: [MACModelOption] = []
-            var seen = Set<String>()
-            var familyLevels: [String: [String]] = [:]
-
-            for line in text.components(separatedBy: .newlines) {
-                let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if clean.isEmpty || clean.contains("Fetching available models") { continue }
-                let parts = clean.split(separator: " ", omittingEmptySubsequences: true)
-                guard let first = parts.first else { continue }
-                let fullId = String(first)
-
-                var family = fullId
-                var tierLevel: String? = nil
-                for sfx in ["-low", "-medium", "-high", "-xhigh"] where fullId.hasSuffix(sfx) {
-                    family = String(fullId.dropLast(sfx.count))
-                    tierLevel = String(sfx.dropFirst())
-                    break
-                }
-
-                if let lvl = tierLevel {
-                    if familyLevels[family] == nil {
-                        familyLevels[family] = []
-                    }
-                    if !familyLevels[family]!.contains(lvl) {
-                        familyLevels[family]!.append(lvl)
-                    }
-                }
-
-                if seen.insert(family).inserted {
-                    let label = MACModelOption.allOptions.first(where: { $0.id == family })?.label
-                        ?? family.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
-                    let defaultLevels = MACModelOption.supportedLevels(forModel: family)
-                    discovered.append(MACModelOption(id: family, label: label, tiered: true, tieredLevels: defaultLevels))
-                }
+            let discovered = MACModelOption.parseAgyModelsOutput(text)
+            if !discovered.isEmpty {
+                self.autodetectedAgyModels = discovered
             }
-
-            for idx in discovered.indices {
-                if let levels = familyLevels[discovered[idx].id], !levels.isEmpty {
-                    let ordered = ["low", "medium", "high", "xhigh"].filter { levels.contains($0) }
-                    discovered[idx] = MACModelOption(
-                        id: discovered[idx].id,
-                        label: discovered[idx].label,
-                        tiered: true,
-                        tieredLevels: ordered.isEmpty ? levels : ordered
-                    )
-                }
-            }
-
             return discovered
         } catch {
             return []

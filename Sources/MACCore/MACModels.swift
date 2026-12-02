@@ -19,6 +19,7 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         MACModelOption(id: "gemini-4-carbon", label: "Gemini 4 Carbon", tiered: true, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "gemini-4-neon", label: "Gemini 4 Neon", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
         MACModelOption(id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
+        MACModelOption(id: "gemini-pro-orchestrator", label: "Orchestrator", tiered: true, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "google-cloud-code", label: "Google Cloud Code", tiered: true, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "openai-codex", label: "OpenAI Codex", tiered: false, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "claude-opus-5-5", label: "Claude Opus 5.5", tiered: true, tieredLevels: ["low", "medium", "high"]),
@@ -35,40 +36,78 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         MACModelOption(id: "gpt-oss-120b-medium", label: "GPT-OSS 120B", tiered: false, tieredLevels: ["low", "medium", "high"])
     ]
 
-    public static func options(forEngine engine: String) -> [MACModelOption] {
+    public static func options(forEngine engine: String, autodetectedAgyModels: [MACModelOption] = []) -> [MACModelOption] {
         let norm = engine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base: [MACModelOption]
         switch norm {
         case "agy", "auto", "":
-            return allOptions.filter {
-                ["gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"].contains($0.id)
+            base = allOptions.filter {
+                ["gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"].contains($0.id)
             }
         case "cloudcode", "cloud-code":
-            return allOptions.filter {
+            base = allOptions.filter {
                 ["google-cloud-code", "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"].contains($0.id)
             }
         case "codex":
-            return allOptions.filter {
+            base = allOptions.filter {
                 ["openai-codex", "gpt-4o", "o3-mini", "o1"].contains($0.id)
             }
         case "aider":
-            return allOptions.filter {
+            base = allOptions.filter {
                 ["claude-3-7-sonnet", "claude-3-5-sonnet", "gpt-4o", "o3-mini", "o1", "deepseek-chat", "deepseek-reasoner", "qwen-2.5-coder-32b"].contains($0.id)
             }
         case "direct-api", "api":
-            return allOptions.filter {
+            base = allOptions.filter {
                 ["deepseek-chat", "deepseek-reasoner", "gpt-4o", "o3-mini", "o1", "claude-3-7-sonnet", "claude-3-5-sonnet", "qwen-2.5-coder-32b", "qwen-2.5-72b", "gpt-oss-120b-medium"].contains($0.id)
             }
         default:
-            return allOptions
+            base = allOptions
         }
+
+        if (norm == "agy" || norm == "auto" || norm.isEmpty) && !autodetectedAgyModels.isEmpty {
+            var merged = base
+            for detected in autodetectedAgyModels {
+                if let idx = merged.firstIndex(where: { $0.id == detected.id }) {
+                    merged[idx] = detected
+                } else {
+                    merged.append(detected)
+                }
+            }
+            return merged
+        }
+        return base
     }
 
     public static let validLevels: [String] = ["low", "medium", "high", "xhigh"]
 
+    public static func isOrchestratorModel(_ modelIdOrName: String) -> Bool {
+        let lower = modelIdOrName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "orchestrator"
+            || lower == "gemini-pro-orchestrator"
+            || lower == "gemini pro orchestrator"
+            || lower.hasPrefix("gemini-pro-orchestrator-")
+            || lower.hasPrefix("orchestrator ")
+            || lower.hasPrefix("orchestrator-")
+    }
+
+    public static func orchestratorCliModelId(forLevel level: String) -> String {
+        switch level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "low":
+            return "gemini-pro-orchestrator-argon"
+        case "medium":
+            return "gemini-pro-orchestrator"
+        default:
+            return "gemini-pro-orchestrator-neon"
+        }
+    }
+
     public static func supportedLevels(forModel rawModel: String, customOptions: [MACModelOption] = []) -> [String] {
         let norm = rawModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if isOrchestratorModel(norm) {
+            return ["low", "medium", "high"]
+        }
         var baseFamily = norm
-        for suffix in ["-low", "-medium", "-high", "-xhigh"] where norm.hasSuffix(suffix) {
+        for suffix in ["-xhigh", "-high", "-medium", "-low"] where norm.hasSuffix(suffix) {
             baseFamily = String(norm.dropLast(suffix.count))
             break
         }
@@ -85,7 +124,11 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         return ["low", "medium", "high"]
     }
 
-    public static func normalizeFamilyAndLevel(rawModel: String, rawLevel: String) -> (family: String, level: String, modelId: String, displayLabel: String) {
+    public static func normalizeFamilyAndLevel(
+        rawModel: String,
+        rawLevel: String,
+        customOptions: [MACModelOption] = []
+    ) -> (family: String, level: String, modelId: String, displayLabel: String) {
         let cleanLevelRaw = rawLevel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let mappedLevel: String
         if cleanLevelRaw == "xhigh" || cleanLevelRaw == "extra high" || cleanLevelRaw == "extra-high" || cleanLevelRaw == "max" {
@@ -96,8 +139,27 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         var level = validLevels.contains(mappedLevel) ? mappedLevel : ""
 
         let trimmedModel = rawModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Collapse all Orchestrator submodels (Argon / Carbon / Neon) into a single `gemini-pro-orchestrator` family
+        if isOrchestratorModel(trimmedModel) {
+            let inferredSubmodelLevel: String
+            if trimmedModel.hasSuffix("-argon") {
+                inferredSubmodelLevel = "low"
+            } else if trimmedModel.hasSuffix("-neon") {
+                inferredSubmodelLevel = "high"
+            } else if trimmedModel == "gemini-pro-orchestrator" || trimmedModel.hasSuffix("-carbon") {
+                inferredSubmodelLevel = "medium"
+            } else {
+                inferredSubmodelLevel = "high"
+            }
+            let rawEffective = level.isEmpty ? inferredSubmodelLevel : level
+            let effLevel = ["low", "medium", "high"].contains(rawEffective) ? rawEffective : "high"
+            let resolvedModelId = orchestratorCliModelId(forLevel: effLevel)
+            return ("gemini-pro-orchestrator", effLevel, resolvedModelId, "Orchestrator (\(effLevel))")
+        }
+
         var baseFamily = trimmedModel
-        for suffix in ["-low", "-medium", "-high", "-xhigh"] where trimmedModel.hasSuffix(suffix) {
+        for suffix in ["-xhigh", "-high", "-medium", "-low"] where trimmedModel.hasSuffix(suffix) {
             baseFamily = String(trimmedModel.dropLast(suffix.count))
             if level.isEmpty {
                 level = String(suffix.dropFirst())
@@ -106,7 +168,8 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         }
 
         let hyphenated = baseFamily.replacingOccurrences(of: " ", with: "-")
-        if let opt = allOptions.first(where: { $0.id == baseFamily || $0.id == trimmedModel || $0.id == hyphenated }) {
+        let candidateOptions = customOptions + allOptions
+        if let opt = candidateOptions.first(where: { $0.id == baseFamily || $0.id == trimmedModel || $0.id == hyphenated }) {
             var effLevel = level.isEmpty ? "high" : level
             if !opt.tieredLevels.contains(effLevel) {
                 effLevel = opt.tieredLevels.contains("high") ? "high" : (opt.tieredLevels.last ?? "high")
@@ -128,6 +191,126 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
             return (fallbackOpt.id, effLevel, "\(fallbackOpt.id)-\(effLevel)", "\(fallbackOpt.label) (\(effLevel))")
         }
         return (trimmedModel, effLevel, trimmedModel, "\(trimmedModel) (\(effLevel))")
+    }
+
+    /// Parses raw stdout from `agy models` (handling ANSI sequences, `\r` spinner frames, and `\t` / space columns),
+    /// deduplicating effort-suffixed models into single model families and collapsing Orchestrator submodels into `Orchestrator`.
+    public static func parseAgyModelsOutput(_ text: String) -> [MACModelOption] {
+        let strippedAnsi = text.replacingOccurrences(
+            of: #"\u{001B}\[[0-9;?]*[A-Za-z]"#,
+            with: "",
+            options: .regularExpression
+        )
+        let normalizedNewlines = strippedAnsi.replacingOccurrences(of: "\r", with: "\n")
+        let spinnerChars = CharacterSet(charactersIn: "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+        let validIdRegex = try? NSRegularExpression(pattern: #"^[a-z0-9][a-z0-9._-]*$"#, options: [.caseInsensitive])
+
+        var discovered: [MACModelOption] = []
+        var seen = Set<String>()
+        var familyLevels: [String: [String]] = [:]
+        var nonTieredFamilies = Set<String>()
+
+        for rawLine in normalizedNewlines.components(separatedBy: "\n") {
+            let trimmed = rawLine
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: spinnerChars)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.localizedCaseInsensitiveContains("Fetching available models") {
+                continue
+            }
+
+            let tokens = trimmed.split(whereSeparator: { $0.isWhitespace })
+            guard let firstToken = tokens.first else { continue }
+            let fullId = String(firstToken).lowercased()
+            if let regex = validIdRegex {
+                let range = NSRange(fullId.startIndex..<fullId.endIndex, in: fullId)
+                guard regex.firstMatch(in: fullId, range: range) != nil else { continue }
+            }
+            let rawDisplay = tokens.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if isOrchestratorModel(fullId) || isOrchestratorModel(rawDisplay) {
+                let orchId = "gemini-pro-orchestrator"
+                familyLevels[orchId] = ["low", "medium", "high"]
+                if seen.insert(orchId).inserted {
+                    discovered.append(
+                        MACModelOption(
+                            id: orchId,
+                            label: "Orchestrator",
+                            tiered: true,
+                            tieredLevels: ["low", "medium", "high"]
+                        )
+                    )
+                }
+                continue
+            }
+
+            var family = fullId
+            var tierLevel: String? = nil
+            for (sfx, normLvl) in [("-xhigh", "xhigh"), ("-high", "high"), ("-medium", "medium"), ("-low", "low"), ("-max", "xhigh")] {
+                if fullId.hasSuffix(sfx) {
+                    family = String(fullId.dropLast(sfx.count))
+                    tierLevel = normLvl
+                    break
+                }
+            }
+
+            if let lvl = tierLevel {
+                var list = familyLevels[family] ?? []
+                if !list.contains(lvl) {
+                    list.append(lvl)
+                }
+                familyLevels[family] = list
+            } else {
+                nonTieredFamilies.insert(family)
+            }
+
+            if seen.insert(family).inserted {
+                let cleanLabel: String
+                if let known = allOptions.first(where: { $0.id == family }) {
+                    cleanLabel = known.label
+                } else if !rawDisplay.isEmpty {
+                    let stripped = rawDisplay.replacingOccurrences(
+                        of: #"\s*\((?:low|medium|high|xhigh|extra\s*high|max)\)\s*$"#,
+                        with: "",
+                        options: [.regularExpression, .caseInsensitive]
+                    ).trimmingCharacters(in: .whitespacesAndNewlines)
+                    cleanLabel = stripped.isEmpty ? rawDisplay : stripped
+                } else {
+                    cleanLabel = family.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+                }
+                let defaultLevels = supportedLevels(forModel: family)
+                discovered.append(
+                    MACModelOption(
+                        id: family,
+                        label: cleanLabel,
+                        tiered: tierLevel != nil,
+                        tieredLevels: defaultLevels
+                    )
+                )
+            }
+        }
+
+        for idx in discovered.indices {
+            let famId = discovered[idx].id
+            if let levels = familyLevels[famId], !levels.isEmpty {
+                let ordered = ["low", "medium", "high", "xhigh"].filter { levels.contains($0) }
+                discovered[idx] = MACModelOption(
+                    id: famId,
+                    label: discovered[idx].label,
+                    tiered: true,
+                    tieredLevels: ordered.isEmpty ? levels : ordered
+                )
+            } else if nonTieredFamilies.contains(famId) {
+                discovered[idx] = MACModelOption(
+                    id: famId,
+                    label: discovered[idx].label,
+                    tiered: false,
+                    tieredLevels: ["low", "medium", "high"]
+                )
+            }
+        }
+
+        return discovered
     }
 }
 

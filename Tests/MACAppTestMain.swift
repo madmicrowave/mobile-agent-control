@@ -2501,6 +2501,80 @@ private func testAgentTimeoutSettingsAndMigration() throws {
     print("✓ Agent Timeout settings (default 45 min, min 5 min, 0 = unlimited) & migration passed")
 }
 
+private func testAgyModelAutodetectionAndOrchestratorLevels() throws {
+    let rawAgyStdout = [
+        "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+        "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+        "gemini-4-neon-low\tGemini 4 Neon (Low)",
+        "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+        "gemini-4-carbon-high\tGemini 4 Carbon (High)",
+        "gemini-4-carbon-low\tGemini 4 Carbon (Low)",
+        "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+        "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)",
+        "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)",
+        "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+        "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+        "gemini-pro-orchestrator-argon\tOrchestrator (Argon)",
+        "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+        "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)",
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+        "claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)",
+        "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
+        "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+        "gemini-5-krypton-low\tGemini 5 Krypton (Low)",
+        "gemini-5-krypton-high\tGemini 5 Krypton (High)"
+    ].joined(separator: "\n")
+
+    let parsed = MACModelOption.parseAgyModelsOutput(rawAgyStdout)
+    let parsedIds = parsed.map(\.id)
+    let parsedLabels = parsed.map(\.label)
+
+    // Must produce exactly 7 unique families (zero -Low/-Medium/-High/-Xhigh or Orchestrator Neon/Argon duplicates, zero tab artifacts)
+    expect(parsed.count == 7, "Expected 7 unique model families from agy models output, got \(parsed.count): \(parsedIds)")
+    expect(Set(parsedIds).count == parsed.count, "Parsed model IDs must be strictly unique")
+    expect(parsedLabels.allSatisfy { !$0.contains("\t") && !$0.contains("Xhigh") && !$0.contains("5 5") }, "Labels must be clean without tab or suffix artifacts: \(parsedLabels)")
+
+    let orchOpt = parsed.first(where: { $0.id == "gemini-pro-orchestrator" })
+    expect(orchOpt?.label == "Orchestrator", "Orchestrator submodels must collapse into single 'Orchestrator' label, got '\(orchOpt?.label ?? "nil")'")
+    expect(orchOpt?.tieredLevels == ["low", "medium", "high"], "Orchestrator must support low/medium/high levels")
+    expect(!parsedIds.contains("gemini-pro-orchestrator-neon") && !parsedIds.contains("gemini-pro-orchestrator-argon"), "Orchestrator submodels must not appear separately")
+
+    let neonOpt = parsed.first(where: { $0.id == "gemini-4-neon" })
+    expect(neonOpt?.label == "Gemini 4 Neon" && neonOpt?.tieredLevels == ["low", "medium", "high", "xhigh"], "Neon levels preserved")
+
+    let opusOpt = parsed.first(where: { $0.id == "claude-opus-5-5" })
+    expect(opusOpt?.label == "Claude Opus 5.5" && opusOpt?.tieredLevels == ["low", "medium", "high"], "Claude Opus 5.5 label and levels preserved")
+
+    let kryptonOpt = parsed.first(where: { $0.id == "gemini-5-krypton" })
+    expect(kryptonOpt?.label == "Gemini 5 Krypton" && kryptonOpt?.tieredLevels == ["low", "high"], "Future tiered models strip (Low)/(High) from label cleanly")
+
+    // Merging autodetected models into engine options produces zero duplicates
+    let mergedAgy = MACModelOption.options(forEngine: "agy", autodetectedAgyModels: parsed)
+    expect(Set(mergedAgy.map(\.id)).count == mergedAgy.count, "Merged AGY options must have zero duplicate IDs")
+    expect(mergedAgy.contains(where: { $0.id == "gemini-pro-orchestrator" && $0.label == "Orchestrator" }), "Merged AGY options include single Orchestrator")
+    expect(mergedAgy.contains(where: { $0.id == "gemini-5-krypton" && $0.label == "Gemini 5 Krypton" }), "Merged AGY options include newly autodetected family")
+
+    // Verify Orchestrator overall level -> CLI modelId resolution (low -> argon, medium -> base/carbon, high -> neon)
+    let orchLow = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-pro-orchestrator", rawLevel: "low")
+    expect(orchLow.family == "gemini-pro-orchestrator" && orchLow.level == "low" && orchLow.modelId == "gemini-pro-orchestrator-argon" && orchLow.displayLabel == "Orchestrator (low)", "Orchestrator low -> argon")
+
+    let orchMed = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-pro-orchestrator", rawLevel: "medium")
+    expect(orchMed.family == "gemini-pro-orchestrator" && orchMed.level == "medium" && orchMed.modelId == "gemini-pro-orchestrator" && orchMed.displayLabel == "Orchestrator (medium)", "Orchestrator medium -> carbon/base")
+
+    let orchHigh = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-pro-orchestrator", rawLevel: "high")
+    expect(orchHigh.family == "gemini-pro-orchestrator" && orchHigh.level == "high" && orchHigh.modelId == "gemini-pro-orchestrator-neon" && orchHigh.displayLabel == "Orchestrator (high)", "Orchestrator high -> neon")
+
+    let orchClamp = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-pro-orchestrator", rawLevel: "xhigh")
+    expect(orchClamp.level == "high" && orchClamp.modelId == "gemini-pro-orchestrator-neon", "Orchestrator clamps xhigh to high -> neon")
+
+    let orchReloadArgon = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-pro-orchestrator-argon", rawLevel: "")
+    expect(orchReloadArgon.family == "gemini-pro-orchestrator" && orchReloadArgon.level == "low", "Saved argon submodel resolves back to Orchestrator (low)")
+
+    print("✓ AGY model autodetection (tab/spinner parsing, effort deduplication) & single Orchestrator level mapping passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -2522,6 +2596,7 @@ struct MACAppTests {
             try testActiveTurnContextualButtonsAndSubFixPrompt()
             try testRepoUrlsAndStrictCiCdJobRescan()
             try testAgentTimeoutSettingsAndMigration()
+            try testAgyModelAutodetectionAndOrchestratorLevels()
             try MainActor.assumeIsolated {
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()

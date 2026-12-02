@@ -62,6 +62,25 @@ export const GEMINI_MODEL_FAMILIES = [
     tieredLevels: ['low', 'medium', 'high', 'xhigh']
   },
   {
+    shortCode: 'orch',
+    family: 'gemini-pro-orchestrator',
+    label: 'Orchestrator',
+    aliases: [
+      'orchestrator',
+      'gemini-pro-orchestrator',
+      'gemini pro orchestrator',
+      'gemini-pro-orchestrator-neon',
+      'gemini-pro-orchestrator-carbon',
+      'gemini-pro-orchestrator-argon'
+    ],
+    tieredLevels: ['low', 'medium', 'high'],
+    levelModelIds: {
+      low: 'gemini-pro-orchestrator-argon',
+      medium: 'gemini-pro-orchestrator',
+      high: 'gemini-pro-orchestrator-neon'
+    }
+  },
+  {
     shortCode: 'co55',
     family: 'claude-opus-5-5',
     label: 'Claude Opus 5.5',
@@ -466,7 +485,36 @@ export function resolveEffectiveModelAndLevel({ model = '', modelLevel = '' } = 
   );
 
   if (matchedFamily) {
-    const effectiveEffort = explicitLevel || suffixLevel || (matchedFamily.tieredLevels.length > 0 ? 'high' : '');
+    let inferredOrchestratorLevel = '';
+    if (matchedFamily.family === 'gemini-pro-orchestrator') {
+      if (lowerModel.endsWith('-argon')) {
+        inferredOrchestratorLevel = 'low';
+      } else if (lowerModel.endsWith('-neon')) {
+        inferredOrchestratorLevel = 'high';
+      } else if (lowerModel === 'gemini-pro-orchestrator' || lowerModel.endsWith('-carbon')) {
+        inferredOrchestratorLevel = 'medium';
+      }
+    }
+
+    const effectiveEffort =
+      explicitLevel ||
+      suffixLevel ||
+      inferredOrchestratorLevel ||
+      (matchedFamily.tieredLevels.length > 0 ? 'high' : '');
+
+    if (matchedFamily.levelModelIds) {
+      const modelTier = matchedFamily.tieredLevels.includes(effectiveEffort)
+        ? effectiveEffort
+        : (matchedFamily.tieredLevels.includes('high') ? 'high' : matchedFamily.tieredLevels[0]);
+      const resolvedId = matchedFamily.levelModelIds[modelTier] || matchedFamily.family;
+      return {
+        family: matchedFamily.family,
+        modelId: resolvedId,
+        effort: modelTier,
+        displayLabel: `${matchedFamily.label} (${modelTier})`
+      };
+    }
+
     if (matchedFamily.tieredLevels.length > 0) {
       const modelTier = matchedFamily.tieredLevels.includes(effectiveEffort)
         ? effectiveEffort
@@ -527,9 +575,9 @@ export async function listAvailableAgyModels(agyBin = resolveDefaultAgyBin()) {
 
     const parsed = [];
     for (const rawLine of cleanText.split('\n')) {
-      const line = rawLine.trim();
-      if (!line || line.includes('Fetching available models')) continue;
-      const match = line.match(/^([a-z0-9._-]+)\s{2,}(.+)$/i);
+      const line = rawLine.replace(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏\s]+/, '').trim();
+      if (!line || /Fetching available models/i.test(line)) continue;
+      const match = line.match(/^([a-z0-9._-]+)\s+(.+)$/i);
       if (match) {
         parsed.push({ id: match[1].trim(), label: match[2].trim() });
       }
@@ -576,6 +624,9 @@ export async function discoverGeminiModelFamilies(
   for (const item of rawModels) {
     const id = String(item.id || '').trim().toLowerCase();
     if (!id.startsWith('gemini-')) continue;
+    if (id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-')) {
+      continue;
+    }
     const tierMatch = id.match(/^(.*)-(low|medium|high|xhigh)$/);
     const family = tierMatch ? tierMatch[1] : id;
     const tier = tierMatch ? tierMatch[2] : '';
