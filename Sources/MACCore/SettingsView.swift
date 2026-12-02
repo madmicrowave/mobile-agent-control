@@ -63,6 +63,7 @@ private struct MACSectionNoticeRow: View {
 private struct MACSectionCard<Trailing: View, Content: View>: View {
     let title: String
     let systemImage: String
+    let autoSaveState: MACAutoSaveIconState?
     let notice: MACSectionNotice?
     let onDismissNotice: (() -> Void)?
     let trailing: Trailing
@@ -71,6 +72,7 @@ private struct MACSectionCard<Trailing: View, Content: View>: View {
     init(
         title: String,
         systemImage: String,
+        autoSaveState: MACAutoSaveIconState? = nil,
         notice: MACSectionNotice? = nil,
         onDismissNotice: (() -> Void)? = nil,
         @ViewBuilder trailing: () -> Trailing,
@@ -78,6 +80,7 @@ private struct MACSectionCard<Trailing: View, Content: View>: View {
     ) {
         self.title = title
         self.systemImage = systemImage
+        self.autoSaveState = autoSaveState
         self.notice = notice
         self.onDismissNotice = onDismissNotice
         self.trailing = trailing()
@@ -86,14 +89,19 @@ private struct MACSectionCard<Trailing: View, Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.accentColor)
-                Text(title)
-                    .font(.system(size: 13.5, weight: .bold))
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .bold))
+                }
                 Spacer(minLength: 8)
                 trailing
+                if let autoSaveState = autoSaveState {
+                    MACAutoSaveIconView(state: autoSaveState)
+                }
             }
 
             Divider()
@@ -124,6 +132,7 @@ extension MACSectionCard where Trailing == EmptyView {
     init(
         title: String,
         systemImage: String,
+        autoSaveState: MACAutoSaveIconState? = nil,
         notice: MACSectionNotice? = nil,
         onDismissNotice: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
@@ -131,6 +140,7 @@ extension MACSectionCard where Trailing == EmptyView {
         self.init(
             title: title,
             systemImage: systemImage,
+            autoSaveState: autoSaveState,
             notice: notice,
             onDismissNotice: onDismissNotice,
             trailing: { EmptyView() },
@@ -139,76 +149,135 @@ extension MACSectionCard where Trailing == EmptyView {
     }
 }
 
-public enum MACAutoSaveSectionState: Equatable {
-    case saved
+public enum MACAutoSaveIconState: Equatable {
+    case idle
     case saving
-    case incomplete(String)
-    case warning(String)
+    case saved
 }
 
-public struct MACAutoSaveStatusPill: View {
-    public let state: MACAutoSaveSectionState
+public struct MACAutoSaveIconView: View {
+    public let state: MACAutoSaveIconState
 
-    public init(state: MACAutoSaveSectionState) {
+    public init(state: MACAutoSaveIconState) {
         self.state = state
     }
 
-    public var body: some View {
-        Group {
-            switch state {
-            case .incomplete(let label):
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.circle")
-                        .foregroundColor(.secondary)
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.secondary)
-                }
-            case .warning(let label):
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.orange)
-                }
-            case .saving, .saved:
-                ZStack {
-                    // Hidden template keeps constant pill width between "Saving…" loader and "Auto-saved" OK
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark.circle.fill")
-                        Text("Auto-saved")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .opacity(0)
-                    .accessibilityHidden(true)
+    private var helpText: String {
+        switch state {
+        case .idle:
+            return "Auto-save ready"
+        case .saving:
+            return "Saving…"
+        case .saved:
+            return "Saved"
+        }
+    }
 
-                    if state == .saving {
-                        HStack(spacing: 5) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text("Saving…")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.secondary)
-                        }
-                    } else {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(.green)
-                            Text("Auto-saved")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.green)
-                        }
-                    }
-                }
+    public var body: some View {
+        ZStack {
+            switch state {
+            case .idle:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(Color.secondary.opacity(0.55))
+            case .saving:
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+            case .saved:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.green)
             }
         }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.04))
-        .cornerRadius(6)
+        .frame(width: 16, height: 16)
+        .fixedSize()
+        .help(helpText)
+        .animation(.easeInOut(duration: 0.16), value: state)
+    }
+}
+
+@MainActor
+public final class MACAutoSaveStateMachine<Key: Hashable> {
+    public private(set) var states: [Key: MACAutoSaveIconState] = [:]
+    private var savingKeys = Set<Key>()
+    private var finishSaveWorkItems: [Key: DispatchWorkItem] = [:]
+    private var returnIdleWorkItems: [Key: DispatchWorkItem] = [:]
+    public var onChange: (([Key: MACAutoSaveIconState]) -> Void)?
+
+    public init(onChange: (([Key: MACAutoSaveIconState]) -> Void)? = nil) {
+        self.onChange = onChange
+    }
+
+    public func state(for key: Key) -> MACAutoSaveIconState {
+        states[key] ?? .idle
+    }
+
+    /// Marks `key` as `.saving` immediately (used when debounced editing starts).
+    public func beginSaving(for key: Key) {
+        finishSaveWorkItems[key]?.cancel()
+        finishSaveWorkItems.removeValue(forKey: key)
+        returnIdleWorkItems[key]?.cancel()
+        returnIdleWorkItems.removeValue(forKey: key)
+        savingKeys.insert(key)
+        if states[key] != .saving {
+            states[key] = .saving
+            onChange?(states)
+        }
+    }
+
+    /// Transitions all keys currently in `.saving` to `.saved` (green checkmark), then back to `.idle` (gray checkmark).
+    public func completePendingSaves(savedHighlightDuration: TimeInterval = 1.2) {
+        let keysToComplete = Array(savingKeys)
+        savingKeys.removeAll()
+        for key in keysToComplete {
+            transitionToSavedThenIdle(for: key, savedHighlightDuration: savedHighlightDuration)
+        }
+    }
+
+    /// Runs a full `.saving` (loader) -> `.saved` (green checkmark) -> `.idle` (gray checkmark) cycle for immediate saves.
+    public func pulseSave(
+        for key: Key,
+        savingDuration: TimeInterval = 0.30,
+        savedHighlightDuration: TimeInterval = 1.2
+    ) {
+        beginSaving(for: key)
+        savingKeys.remove(key)
+        let finishWork = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.finishSaveWorkItems.removeValue(forKey: key)
+            self.transitionToSavedThenIdle(for: key, savedHighlightDuration: savedHighlightDuration)
+        }
+        finishSaveWorkItems[key] = finishWork
+        if savingDuration > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + savingDuration, execute: finishWork)
+        } else {
+            finishWork.perform()
+        }
+    }
+
+    private func transitionToSavedThenIdle(for key: Key, savedHighlightDuration: TimeInterval) {
+        finishSaveWorkItems[key]?.cancel()
+        finishSaveWorkItems.removeValue(forKey: key)
+        returnIdleWorkItems[key]?.cancel()
+
+        states[key] = .saved
+        onChange?(states)
+
+        let idleWork = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.returnIdleWorkItems.removeValue(forKey: key)
+            if self.states[key] == .saved {
+                self.states[key] = .idle
+                self.onChange?(self.states)
+            }
+        }
+        returnIdleWorkItems[key] = idleWork
+        if savedHighlightDuration > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + savedHighlightDuration, execute: idleWork)
+        } else {
+            idleWork.perform()
+        }
     }
 }
 
@@ -657,52 +726,75 @@ public struct MACSettingsRootView: View {
 
 // MARK: - Tab 1: General (3 Sections: Jenkins / Telegram / AGY)
 
+private enum GeneralSettingsBox: Hashable {
+    case general
+    case aiEngines
+    case telegram
+    case cicd
+}
+
+@MainActor
 private final class GeneralTabVM: ObservableObject {
     private var isSyncing: Bool = false
     private var cancellables = Set<AnyCancellable>()
     private let autoSaveSubject = PassthroughSubject<Void, Never>()
+    @Published var boxSaveStates: [GeneralSettingsBox: MACAutoSaveIconState] = [:]
+    private lazy var saveStateMachine = MACAutoSaveStateMachine<GeneralSettingsBox> { [weak self] updated in
+        self?.boxSaveStates = updated
+    }
     var didInitialLoad: Bool = false
     var onAutoSave: (() -> Void)?
 
-    private func bindAutoSaveField<Value>(_ publisher: Published<Value>.Publisher) {
+    func saveState(for box: GeneralSettingsBox) -> MACAutoSaveIconState {
+        boxSaveStates[box] ?? .idle
+    }
+
+    func pulseBoxSave(_ box: GeneralSettingsBox) {
+        guard !isSyncing else { return }
+        saveStateMachine.pulseSave(for: box)
+    }
+
+    private func bindAutoSaveField<Value>(_ publisher: Published<Value>.Publisher, box: GeneralSettingsBox) {
         publisher
             .dropFirst()
             .sink { [weak self] (_: Value) in
                 guard let self = self, !self.isSyncing else { return }
+                self.saveStateMachine.beginSaving(for: box)
                 self.autoSaveSubject.send(())
             }
             .store(in: &cancellables)
     }
 
     init() {
-        bindAutoSaveField($jenkinsDraft)
-        bindAutoSaveField($timeoutMinutes)
-        bindAutoSaveField($agentTimeoutMinutes)
-        bindAutoSaveField($githubDraft)
-        bindAutoSaveField($googleCloudDraft)
-        bindAutoSaveField($botToken)
-        bindAutoSaveField($telegramApiBaseUrl)
-        bindAutoSaveField($allowedUsersText)
-        bindAutoSaveField($historyCount)
-        bindAutoSaveField($agyBinPath)
-        bindAutoSaveField($aiderBinPath)
-        bindAutoSaveField($codexBinPath)
-        bindAutoSaveField($cloudCodeBinPath)
-        bindAutoSaveField($agentEngine)
-        bindAutoSaveField($defaultModelFamily)
-        bindAutoSaveField($defaultModelLevel)
-        bindAutoSaveField($deepseekApiKey)
-        bindAutoSaveField($openaiApiKey)
-        bindAutoSaveField($anthropicApiKey)
-        bindAutoSaveField($qwenApiKey)
-        bindAutoSaveField($customApiBaseUrl)
-        bindAutoSaveField($customApiKey)
+        bindAutoSaveField($jenkinsDraft, box: .cicd)
+        bindAutoSaveField($timeoutMinutes, box: .cicd)
+        bindAutoSaveField($agentTimeoutMinutes, box: .general)
+        bindAutoSaveField($githubDraft, box: .cicd)
+        bindAutoSaveField($googleCloudDraft, box: .cicd)
+        bindAutoSaveField($botToken, box: .telegram)
+        bindAutoSaveField($telegramApiBaseUrl, box: .telegram)
+        bindAutoSaveField($allowedUsersText, box: .telegram)
+        bindAutoSaveField($historyCount, box: .telegram)
+        bindAutoSaveField($agyBinPath, box: .aiEngines)
+        bindAutoSaveField($aiderBinPath, box: .aiEngines)
+        bindAutoSaveField($codexBinPath, box: .aiEngines)
+        bindAutoSaveField($cloudCodeBinPath, box: .aiEngines)
+        bindAutoSaveField($agentEngine, box: .aiEngines)
+        bindAutoSaveField($defaultModelFamily, box: .aiEngines)
+        bindAutoSaveField($defaultModelLevel, box: .aiEngines)
+        bindAutoSaveField($deepseekApiKey, box: .aiEngines)
+        bindAutoSaveField($openaiApiKey, box: .aiEngines)
+        bindAutoSaveField($anthropicApiKey, box: .aiEngines)
+        bindAutoSaveField($qwenApiKey, box: .aiEngines)
+        bindAutoSaveField($customApiBaseUrl, box: .aiEngines)
+        bindAutoSaveField($customApiKey, box: .aiEngines)
 
         autoSaveSubject
             .debounce(for: RunLoop.SchedulerTimeType.Stride.milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] (_: Void) in
                 guard let self = self, !self.isSyncing else { return }
                 self.onAutoSave?()
+                self.saveStateMachine.completePendingSaves()
             }
             .store(in: &cancellables)
     }
@@ -1004,6 +1096,7 @@ private struct GeneralTabView: View {
         MACSectionCard(
             title: "CI/CD Deployment",
             systemImage: "shippingbox.fill",
+            autoSaveState: vm.saveState(for: .cicd),
             notice: vm.activeCiSectionNotice,
             onDismissNotice: { vm.clearActiveCiSectionNotice() }
         ) {
@@ -1268,6 +1361,7 @@ private struct GeneralTabView: View {
         MACSectionCard(
             title: "Telegram",
             systemImage: "paperplane.fill",
+            autoSaveState: vm.saveState(for: .telegram),
             notice: vm.activeTelegramSectionNotice,
             onDismissNotice: { vm.clearTelegramSectionNotice() }
         ) {
@@ -1447,6 +1541,7 @@ private struct GeneralTabView: View {
         MACSectionCard(
             title: "General",
             systemImage: "gearshape.fill",
+            autoSaveState: vm.saveState(for: .general),
             notice: appState.generalSectionNotice,
             onDismissNotice: { appState.generalSectionNotice = nil }
         ) {
@@ -1456,7 +1551,10 @@ private struct GeneralTabView: View {
                         "Start application automatically at macOS startup (Autostart)",
                         isOn: Binding(
                             get: { appState.launchAtLogin },
-                            set: { appState.toggleLaunchAtLogin($0) }
+                            set: {
+                                appState.toggleLaunchAtLogin($0)
+                                vm.pulseBoxSave(.general)
+                            }
                         )
                     )
 
@@ -1510,6 +1608,7 @@ private struct GeneralTabView: View {
                             DispatchQueue.main.async {
                                 MACConfigExportImportManager.importConfig(appState: appState)
                                 loadFromAppState(preserveSubtabs: true)
+                                vm.pulseBoxSave(.general)
                             }
                         } label: {
                             HStack(spacing: 6) {
@@ -1595,6 +1694,7 @@ private struct GeneralTabView: View {
         MACSectionCard(
             title: "AI Engines & Models",
             systemImage: "cpu.fill",
+            autoSaveState: vm.saveState(for: .aiEngines),
             notice: vm.aiEnginesNotice,
             onDismissNotice: { vm.aiEnginesNotice = nil }
         ) {
@@ -2302,6 +2402,7 @@ private struct GeneralTabView: View {
     private func unblockUser(_ userId: String) {
         appState.config.suspendedUsers.removeAll(where: { $0.userId == userId })
         appState.saveConfigToDisk(allowRemovingSuspendedUsers: true)
+        vm.pulseBoxSave(.telegram)
         vm.tokenCheckMessage = nil
         vm.telegramActionNotice = MACSectionNotice(
             message: "Unblocked Telegram user \(userId). Allowed 5 fresh attempts.",
@@ -3078,6 +3179,7 @@ private struct WorkspacesTabView: View {
 
 // MARK: - Shared Workspace Editor Form
 
+@MainActor
 private final class WorkspaceEditorFormVM: ObservableObject {
     @Published var selectedModelFamily: String = "gemini-3.8-flash"
     @Published var selectedModelLevel: String = "high"
@@ -3087,22 +3189,20 @@ private final class WorkspaceEditorFormVM: ObservableObject {
     @Published var showDeleteConfirm: Bool = false
     @Published var lastSelectedCiProvider: String = "jenkins"
     @Published var isDeleting: Bool = false
-    @Published var isSaving: Bool = false
+    @Published var boxSaveStates: [WorkspaceDetailTab: MACAutoSaveIconState] = [:]
+    private lazy var saveStateMachine = MACAutoSaveStateMachine<WorkspaceDetailTab> { [weak self] updated in
+        self?.boxSaveStates = updated
+    }
     @Published var transientExpandedRepoCommands: Set<String> = []
     var isBootstrappingDraft: Bool = false
-    private var resetSaveWorkItem: DispatchWorkItem?
 
-    func markSavingPulse() {
-        guard !isBootstrappingDraft && !isDeleting else { return }
-        resetSaveWorkItem?.cancel()
-        if !isSaving {
-            isSaving = true
-        }
-        let work = DispatchWorkItem { [weak self] in
-            self?.isSaving = false
-        }
-        resetSaveWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+    func saveState(for tab: WorkspaceDetailTab) -> MACAutoSaveIconState {
+        boxSaveStates[tab] ?? .idle
+    }
+
+    func markSavingPulse(for tab: WorkspaceDetailTab, canPersist: Bool) {
+        guard !isBootstrappingDraft && !isDeleting && canPersist else { return }
+        saveStateMachine.pulseSave(for: tab)
     }
 }
 
@@ -3235,16 +3335,13 @@ private struct WorkspaceEditorFormView: View {
                     switch sectionTab {
                     case .general:
                         workspaceNameAndPathsSection
-                        saveDeleteActionRow
+                        deleteWorkspaceActionRow
                     case .aiEngineModel:
                         aiEngineAndModelSection
-                        saveDeleteActionRow
                     case .cicd:
                         environmentsAndCicdSection
-                        saveDeleteActionRow
                     case .repositories:
                         repositoriesSection
-                        saveDeleteActionRow
                     case .history:
                         EmptyView()
                     }
@@ -3264,7 +3361,7 @@ private struct WorkspaceEditorFormView: View {
         .onChange(of: draft) { _, _ in
             guard !vm.isDeleting else { return }
             syncModelFields()
-            vm.markSavingPulse()
+            vm.markSavingPulse(for: selectedTab, canPersist: canPersistWorkspaceDraft)
             onAutoSave()
         }
         .onChange(of: draft.engine) { _, newEngine in
@@ -3280,13 +3377,13 @@ private struct WorkspaceEditorFormView: View {
         .onChange(of: vm.selectedModelFamily) { _, _ in
             guard !vm.isDeleting else { return }
             syncModelFields()
-            vm.markSavingPulse()
+            vm.markSavingPulse(for: .aiEngineModel, canPersist: canPersistWorkspaceDraft)
             onAutoSave()
         }
         .onChange(of: vm.selectedModelLevel) { _, _ in
             guard !vm.isDeleting else { return }
             syncModelFields()
-            vm.markSavingPulse()
+            vm.markSavingPulse(for: .aiEngineModel, canPersist: canPersistWorkspaceDraft)
             onAutoSave()
         }
         .onDisappear {
@@ -3297,10 +3394,19 @@ private struct WorkspaceEditorFormView: View {
         }
     }
 
+    private var canPersistWorkspaceDraft: Bool {
+        !draft.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     // 1. Identity & Paths
     @ViewBuilder
     private var workspaceNameAndPathsSection: some View {
-        MACSectionCard(title: "Workspace Name & Paths", systemImage: "folder.fill") {
+        MACSectionCard(
+            title: "Workspace Name & Paths",
+            systemImage: "folder.fill",
+            autoSaveState: vm.saveState(for: .general)
+        ) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Workspace Label (shown in Telegram)")
                             .font(.caption)
@@ -3420,7 +3526,11 @@ private struct WorkspaceEditorFormView: View {
     // 2. AI Execution Engine & Model
     @ViewBuilder
     private var aiEngineAndModelSection: some View {
-        MACSectionCard(title: "AI Engine & Model", systemImage: "cpu.fill") {
+        MACSectionCard(
+            title: "AI Engine & Model",
+            systemImage: "cpu.fill",
+            autoSaveState: vm.saveState(for: .aiEngineModel)
+        ) {
                     HStack(spacing: 6) {
                         Text("CLI ID:")
                             .font(.system(size: 11, weight: .medium))
@@ -3536,7 +3646,11 @@ private struct WorkspaceEditorFormView: View {
     // 3. Environments & CI/CD Deployment
     @ViewBuilder
     private var environmentsAndCicdSection: some View {
-        MACSectionCard(title: "Environments & CI/CD Deployment", systemImage: "shippingbox.fill") {
+        MACSectionCard(
+            title: "Environments & CI/CD Deployment",
+            systemImage: "shippingbox.fill",
+            autoSaveState: vm.saveState(for: .cicd)
+        ) {
                     HStack(spacing: 14) {
                         Toggle("Auto-approve commits", isOn: $draft.autoApproveCommits)
                             .toggleStyle(.checkbox)
@@ -3765,7 +3879,11 @@ private struct WorkspaceEditorFormView: View {
     // 4. Per-Repository Mapping
     @ViewBuilder
     private var repositoriesSection: some View {
-        MACSectionCard(title: "Repositories", systemImage: "point.3.connected.trianglepath.dotted") {
+        MACSectionCard(
+            title: "Repositories",
+            systemImage: "point.3.connected.trianglepath.dotted",
+            autoSaveState: vm.saveState(for: .repositories)
+        ) {
                     HStack(spacing: 8) {
                         Button("Re-Scan") {
                             rescanRepos()
@@ -4301,72 +4419,55 @@ private struct WorkspaceEditorFormView: View {
                 }
             }
 
-    // 5. Save / Delete Action Row
+    // 5. Delete Workspace Action Row (General tab only)
     @ViewBuilder
-    private var saveDeleteActionRow: some View {
-        HStack {
-                    if selectedTab.showsDeleteWorkspaceButton, let onDelete = onDelete {
-                        Button(role: .destructive) {
-                            vm.showDeleteConfirm = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "trash.fill")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text("Delete")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                            }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color.red)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
-                        .help("Delete this workspace")
-                        .alert(
-                            "Delete Workspace",
-                            isPresented: $vm.showDeleteConfirm
-                        ) {
-                            Button("Yes", role: .destructive) {
-                                vm.isDeleting = true
-                                onDelete()
-                            }
-                            Button("No", role: .cancel) {}
-                        } message: {
-                            Text("Are you sure you want to delete '\(draft.label.isEmpty ? "New Workspace" : draft.label)'?")
-                        }
+    private var deleteWorkspaceActionRow: some View {
+        if let onDelete = onDelete {
+            HStack {
+                Button(role: .destructive) {
+                    vm.showDeleteConfirm = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Delete")
+                            .font(.system(size: 12.5, weight: .semibold))
                     }
-
-                    Spacer()
-
-                    let isLabelEmpty = draft.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    let isPathEmpty = draft.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    let isFolderError = MACValidationUtils.validateFolderPath(draft.path)?.severity == .error
-                    let autoSaveState: MACAutoSaveSectionState = {
-                        if isLabelEmpty || isPathEmpty {
-                            return .incomplete(isNewWorkspace ? "Fill Label & Path to save" : "Incomplete Workspace")
-                        } else if isFolderError {
-                            return .warning("Folder not found on disk")
-                        } else if vm.isSaving {
-                            return .saving
-                        } else {
-                            return .saved
-                        }
-                    }()
-
-                    MACAutoSaveStatusPill(state: autoSaveState)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.red)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .padding(.top, 2)
-                .padding(.bottom, 10)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Delete this workspace")
+                .alert(
+                    "Delete Workspace",
+                    isPresented: $vm.showDeleteConfirm
+                ) {
+                    Button("Yes", role: .destructive) {
+                        vm.isDeleting = true
+                        onDelete()
+                    }
+                    Button("No", role: .cancel) {}
+                } message: {
+                    Text("Are you sure you want to delete '\(draft.label.isEmpty ? "New Workspace" : draft.label)'?")
+                }
+
+                Spacer()
             }
+            .padding(.top, 2)
+            .padding(.bottom, 10)
+        }
+    }
 
     private func loadFromDraft() {
         vm.isBootstrappingDraft = true

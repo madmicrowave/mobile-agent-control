@@ -1470,17 +1470,38 @@ private func testAutoSaveStatusPillAndAutoApproveCommitsPersistence() throws {
     try store.save(cfg)
     expect(store.load().workspaces[1].autoApproveCommits == false, "Toggling autoApproveCommits back to false persists")
 
-    // 2. Verify MACAutoSaveStatusPill maintains constant width between .saving loader and .saved OK state
-    let savingHost = NSHostingView(rootView: MACAutoSaveStatusPill(state: .saving))
-    let savedHost = NSHostingView(rootView: MACAutoSaveStatusPill(state: .saved))
-    let savingWidth = savingHost.fittingSize.width
-    let savedWidth = savedHost.fittingSize.width
+    // 2. Verify MACAutoSaveIconView maintains constant 16x16 size across .idle (gray), .saving (loader), and .saved (green)
+    let idleHost = NSHostingView(rootView: MACAutoSaveIconView(state: .idle))
+    let savingHost = NSHostingView(rootView: MACAutoSaveIconView(state: .saving))
+    let savedHost = NSHostingView(rootView: MACAutoSaveIconView(state: .saved))
     expect(
-        abs(savingWidth - savedWidth) < 0.5,
-        "MACAutoSaveStatusPill width must not jump between .saving (\(savingWidth)) and .saved (\(savedWidth))"
+        abs(idleHost.fittingSize.width - savingHost.fittingSize.width) < 0.5
+            && abs(savingHost.fittingSize.width - savedHost.fittingSize.width) < 0.5,
+        "MACAutoSaveIconView width must stay constant across .idle, .saving, and .saved"
     )
 
-    print("✓ Auto-save loader-to-OK status pill & autoApproveCommits persistence passed")
+    // 3. Verify MACAutoSaveStateMachine lifecycle: default .idle (gray) -> .saving (loader) -> .saved (green) -> .idle (gray)
+    let machine = MACAutoSaveStateMachine<String>()
+    expect(machine.state(for: "general") == .idle, "Default box auto-save state must be .idle (gray checkmark)")
+    expect(machine.state(for: "aiEngines") == .idle, "Sibling box auto-save state must be .idle")
+
+    machine.pulseSave(for: "general", savingDuration: 0.04, savedHighlightDuration: 0.06)
+    expect(machine.state(for: "general") == .saving, "Box enters .saving (loader) immediately on change")
+    expect(machine.state(for: "aiEngines") == .idle, "Sibling box remains untouched at .idle")
+
+    let waitSaved = Date().addingTimeInterval(0.6)
+    while Date() < waitSaved && machine.state(for: "general") == .saving {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    expect(machine.state(for: "general") == .saved, "Box transitions from .saving (loader) to .saved (green checkmark)")
+
+    let waitIdle = Date().addingTimeInterval(0.6)
+    while Date() < waitIdle && machine.state(for: "general") == .saved {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    expect(machine.state(for: "general") == .idle, "Box returns from .saved (green checkmark) back to .idle (gray checkmark)")
+
+    print("✓ Per-box auto-save icon lifecycle (gray -> loader -> green -> gray) & autoApproveCommits persistence passed")
 }
 
 private func runGitInTest(_ repoDir: URL, _ args: [String]) throws -> String {
