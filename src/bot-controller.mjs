@@ -3738,15 +3738,27 @@ export class BotController {
     const weeklyBucket = targetGroup.buckets.find((b) => b.window === 'weekly' || (b.bucketId && b.bucketId.includes('weekly')));
 
     const parts = [];
+    let exhaustedNotice = '';
     if (fiveHourBucket && typeof fiveHourBucket.remainingFraction === 'number') {
       const pct = Math.round(fiveHourBucket.remainingFraction * 100);
       const reset = formatResetDuration(fiveHourBucket.resetTime, now);
       parts.push(`5h: ${pct}%/${reset}`);
+      if (pct <= 0) {
+        exhaustedNotice = `5h quota exhausted (0% remaining, resets in ${reset})`;
+      }
     }
     if (weeklyBucket && typeof weeklyBucket.remainingFraction === 'number') {
       const pct = Math.round(weeklyBucket.remainingFraction * 100);
       const reset = formatResetDuration(weeklyBucket.resetTime, now);
       parts.push(`W: ${pct}%/${reset}`);
+      if (pct <= 0 && !exhaustedNotice) {
+        exhaustedNotice = `weekly quota exhausted (0% remaining, resets in ${reset})`;
+      }
+    }
+
+    if (exhaustedNotice && this.lastLoggedQuotaExhaustedNotice !== exhaustedNotice) {
+      this.lastLoggedQuotaExhaustedNotice = exhaustedNotice;
+      this.log('bot', `⚠️ Global Notice: Model limits exhausted — ${targetGroup.displayName || 'AGY'} ${exhaustedNotice}.`);
     }
 
     if (parts.length === 0) return '';

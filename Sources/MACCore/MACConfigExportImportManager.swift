@@ -298,7 +298,10 @@ public enum MACConfigExportImportManager {
             try finalData.write(to: targetURL, options: .atomic)
             let encNote = accessory.isEncryptChecked ? " (encrypted with password)" : ""
             let histNote = accessory.isHistoryChecked ? " with message history" : ""
-            appState.statusBannerMessage = "Exported to \(targetURL.lastPathComponent)\(encNote)"
+            appState.generalSectionNotice = MACSectionNotice(
+                message: "Exported to \(targetURL.lastPathComponent)\(encNote)",
+                severity: .success
+            )
             showAlert(title: "Export Successful", message: "Successfully exported\(histNote)\(encNote) to:\n\(targetURL.path)", style: .informational)
         } catch {
             showAlert(title: "Export Failed", message: "Error exporting: \(error.localizedDescription)", style: .critical)
@@ -386,7 +389,11 @@ public enum MACConfigExportImportManager {
             }
 
             appState.config = importedConfig
-            appState.saveConfigToDisk(importedConfig, banner: "Imported configuration successfully! (\(importedConfig.workspaces.count) workspace(s) loaded)")
+            appState.saveConfigToDisk(importedConfig)
+            appState.generalSectionNotice = MACSectionNotice(
+                message: "Imported configuration successfully (\(importedConfig.workspaces.count) workspace(s) loaded).",
+                severity: .success
+            )
             appState.reloadConfigFromDisk()
 
             showAlert(

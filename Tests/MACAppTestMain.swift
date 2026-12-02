@@ -2575,6 +2575,57 @@ private func testAgyModelAutodetectionAndOrchestratorLevels() throws {
     print("✓ AGY model autodetection (tab/spinner parsing, effort deduplication) & single Orchestrator level mapping passed")
 }
 
+@MainActor
+private func testSectionNoticesAndGlobalFatalBannerPolicy() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-banners-\(UUID().uuidString)", isDirectory: true)
+    let launchDir = tempDir.appendingPathComponent("LaunchAgents", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    try FileManager.default.createDirectory(at: launchDir, withIntermediateDirectories: true)
+
+    let launchMgr = LaunchAtLoginManager(
+        launchAgentsDirectory: launchDir,
+        executablePathProvider: { "/Applications/mac.app/Contents/MacOS/MAC" }
+    )
+    let appState = MACAppState(
+        dataDir: tempDir,
+        runtimeRootURL: tempDir,
+        sleepPreventer: SleepPreventer(),
+        launchAtLoginManager: launchMgr
+    )
+
+    // 1. Local section actions (saving config, toggling autostart) must NOT show in the top global banner
+    expect(appState.saveConfigToDisk(banner: "Saved settings") == true, "Config save succeeds")
+    expect(appState.statusBannerMessage == nil, "Routine config save must NOT populate top global banner")
+
+    appState.toggleLaunchAtLogin(true)
+    expect(appState.statusBannerMessage == nil, "Toggling Autostart must NOT populate top global banner")
+    expect(appState.generalSectionNotice?.severity == .success, "Toggling Autostart sets General block section notice")
+
+    // 2. Ordinary tool command/code output mentioning 'quota exceeded' must NOT trigger global banner
+    appState.processLogChunkForTesting("[agent] [ws:DAI] $ grep -rn \"quota exceeded\" src/\n")
+    expect(appState.statusBannerMessage == nil, "Grep/tool output must not falsely trigger global quota banner")
+
+    // 3. Global model quota/limits exhausted DO appear in top global banner with .warning severity
+    appState.processLogChunkForTesting("[agent] [ws:DAI] Agent stopped/failed in workspace \"DAI\": RESOURCE_EXHAUSTED: quota exceeded for model\n")
+    expect(appState.statusBannerMessage?.contains("Model limits exhausted") == true, "Model quota exhaustion must populate top global banner")
+    expect(appState.globalBannerSeverity == .warning, "Model quota exhaustion uses warning severity")
+
+    appState.clearGlobalAlert()
+    expect(appState.statusBannerMessage == nil, "clearGlobalAlert clears top banner")
+
+    // 4. Explicit Global Notice from bot quota monitor populates top global banner
+    appState.processLogChunkForTesting("[bot] ⚠️ Global Notice: Model limits exhausted — Gemini 5h quota exhausted (0% remaining, resets in 2H).\n")
+    expect(appState.statusBannerMessage?.contains("5h quota exhausted") == true, "Explicit Global Notice populates top global banner")
+    expect(appState.globalBannerSeverity == .warning, "Explicit Global Notice uses warning severity")
+
+    // 5. Fatal startup errors populate top global banner with .error severity
+    appState.processLogChunkForTesting("[bot] Fatal startup error: Invalid Telegram Bot Token (401 Unauthorized)\n")
+    expect(appState.statusBannerMessage?.contains("Fatal startup error") == true, "Fatal startup error populates top global banner")
+    expect(appState.globalBannerSeverity == .error, "Fatal startup error uses error severity")
+
+    print("✓ Section-scoped block notices & global fatal/quota top banner policy passed")
+}
+
 @main
 struct MACAppTests {
     static func main() {
@@ -2598,6 +2649,7 @@ struct MACAppTests {
             try testAgentTimeoutSettingsAndMigration()
             try testAgyModelAutodetectionAndOrchestratorLevels()
             try MainActor.assumeIsolated {
+                try testSectionNoticesAndGlobalFatalBannerPolicy()
                 try testConfigExportImportAndCrypto()
                 try testMenuBarControllerAndBotLifecycle()
                 try testAutoStartPersistenceAndBotWatchdogRecovery()

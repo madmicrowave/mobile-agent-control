@@ -4,20 +4,82 @@ import SwiftUI
 
 // MARK: - Reusable Layout & Control Primitives (Zero AppKit Picker/GroupBox Glitches)
 
+private struct MACSectionNoticeRow: View {
+    let notice: MACSectionNotice
+    let onDismiss: (() -> Void)?
+
+    private var tintColor: Color {
+        switch notice.severity {
+        case .success:
+            return .green
+        case .warning:
+            return .orange
+        case .error:
+            return .red
+        case .info:
+            return .accentColor
+        }
+    }
+
+    private var iconName: String {
+        switch notice.severity {
+        case .success:
+            return "checkmark.circle.fill"
+        case .warning:
+            return "exclamationmark.triangle.fill"
+        case .error:
+            return "xmark.octagon.fill"
+        case .info:
+            return "info.circle.fill"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: iconName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(tintColor)
+            Text(notice.message)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            if let onDismiss = onDismiss {
+                Button("Dismiss") {
+                    onDismiss()
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11, weight: .semibold))
+                .fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tintColor.opacity(0.11))
+        .cornerRadius(6)
+    }
+}
+
 private struct MACSectionCard<Trailing: View, Content: View>: View {
     let title: String
     let systemImage: String
+    let notice: MACSectionNotice?
+    let onDismissNotice: (() -> Void)?
     let trailing: Trailing
     let content: Content
 
     init(
         title: String,
         systemImage: String,
+        notice: MACSectionNotice? = nil,
+        onDismissNotice: (() -> Void)? = nil,
         @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.systemImage = systemImage
+        self.notice = notice
+        self.onDismissNotice = onDismissNotice
         self.trailing = trailing()
         self.content = content()
     }
@@ -35,6 +97,10 @@ private struct MACSectionCard<Trailing: View, Content: View>: View {
             }
 
             Divider()
+
+            if let notice = notice {
+                MACSectionNoticeRow(notice: notice, onDismiss: onDismissNotice)
+            }
 
             VStack(alignment: .leading, spacing: 12) {
                 content
@@ -58,9 +124,18 @@ extension MACSectionCard where Trailing == EmptyView {
     init(
         title: String,
         systemImage: String,
+        notice: MACSectionNotice? = nil,
+        onDismissNotice: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
-        self.init(title: title, systemImage: systemImage, trailing: { EmptyView() }, content: content)
+        self.init(
+            title: title,
+            systemImage: systemImage,
+            notice: notice,
+            onDismissNotice: onDismissNotice,
+            trailing: { EmptyView() },
+            content: content
+        )
     }
 }
 
@@ -421,13 +496,18 @@ public struct MACSettingsRootView: View {
             Divider()
 
             if let banner = appState.statusBannerMessage {
+                let isWarning = (appState.globalBannerSeverity == .warning)
+                let bannerColor: Color = isWarning ? .orange : .red
                 HStack(spacing: 10) {
+                    Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "exclamationmark.octagon.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(bannerColor)
                     Text(banner)
                         .font(.system(size: 12.5, weight: .medium))
                         .lineLimit(2)
                     Spacer()
                     Button("Dismiss") {
-                        appState.statusBannerMessage = nil
+                        appState.clearGlobalAlert()
                     }
                     .buttonStyle(.borderless)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -435,7 +515,7 @@ public struct MACSettingsRootView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.12))
+                .background(bannerColor.opacity(0.14))
                 Divider()
             }
 
@@ -725,9 +805,48 @@ private final class GeneralTabVM: ObservableObject {
     @Published var isVerifyingToken: Bool = false
     @Published var tokenCheckMessage: String?
     @Published var tokenCheckSucceeded: Bool = false
+    @Published var telegramActionNotice: MACSectionNotice?
     @Published var isSuspendedUsersExpanded: Bool = false
 
     // 3. AI Agent Runners & Models (Tabs: AGY CLI, Aider CLI, Codex CLI, Cloud Code, Direct API)
+    @Published var aiEnginesNotice: MACSectionNotice?
+
+    var activeCiSectionNotice: MACSectionNotice? {
+        switch selectedCiTab {
+        case "jenkins":
+            guard let msg = jenkinsTestMessage else { return nil }
+            return MACSectionNotice(message: msg, severity: jenkinsTestSucceeded ? .success : .error)
+        case "github":
+            guard let msg = githubTestMessage else { return nil }
+            return MACSectionNotice(message: msg, severity: githubTestSucceeded ? .success : .error)
+        default:
+            guard let msg = googleCloudTestMessage else { return nil }
+            return MACSectionNotice(message: msg, severity: googleCloudTestSucceeded ? .success : .error)
+        }
+    }
+
+    func clearActiveCiSectionNotice() {
+        switch selectedCiTab {
+        case "jenkins":
+            jenkinsTestMessage = nil
+        case "github":
+            githubTestMessage = nil
+        default:
+            googleCloudTestMessage = nil
+        }
+    }
+
+    var activeTelegramSectionNotice: MACSectionNotice? {
+        if let msg = tokenCheckMessage {
+            return MACSectionNotice(message: msg, severity: tokenCheckSucceeded ? .success : .error)
+        }
+        return telegramActionNotice
+    }
+
+    func clearTelegramSectionNotice() {
+        tokenCheckMessage = nil
+        telegramActionNotice = nil
+    }
     @Published var agyBinPath: String = ""
     @Published var aiderBinPath: String = ""
     @Published var codexBinPath: String = ""
@@ -882,7 +1001,12 @@ private struct GeneralTabView: View {
     }
 
     private var ciCdSectionCard: some View {
-        MACSectionCard(title: "CI/CD Deployment", systemImage: "shippingbox.fill") {
+        MACSectionCard(
+            title: "CI/CD Deployment",
+            systemImage: "shippingbox.fill",
+            notice: vm.activeCiSectionNotice,
+            onDismissNotice: { vm.clearActiveCiSectionNotice() }
+        ) {
             if vm.selectedCiTab == "jenkins" {
                 Button {
                     runJenkinsConnectionTest()
@@ -1054,20 +1178,6 @@ private struct GeneralTabView: View {
             }
 
             Toggle("Allow self-signed / insecure TLS certificates", isOn: $vm.jenkinsDraft.insecureTls)
-
-            if let msg = vm.jenkinsTestMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: vm.jenkinsTestSucceeded ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundColor(vm.jenkinsTestSucceeded ? .green : .red)
-                    Text(msg)
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background((vm.jenkinsTestSucceeded ? Color.green : Color.red).opacity(0.12))
-                .cornerRadius(6)
-            }
         }
     }
 
@@ -1104,20 +1214,6 @@ private struct GeneralTabView: View {
                 Text("Default owner prefix when repository name is specified without owner.")
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
-            }
-
-            if let msg = vm.githubTestMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: vm.githubTestSucceeded ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundColor(vm.githubTestSucceeded ? .green : .red)
-                    Text(msg)
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background((vm.githubTestSucceeded ? Color.green : Color.red).opacity(0.12))
-                .cornerRadius(6)
             }
         }
     }
@@ -1165,25 +1261,16 @@ private struct GeneralTabView: View {
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
             }
-
-            if let msg = vm.googleCloudTestMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: vm.googleCloudTestSucceeded ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundColor(vm.googleCloudTestSucceeded ? .green : .red)
-                    Text(msg)
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background((vm.googleCloudTestSucceeded ? Color.green : Color.red).opacity(0.12))
-                .cornerRadius(6)
-            }
         }
     }
 
     private var telegramSectionCard: some View {
-        MACSectionCard(title: "Telegram", systemImage: "paperplane.fill") {
+        MACSectionCard(
+            title: "Telegram",
+            systemImage: "paperplane.fill",
+            notice: vm.activeTelegramSectionNotice,
+            onDismissNotice: { vm.clearTelegramSectionNotice() }
+        ) {
             Button("How to get Token & User ID? Open Tutorial →") {
                 appState.selectedTab = .tutorial
             }
@@ -1227,20 +1314,6 @@ private struct GeneralTabView: View {
                 if let status = MACValidationUtils.validateTelegramToken(vm.botToken) {
                     MACValidationMessage(status: status)
                 }
-            }
-
-            if let msg = vm.tokenCheckMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: vm.tokenCheckSucceeded ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundColor(vm.tokenCheckSucceeded ? .green : .red)
-                    Text(msg)
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background((vm.tokenCheckSucceeded ? Color.green : Color.red).opacity(0.12))
-                .cornerRadius(6)
             }
 
             HStack(alignment: .top, spacing: 16) {
@@ -1371,7 +1444,12 @@ private struct GeneralTabView: View {
     }
 
     private var settingsSectionCard: some View {
-        MACSectionCard(title: "General", systemImage: "gearshape.fill") {
+        MACSectionCard(
+            title: "General",
+            systemImage: "gearshape.fill",
+            notice: appState.generalSectionNotice,
+            onDismissNotice: { appState.generalSectionNotice = nil }
+        ) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 16) {
                     Toggle(
@@ -1514,7 +1592,12 @@ private struct GeneralTabView: View {
     }
 
     private var aiEnginesSectionCard: some View {
-        MACSectionCard(title: "AI Engines & Models", systemImage: "cpu.fill") {
+        MACSectionCard(
+            title: "AI Engines & Models",
+            systemImage: "cpu.fill",
+            notice: vm.aiEnginesNotice,
+            onDismissNotice: { vm.aiEnginesNotice = nil }
+        ) {
             // 1. Engine selection (First selection, labeled "Engine")
             VStack(alignment: .leading, spacing: 8) {
                 Text("Engine")
@@ -1672,6 +1755,7 @@ private struct GeneralTabView: View {
 
     private func runModelAutodetection() {
         vm.isAutodetectingModels = true
+        vm.aiEnginesNotice = nil
         Task {
             if vm.selectedEngineTab == "agy" {
                 let models = await appState.autodetectAgyModels()
@@ -1682,15 +1766,24 @@ private struct GeneralTabView: View {
                         if !vm.availableModelOptions.contains(where: { $0.id == vm.defaultModelFamily }) {
                             vm.defaultModelFamily = vm.availableModelOptions.first?.id ?? "gemini-3.8-flash"
                         }
-                        appState.statusBannerMessage = "Autodetected \(models.count) model families from agy CLI."
+                        vm.aiEnginesNotice = MACSectionNotice(
+                            message: "Autodetected \(models.count) model families from agy CLI.",
+                            severity: .success
+                        )
                     } else {
-                        appState.statusBannerMessage = "No additional models detected from agy CLI."
+                        vm.aiEnginesNotice = MACSectionNotice(
+                            message: "No additional models detected from agy CLI.",
+                            severity: .info
+                        )
                     }
                 }
             } else {
                 await MainActor.run {
                     vm.isAutodetectingModels = false
-                    appState.statusBannerMessage = "Using standard verified models for \(vm.selectedEngineTab)."
+                    vm.aiEnginesNotice = MACSectionNotice(
+                        message: "Using standard verified models for \(vm.selectedEngineTab).",
+                        severity: .info
+                    )
                 }
             }
         }
@@ -2208,7 +2301,12 @@ private struct GeneralTabView: View {
 
     private func unblockUser(_ userId: String) {
         appState.config.suspendedUsers.removeAll(where: { $0.userId == userId })
-        appState.saveConfigToDisk(banner: "Unblocked Telegram user \(userId). Allowed 5 fresh attempts.")
+        appState.saveConfigToDisk(allowRemovingSuspendedUsers: true)
+        vm.tokenCheckMessage = nil
+        vm.telegramActionNotice = MACSectionNotice(
+            message: "Unblocked Telegram user \(userId). Allowed 5 fresh attempts.",
+            severity: .success
+        )
     }
 
     private func formatTimestamp(_ isoString: String) -> String {

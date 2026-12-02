@@ -210,6 +210,23 @@ public enum MACBotRunStatus: Equatable {
     }
 }
 
+public enum MACSectionNoticeSeverity: Equatable {
+    case info
+    case success
+    case warning
+    case error
+}
+
+public struct MACSectionNotice: Equatable {
+    public let message: String
+    public let severity: MACSectionNoticeSeverity
+
+    public init(message: String, severity: MACSectionNoticeSeverity = .info) {
+        self.message = message
+        self.severity = severity
+    }
+}
+
 public enum MACSettingsTab: String, CaseIterable, Identifiable {
     case general = "Settings"
     case workspaces = "Workspaces"
@@ -254,6 +271,8 @@ public final class MACAppState: ObservableObject {
         }
     }
     @Published public var statusBannerMessage: String?
+    @Published public var globalBannerSeverity: MACSectionNoticeSeverity = .error
+    @Published public var generalSectionNotice: MACSectionNotice?
     @Published public var activeStage: String = "Idle"
     @Published public var activeStageDetail: String = "Ready for Telegram requests"
     @Published public var isTaskRunning: Bool = false
@@ -407,7 +426,11 @@ public final class MACAppState: ObservableObject {
     }
 
     @discardableResult
-    public func saveConfigToDisk(_ updated: MACConfig? = nil, banner: String? = "Saved configuration.") -> Bool {
+    public func saveConfigToDisk(
+        _ updated: MACConfig? = nil,
+        banner: String? = nil,
+        allowRemovingSuspendedUsers: Bool = false
+    ) -> Bool {
         if let updated = updated {
             self.config = updated
         }
@@ -415,7 +438,9 @@ public final class MACAppState: ObservableObject {
         let onDisk = configStore.load()
         if !onDisk.suspendedUsers.isEmpty {
             var merged = self.config.suspendedUsers
-            let isUnblock = banner?.contains("Unblocked") == true || banner?.contains("Unbanned") == true
+            let isUnblock = allowRemovingSuspendedUsers
+                || banner?.contains("Unblocked") == true
+                || banner?.contains("Unbanned") == true
             for u in onDisk.suspendedUsers {
                 if !merged.contains(where: { $0.userId == u.userId }) && !isUnblock {
                     merged.append(u)
@@ -425,14 +450,22 @@ public final class MACAppState: ObservableObject {
         }
         do {
             try configStore.save(self.config)
-            if let banner = banner, !banner.isEmpty {
-                self.statusBannerMessage = "✅ \(banner)"
-            }
             return true
         } catch {
-            self.statusBannerMessage = "❌ Failed to save config: \(error.localizedDescription)"
+            setGlobalAlert("Failed to save configuration to disk: \(error.localizedDescription)", severity: .error)
             return false
         }
+    }
+
+    public func setGlobalAlert(_ message: String, severity: MACSectionNoticeSeverity = .error) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.globalBannerSeverity = severity
+        self.statusBannerMessage = trimmed
+    }
+
+    public func clearGlobalAlert() {
+        self.statusBannerMessage = nil
     }
 
     public func autodetectAgyModels() async -> [MACModelOption] {
@@ -474,11 +507,17 @@ public final class MACAppState: ObservableObject {
         do {
             try launchAtLoginManager.setEnabled(enabled)
             launchAtLogin = launchAtLoginManager.isEnabled
-            statusBannerMessage = enabled
-                ? "✅ MAC will start automatically when you log in to macOS."
-                : "ℹ️ Disabled automatic launch at login."
+            generalSectionNotice = MACSectionNotice(
+                message: enabled
+                    ? "MAC will start automatically when you log in to macOS."
+                    : "Disabled automatic launch at login.",
+                severity: enabled ? .success : .info
+            )
         } catch {
-            statusBannerMessage = "❌ Could not update Login Item: \(error.localizedDescription)"
+            generalSectionNotice = MACSectionNotice(
+                message: "Could not update Login Item: \(error.localizedDescription)",
+                severity: .error
+            )
             launchAtLogin = launchAtLoginManager.isEnabled
         }
     }
@@ -518,6 +557,7 @@ public final class MACAppState: ObservableObject {
         reloadConfigFromDisk()
         if config.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             status = .error("Telegram Bot Token is not configured.")
+            setGlobalAlert("Fatal startup error: Telegram Bot Token is not configured.", severity: .error)
             appendLog("[MAC] ⚠️ Set your Telegram Bot Token in General → Telegram before starting.")
             onRequestOpenSettings?(.general)
             return
@@ -525,14 +565,20 @@ public final class MACAppState: ObservableObject {
 
         guard let nodeBin = Self.resolveNodeExecutable() else {
             status = .error("Node.js 20+ not found on this Mac.")
+            setGlobalAlert("Fatal application error: Node.js 20+ binary not found on this Mac.", severity: .error)
             appendLog("[MAC] ❌ Node.js binary not found (/opt/homebrew/bin/node or /usr/local/bin/node).")
             return
         }
 
         guard FileManager.default.fileExists(atPath: botScriptURL.path) else {
             status = .error("Bot runtime script missing.")
+            setGlobalAlert("Fatal application error: Bot runtime script is missing (\(botScriptURL.lastPathComponent)).", severity: .error)
             appendLog("[MAC] ❌ Missing runtime script at \(botScriptURL.path)")
             return
+        }
+
+        if !isWatchdogRestart {
+            clearGlobalAlert()
         }
 
         activeSessionPassword = cleanPassword
@@ -647,6 +693,7 @@ public final class MACAppState: ObservableObject {
                     self.appendLog("[MAC] ⚪ Bot stopped.")
                 } else {
                     self.status = .error("Exited with code \(code)")
+                    self.setGlobalAlert("Fatal bot process crash (exited unexpectedly with code \(code)).", severity: .error)
                     self.appendLog("[MAC] ❌ Bot exited unexpectedly (code \(code)).")
                 }
             }
@@ -669,6 +716,7 @@ public final class MACAppState: ObservableObject {
             sleepPreventer.release()
             isSleepPrevented = false
             status = .error(error.localizedDescription)
+            setGlobalAlert("Fatal application error starting bot: \(error.localizedDescription)", severity: .error)
             appendLog("[MAC] ❌ Failed to start bot: \(error.localizedDescription)")
         }
     }
@@ -781,14 +829,68 @@ public final class MACAppState: ObservableObject {
                         lowerReason.contains("session password") {
                         hasFatalConfigStartupError = true
                     }
-                    status = .error(reason.isEmpty ? "Startup failed" : reason)
+                    let cleanReason = reason.isEmpty ? "Startup failed" : reason
+                    status = .error(cleanReason)
+                    setGlobalAlert("Fatal startup error: \(cleanReason)", severity: .error)
                 }
+            } else if let globalNotice = Self.detectGlobalWorkImpactingNotice(from: trimmed) {
+                setGlobalAlert(globalNotice.message, severity: globalNotice.severity)
             }
         }
 
         if !batch.isEmpty {
             appendLogs(batch)
         }
+    }
+
+    /// Detects global notifications impacting work across the app (model quota / rate limits exhausted,
+    /// global CLI/API authentication expiration, or explicit `[bot] ⚠️ Global Notice:` alerts) while ignoring
+    /// ordinary tool command/code output lines.
+    public static func detectGlobalWorkImpactingNotice(from trimmedLine: String) -> MACSectionNotice? {
+        if let range = trimmedLine.range(of: #"Global Notice:\s*(.+)$"#, options: .regularExpression) {
+            let extracted = String(trimmedLine[range])
+                .replacingOccurrences(of: #"^Global Notice:\s*"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !extracted.isEmpty {
+                return MACSectionNotice(message: extracted, severity: .warning)
+            }
+        }
+
+        let isFailureLogLine = trimmedLine.contains("Agent stopped/failed")
+            || trimmedLine.hasPrefix("[error]")
+            || trimmedLine.hasPrefix("[bot]")
+            || trimmedLine.contains("AGY_ERROR:")
+        guard isFailureLogLine else { return nil }
+
+        let lower = trimmedLine.lowercased()
+        let isQuotaExhausted = lower.contains("resource_exhausted")
+            || lower.contains("quota exceeded")
+            || lower.contains("quota exhausted")
+            || lower.contains("limits exhausted")
+            || lower.contains("rate limit exceeded")
+            || lower.contains("insufficient_quota")
+            || lower.contains("credit balance is too low")
+            || lower.contains("daily limit")
+            || lower.contains("usage limit")
+        if isQuotaExhausted {
+            return MACSectionNotice(
+                message: "Model limits exhausted — AI quota or rate limit reached. Switch model/engine or wait for reset.",
+                severity: .warning
+            )
+        }
+
+        let isAuthExpired = lower.contains("unauthenticated")
+            || lower.contains("you are not logged in")
+            || lower.contains("invalid api key")
+            || lower.contains("authentication failed")
+        if isAuthExpired {
+            return MACSectionNotice(
+                message: "AI authentication failed — verify CLI login or API key in Settings → AI Engines & Models.",
+                severity: .error
+            )
+        }
+
+        return nil
     }
 
     public func appendLog(_ line: String) {
