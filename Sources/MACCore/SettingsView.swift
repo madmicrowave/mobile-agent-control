@@ -3531,21 +3531,7 @@ private struct WorkspaceEditorFormView: View {
             systemImage: "cpu.fill",
             autoSaveState: vm.saveState(for: .aiEngineModel)
         ) {
-                    HStack(spacing: 6) {
-                        Text("CLI ID:")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.secondary)
-                        Text(draft.model)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.accentColor.opacity(0.14))
-                            .cornerRadius(5)
-                    }
-                    .fixedSize()
-                } content: {
-                    VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text("Execution Engine for this Workspace")
