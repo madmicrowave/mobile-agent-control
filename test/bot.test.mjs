@@ -4893,4 +4893,87 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     );
     assert.equal(controller.formatTelegramLinkSection('🌐 Live', ''), '');
   });
+
+  it('never deletes or penalizes user prompt messages sent across a local mac.app restart before password prompt', async () => {
+    const previousPassword = configStore.runtimePassword;
+    let agentInvoked = false;
+    nextAgentBehavior = async () => {
+      agentInvoked = true;
+      return { conversationId: 'conv-reforward-1', response: 'Applied re-forwarded fix!' };
+    };
+
+    try {
+      // Simulate local mac.app restart with a new session password while user is typing in Telegram
+      configStore.setRuntimePassword('restarted-session-secret');
+      mockTg.clearSent();
+      mockTg.deletedMessages.length = 0;
+
+      // 1) User sends a single-line prompt message right across the restart (before any auth prompt was shown)
+      const inFlightPrompt = makeUserMsg('align header badge to right side of card');
+      await controller.handleUpdate(inFlightPrompt);
+
+      assert.equal(
+        mockTg.deletedMessages.some((d) => d.messageId === inFlightPrompt.message.message_id),
+        false,
+        'User prompt sent across restart must NEVER be deleted from Telegram chat'
+      );
+      assert.equal(controller.getPasswordFailures(USER_ID), 0, 'Must NOT count as a failed password attempt');
+      assert.equal(agentInvoked, false, 'Must NOT run workspace/agent actions while locked');
+      assert.match(mockTg.lastSent().text, /Session requires authentication/);
+      assert.match(mockTg.lastSent().text, /5\/5 attempts remaining/);
+      assert.doesNotMatch(mockTg.lastSent().text, /Invalid password/);
+
+      // 2) Even after auth prompt is shown, sending a multi-line prompt or photo/album is NEVER deleted or penalized
+      mockTg.clearSent();
+      const photoAlbumPart1 = makeUserMsg(undefined, {
+        caption: '1. remove CLI ID\n2. keep gray checkmark',
+        media_group_id: 'album-restart-1',
+        photo: [{ file_id: 'ph-restart-1', width: 800, height: 600 }]
+      });
+      const photoAlbumPart2 = makeUserMsg(undefined, {
+        media_group_id: 'album-restart-1',
+        photo: [{ file_id: 'ph-restart-2', width: 800, height: 600 }]
+      });
+      await controller.handleUpdate(photoAlbumPart1);
+      await controller.handleUpdate(photoAlbumPart2);
+
+      assert.equal(
+        mockTg.deletedMessages.some(
+          (d) =>
+            d.messageId === photoAlbumPart1.message.message_id ||
+            d.messageId === photoAlbumPart2.message.message_id
+        ),
+        false,
+        'Photo/multi-line prompt messages must NEVER be deleted'
+      );
+      assert.equal(controller.getPasswordFailures(USER_ID), 0);
+      assert.equal(mockTg.sentMessages.length, 1, 'Multi-photo album posts only a single auth prompt below');
+
+      // 3) Plain single-line wrong password attempt AFTER auth prompt IS deleted for privacy and counted
+      const wrongAttempt = makeUserMsg('wrong-guess-123');
+      await controller.handleUpdate(wrongAttempt);
+      assert.ok(mockTg.deletedMessages.some((d) => d.messageId === wrongAttempt.message.message_id));
+      assert.equal(controller.getPasswordFailures(USER_ID), 1);
+      assert.match(mockTg.lastSentOrEdited().text, /Invalid password/);
+
+      // 4) Correct password unlocks, and user can immediately re-forward their preserved prompt message!
+      const correctAttempt = makeUserMsg('restarted-session-secret');
+      await controller.handleUpdate(correctAttempt);
+      assert.ok(mockTg.deletedMessages.some((d) => d.messageId === correctAttempt.message.message_id));
+      assert.ok(configStore.isUserUnlocked(USER_ID));
+
+      await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      await controller.handleUpdate(makeCallback('chat:new:payments'));
+      await controller.handleUpdate(
+        makeUserMsg('align header badge to right side of card', { forward_date: 1700000100 })
+      );
+      await controller.waitForBackgroundTasks();
+      assert.equal(agentInvoked, true, 'Re-forwarded prompt executes cleanly after unlocking');
+    } finally {
+      configStore.setRuntimePassword(previousPassword);
+      controller.clearPasswordFailures(USER_ID);
+      configStore.unlockUser(USER_ID, currentNow);
+      await configStore.saveState();
+    }
+  });
 });

@@ -232,6 +232,9 @@ export class BotController {
     /** @type {Map<string, number>} */
     this.lastAuthPromptMessageIdByChat = new Map();
 
+    /** @type {Map<string, { runSessionId: string, promptedUnixSec: number, ignoredMediaGroupIds: Set<string> }>} */
+    this.passwordPromptStateByChat = new Map();
+
     this.agyUsageSummaryProvider = null;
     this.agyQuotaCache = { timestamp: 0, data: null };
     this.isShuttingDown = false;
@@ -834,7 +837,36 @@ export class BotController {
     }
   }
 
-  async promptForSessionPassword(chatId, remainingAttempts = 5) {
+  hasNonPasswordMessageCharacteristics(msg) {
+    if (!msg || typeof msg !== 'object') return false;
+    if (Array.isArray(msg.photo) && msg.photo.length > 0) return true;
+    if (
+      msg.document ||
+      msg.video ||
+      msg.audio ||
+      msg.voice ||
+      msg.sticker ||
+      msg.video_note ||
+      msg.media_group_id ||
+      msg.forward_date ||
+      msg.forward_origin
+    ) {
+      return true;
+    }
+    const raw = String(msg.text ?? msg.caption ?? '');
+    return /[\r\n]/.test(raw);
+  }
+
+  async promptForSessionPassword(chatId, remainingAttempts = 5, { existingMediaGroupId = null } = {}) {
+    const chatKey = String(chatId);
+    const prev = this.passwordPromptStateByChat.get(chatKey);
+    const ignoredGroups =
+      prev && prev.runSessionId === this.configStore.runSessionId
+        ? prev.ignoredMediaGroupIds
+        : new Set();
+    if (existingMediaGroupId) {
+      ignoredGroups.add(String(existingMediaGroupId));
+    }
     const sent = await this.telegram.sendMessage({
       chatId,
       text:
@@ -843,8 +875,13 @@ export class BotController {
         `Reply with the current session password (${remainingAttempts}/5 attempts remaining):`
     });
     if (sent?.message_id) {
-      this.lastAuthPromptMessageIdByChat.set(String(chatId), sent.message_id);
+      this.lastAuthPromptMessageIdByChat.set(chatKey, sent.message_id);
     }
+    this.passwordPromptStateByChat.set(chatKey, {
+      runSessionId: this.configStore.runSessionId,
+      promptedUnixSec: Math.floor(Date.now() / 1000),
+      ignoredMediaGroupIds: ignoredGroups
+    });
   }
 
   async handleMessage(msg) {
@@ -899,12 +936,16 @@ export class BotController {
 
     // ── Per-Run Startup Password Gate ────────────────────────────────────────
     if (!this.configStore.isUserUnlocked(userId)) {
-      if (this.configStore.verifyPassword(text)) {
+      const chatKey = String(chatId);
+      const nonPasswordMsg = this.hasNonPasswordMessageCharacteristics(msg);
+
+      if (!nonPasswordMsg && text.length > 0 && this.configStore.verifyPassword(text)) {
         await this.telegram.deleteMessage(chatId, msg.message_id);
         this.clearPasswordFailures(userId);
         this.configStore.unlockUser(userId, now);
         await this.configStore.saveState();
-        this.lastAuthPromptMessageIdByChat.delete(String(chatId));
+        this.lastAuthPromptMessageIdByChat.delete(chatKey);
+        this.passwordPromptStateByChat.delete(chatKey);
 
         await this.telegram.sendMessage({
           chatId,
@@ -919,14 +960,49 @@ export class BotController {
         return;
       }
 
-      if (this.isNavigationOrCommandMessage(text)) {
-        const failures = this.getPasswordFailures(userId);
-        const remaining = Math.max(0, 5 - failures);
-        await this.promptForSessionPassword(chatId, remaining);
+      const currentFailures = this.getPasswordFailures(userId);
+      const remainingBeforeAttempt = Math.max(0, 5 - currentFailures);
+
+      if (!nonPasswordMsg && this.isNavigationOrCommandMessage(text)) {
+        await this.promptForSessionPassword(chatId, remainingBeforeAttempt);
         return;
       }
 
-      // Best-effort delete user's password message from chat screen for privacy
+      const promptState = this.passwordPromptStateByChat.get(chatKey);
+      const hasActivePromptForCurrentRun = Boolean(
+        promptState && promptState.runSessionId === this.configStore.runSessionId
+      );
+      const sentBeforePrompt =
+        hasActivePromptForCurrentRun &&
+        typeof msg.date === 'number' &&
+        promptState.promptedUnixSec &&
+        msg.date < promptState.promptedUnixSec;
+      const mediaGroupKey = msg.media_group_id ? String(msg.media_group_id) : null;
+
+      // Never delete or penalize a user message that was sent before any password prompt for the
+      // current run (e.g. while mac.app restarted locally as the user was composing a prompt) or
+      // any message containing photos/files/forwards/multiple lines — leave it intact in Telegram
+      // with zero workspace actions and prompt for the session password below so it can be re-forwarded.
+      if (!hasActivePromptForCurrentRun || sentBeforePrompt || nonPasswordMsg) {
+        if (
+          mediaGroupKey &&
+          hasActivePromptForCurrentRun &&
+          promptState.ignoredMediaGroupIds.has(mediaGroupKey)
+        ) {
+          return;
+        }
+        if (mediaGroupKey && hasActivePromptForCurrentRun) {
+          promptState.ignoredMediaGroupIds.add(mediaGroupKey);
+        }
+        if (!hasActivePromptForCurrentRun || !sentBeforePrompt) {
+          await this.promptForSessionPassword(chatId, remainingBeforeAttempt, {
+            existingMediaGroupId: mediaGroupKey
+          });
+        }
+        return;
+      }
+
+      // Best-effort delete user's explicit password attempt from chat screen for privacy
       await this.telegram.deleteMessage(chatId, msg.message_id);
 
       const fails = this.recordPasswordFailure(userId);
@@ -981,13 +1057,22 @@ export class BotController {
     }
 
     if (text === '/lock') {
+      const chatKey = String(chatId);
       this.configStore.lockUser(userId);
       this.lastWorkspaceMenuByChat.delete(chatId);
       this.lastSettingsMenuByChat.delete(chatId);
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      const sent = await this.telegram.sendMessage({
         chatId,
         text: '🔒 Session locked. Enter the current run password whenever you want to unlock again.'
+      });
+      if (sent?.message_id) {
+        this.lastAuthPromptMessageIdByChat.set(chatKey, sent.message_id);
+      }
+      this.passwordPromptStateByChat.set(chatKey, {
+        runSessionId: this.configStore.runSessionId,
+        promptedUnixSec: Math.floor(Date.now() / 1000),
+        ignoredMediaGroupIds: new Set()
       });
       return;
     }
