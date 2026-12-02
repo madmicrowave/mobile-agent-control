@@ -1044,16 +1044,16 @@ private struct GeneralTabView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                     HStack(spacing: 8) {
-                        Text("\(vm.timeoutMinutes) min")
+                        Text("\(vm.timeoutMinutes) minutes")
                             .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                            .frame(width: 62, alignment: .leading)
+                            .frame(width: 92, alignment: .leading)
                         Stepper("", value: $vm.timeoutMinutes, in: 5...120, step: 5)
                             .labelsHidden()
                             .fixedSize()
                     }
                     .padding(.vertical, 2)
                 }
-                .frame(width: 140, alignment: .leading)
+                .frame(width: 170, alignment: .leading)
             }
 
             Toggle("Allow self-signed / insecure TLS certificates", isOn: $vm.jenkinsDraft.insecureTls)
@@ -1461,7 +1461,7 @@ private struct GeneralTabView: View {
                     Text("Agent Timeout")
                         .font(.system(size: 12.5, weight: .semibold))
                 }
-                Text("Maximum execution time per AI agent turn in minutes (default 45 min, min 5 min, 0 = unlimited).")
+                Text("Maximum execution time per AI agent turn in minutes (default 45 minutes, minimum 5 minutes, 0 = unlimited).")
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
             }
@@ -1499,7 +1499,7 @@ private struct GeneralTabView: View {
                     vm.handleAgentTimeoutTextChanged(newValue)
                 }
 
-                Text("min")
+                Text("minutes")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
                     .fixedSize()
@@ -4582,7 +4582,7 @@ private struct TutorialTabView: View {
                         "Open @BotFather in Telegram and send /newbot to create your personal bot.",
                         "Pick a display name (e.g. My Mac Agent) and a username ending in 'bot' (e.g. my_mac_agent_bot).",
                         "Copy the HTTP API Token (123456789:ABC-DEF...), paste it into Settings → Telegram, and click 'Verify Token' (all changes auto-save).",
-                        "Optional in Settings → General: enable macOS Autostart, set Agent Timeout (default 45 min, min 5 min, 0 = unlimited), and use Backup & Restore (Export... / Import...) for encrypted JSON config backups."
+                        "Optional in Settings → General: enable macOS Autostart, set Agent Timeout (default 45 minutes, minimum 5 minutes, 0 = unlimited), and use Backup & Restore (Export... / Import...) for encrypted JSON config backups."
                     ],
                     actionTitle: "@BotFather",
                     actionURL: "https://t.me/BotFather",
