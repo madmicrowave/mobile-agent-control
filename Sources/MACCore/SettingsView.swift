@@ -4362,7 +4362,12 @@ private struct WorkspaceEditorFormView: View {
                                                     TextField("bash some_script.sh --arg=ooo", text: $repo.stagingCommand)
                                                         .textFieldStyle(.roundedBorder)
                                                         .font(.system(size: 11, design: .monospaced))
-                                                        .onChange(of: repo.stagingCommand) { _, _ in
+                                                        .onChange(of: repo.stagingCommand) { oldVal, val in
+                                                            if oldVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                                !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                                !repo.deployEnabled {
+                                                                repo.deployEnabled = true
+                                                            }
                                                             syncRepoCommandExpansionState(for: repo)
                                                         }
                                                 }
@@ -4381,7 +4386,12 @@ private struct WorkspaceEditorFormView: View {
                                                     TextField("bash deploy_prod.sh --arg=ooo", text: $repo.prodCommand)
                                                         .textFieldStyle(.roundedBorder)
                                                         .font(.system(size: 11, design: .monospaced))
-                                                        .onChange(of: repo.prodCommand) { _, _ in
+                                                        .onChange(of: repo.prodCommand) { oldVal, val in
+                                                            if oldVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                                !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                                !repo.deployEnabled {
+                                                                repo.deployEnabled = true
+                                                            }
                                                             syncRepoCommandExpansionState(for: repo)
                                                         }
                                                 }

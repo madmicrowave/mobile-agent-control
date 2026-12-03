@@ -3864,6 +3864,34 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     gateRepo.stagingCommand = `echo "staging: $(pwd)" > "${stagingMarker}"`;
     gateRepo.prodCommand = `echo "prod: $(pwd)" > "${prodMarker}"`;
 
+    // Verify Workspace Selected card shows CLI commands as last item in Live and Staging blocks
+    const prevEnvMode = ws.environmentMode;
+    const prevProdUrl = ws.prodLiveUrl;
+    const prevProdJobs = ws.prodJenkinsJobs;
+    ws.environmentMode = 'multi';
+    ws.prodLiveUrl = 'https://payments-prod.example.com';
+    ws.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
+    mockTg.clearSent();
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    assert.match(
+      mockTg.lastSent().text,
+      /🌐 Live:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "prod:[\s\S]*?<\/code>\n\n🧪 Staging:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>/
+    );
+    ws.environmentMode = prevEnvMode;
+    ws.prodLiveUrl = prevProdUrl;
+    ws.prodJenkinsJobs = prevProdJobs;
+
+    // Also verify single-environment mode places stagingCommand at the end of the Live block
+    const savedProdCmd = gateRepo.prodCommand;
+    gateRepo.prodCommand = '';
+    mockTg.clearSent();
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    assert.match(
+      mockTg.lastSent().text,
+      /🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>/
+    );
+    gateRepo.prodCommand = savedProdCmd;
+
     nextAgentBehavior = async () => {
       await fsp.writeFile(path.join(gateRepo.path, 'code_cli_test.txt'), 'cli command test\n');
       return {
@@ -3878,8 +3906,13 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.waitForBackgroundTasks();
 
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_COMMIT_CHOICE');
+    mockTg.clearSent();
     await controller.handleUpdate(makeCallback('cmt:yes:payments'));
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
+    assert.match(
+      mockTg.lastSent().text,
+      /⚙️ <b>CLI Commands:<\/b>\n - <b>payments_gate<\/b>: <code>echo "staging:/
+    );
 
     mockJenkins.triggeredBuilds.length = 0;
     mockTg.clearSent();
@@ -3932,6 +3965,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     gateRepo.stagingCommand = `echo "staging: $(pwd)" > "${stagingMarker}"`;
 
     try {
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      assert.doesNotMatch(mockTg.lastSent().text, /CLI Commands/);
       nextAgentBehavior = async () => {
         await fsp.writeFile(path.join(gateRepo.path, 'disabled_deploy_test.txt'), 'testing disabled deploy\n');
         return {

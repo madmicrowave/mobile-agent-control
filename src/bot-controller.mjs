@@ -4247,7 +4247,24 @@ export class BotController {
     const shortJobsSummary = allJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
     const prodJobs = this.getWorkspaceProdJenkinsJobs(freshWs);
     const shortProdSummary = prodJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
-    const hasProd = prodJobs.length > 0;
+    const enabledRepos = (Array.isArray(freshWs.repos) ? freshWs.repos : []).filter(
+      (r) => r.deployEnabled !== false
+    );
+    const stagingCmdRepos = enabledRepos.filter((r) =>
+      Boolean(r.stagingCommand && String(r.stagingCommand).trim())
+    );
+    const prodCmdRepos = enabledRepos.filter((r) =>
+      Boolean(r.prodCommand && String(r.prodCommand).trim())
+    );
+    const formatRepoCliBlock = (repos, field) => {
+      if (!repos || repos.length === 0) return '';
+      const lines = repos.map(
+        (r) => ` - <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(String(r[field] || '').trim())}</code>`
+      );
+      return `⚙️ CLI Commands (${repos.length}):\n${lines.join('\n')}`;
+    };
+
+    const hasProd = prodJobs.length > 0 || prodCmdRepos.length > 0;
     const isMultiEnv = hasProd || freshWs.environmentMode === 'multi';
     const modelInfo = this.resolveWorkspaceModel(freshWs);
 
@@ -4278,6 +4295,10 @@ export class BotController {
       if (shortProdSummary) {
         liveParts.push(`🏁 Prod (${prodJobs.length}): <code>${escapeHtml(shortProdSummary)}</code>`);
       }
+      const prodCliBlock = formatRepoCliBlock(prodCmdRepos, 'prodCommand');
+      if (prodCliBlock) {
+        liveParts.push(prodCliBlock);
+      }
       if (liveParts.filter(Boolean).length > 0) {
         infoSections.push(liveParts.filter(Boolean).join('\n'));
       }
@@ -4289,6 +4310,10 @@ export class BotController {
       if (shortJobsSummary) {
         stagingParts.push(`🚀 Staging (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
       }
+      const stagingCliBlock = formatRepoCliBlock(stagingCmdRepos, 'stagingCommand');
+      if (stagingCliBlock) {
+        stagingParts.push(stagingCliBlock);
+      }
       if (stagingParts.filter(Boolean).length > 0) {
         infoSections.push(stagingParts.filter(Boolean).join('\n'));
       }
@@ -4299,6 +4324,10 @@ export class BotController {
       }
       if (shortJobsSummary) {
         liveParts.push(`🚀 Jenkins (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
+      }
+      const singleCliBlock = formatRepoCliBlock(stagingCmdRepos, 'stagingCommand');
+      if (singleCliBlock) {
+        liveParts.push(singleCliBlock);
       }
       if (liveParts.filter(Boolean).length > 0) {
         infoSections.push(liveParts.filter(Boolean).join('\n'));
@@ -6053,6 +6082,13 @@ export class BotController {
         ? `🚀 <b>Run ${envLabel} to deploy reverted commit(s)?</b>\n\n${jobsDesc}`
         : `🚀 <b>Run ${envLabel} deploy?</b>\n\n${jobsDesc}`;
 
+      if (stagingCmdRepos.length > 0) {
+        const cmdsDesc = stagingCmdRepos
+          .map((r) => ` - <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(r.stagingCommand.trim())}</code>`)
+          .join('\n');
+        bodyText += `\n\n⚙️ <b>CLI Commands:</b>\n${cmdsDesc}`;
+      }
+
       keyboard.push([
         { text: `🚀 Yes, Run ${envLabel}`, callback_data: `${prefix}:yes:${ws.id}` },
         { text: '⏭ No', callback_data: `${prefix}:no:${ws.id}` }
@@ -6077,6 +6113,13 @@ export class BotController {
       bodyText = isAfterRevert
         ? `🚀 <b>Run ${envLabel} to redeploy ${escapeHtml(wsLabel)} after revert?</b>\n\n${allDesc}`
         : `🚀 <b>Modified shared repository in ${escapeHtml(wsLabel)} — run ${envLabel} deploy?</b>\n\n${allDesc}`;
+
+      if (stagingCmdRepos.length > 0) {
+        const cmdsDesc = stagingCmdRepos
+          .map((r) => ` - <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(r.stagingCommand.trim())}</code>`)
+          .join('\n');
+        bodyText += `\n\n⚙️ <b>CLI Commands:</b>\n${cmdsDesc}`;
+      }
 
       keyboard.push([
         {
