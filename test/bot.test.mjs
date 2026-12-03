@@ -1341,7 +1341,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(REPLY_BTN_SWITCH_IDE, '🔀 Workspace');
     assert.match(
       selectMsg.text,
-      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com/
+      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
     );
     assert.doesNotMatch(selectMsg.text, /Staging:/);
     assert.doesNotMatch(selectMsg.text, /📁/);
@@ -2498,10 +2498,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await controller.handleUpdate(makeCallback('ide:sel:payments'));
       assert.match(
         mockTg.lastSent().text,
-        /🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments-prod\.example\.com\n🧪 Staging:\n - https:\/\/payments\.example\.com/
+        /🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>\n\n🧪 Staging:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>/
       );
-      assert.match(mockTg.lastSent().text, /Staging \(/);
-      assert.match(mockTg.lastSent().text, /Prod \(1\):/);
       await controller.handleUpdate(makeCallback('chat:new:payments'));
 
       // Turn 1: Staging deploy -> Yes, deploy on prod!

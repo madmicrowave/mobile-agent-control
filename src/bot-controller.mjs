@@ -4237,17 +4237,21 @@ export class BotController {
       this.cachedDesktopSessionByWs.set(ws.id, desktopSession);
     }
 
-    const hasDiff = await this.hasWorkspaceUncommittedDiff(ws);
-    const keyboard = this.buildIdeSelectedKeyboard(ws, desktopSession, st, hasDiff);
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const freshWs = this.getWorkspace(ws.id) || ws;
 
-    const allJobs = this.getWorkspaceJenkinsJobs(ws);
+    const hasDiff = await this.hasWorkspaceUncommittedDiff(freshWs);
+    const keyboard = this.buildIdeSelectedKeyboard(freshWs, desktopSession, st, hasDiff);
+
+    const allJobs = this.getWorkspaceJenkinsJobs(freshWs);
     const shortJobsSummary = allJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
-    const prodJobs = this.getWorkspaceProdJenkinsJobs(ws);
+    const prodJobs = this.getWorkspaceProdJenkinsJobs(freshWs);
     const shortProdSummary = prodJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
     const hasProd = prodJobs.length > 0;
-    const modelInfo = this.resolveWorkspaceModel(ws);
+    const isMultiEnv = hasProd || freshWs.environmentMode === 'multi';
+    const modelInfo = this.resolveWorkspaceModel(freshWs);
 
-    const currentEngine = ws.engine || 'agy';
+    const currentEngine = freshWs.engine || 'agy';
     const engineTag =
       currentEngine === 'aider'
         ? 'Aider CLI'
@@ -4259,8 +4263,6 @@ export class BotController {
               ? 'Direct API'
               : 'AGY';
 
-    await this.configStore.reloadConfigIfChanged().catch(() => {});
-    const freshWs = this.getWorkspace(ws.id) || ws;
     const { liveUrl, stagingUrl } = this.resolveWorkspaceDisplayUrls(freshWs);
 
     const infoSections = [
@@ -4268,24 +4270,44 @@ export class BotController {
       `🧠 AI Model: <code>${escapeHtml(modelInfo.displayLabel)}</code> [${escapeHtml(engineTag)}]`
     ];
 
-    const urlLines = [];
-    if (liveUrl) {
-      urlLines.push(this.formatTelegramLinkSection('🌐 Live', liveUrl));
-    }
-    if (stagingUrl) {
-      urlLines.push(this.formatTelegramLinkSection('🧪 Staging', stagingUrl));
-    }
-    if (urlLines.length > 0) {
-      infoSections.push(urlLines.filter(Boolean).join('\n'));
-    }
-
-    if (hasProd) {
-      if (shortJobsSummary) {
-        infoSections.push(`🚀 Staging (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
+    if (isMultiEnv) {
+      const liveParts = [];
+      if (liveUrl) {
+        liveParts.push(this.formatTelegramLinkSection('🌐 Live', liveUrl));
       }
-      infoSections.push(`🏁 Prod (${prodJobs.length}): <code>${escapeHtml(shortProdSummary)}</code>`);
-    } else if (shortJobsSummary) {
-      infoSections.push(`🚀 Jenkins (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
+      if (shortProdSummary) {
+        liveParts.push(`🏁 Prod (${prodJobs.length}): <code>${escapeHtml(shortProdSummary)}</code>`);
+      }
+      if (liveParts.filter(Boolean).length > 0) {
+        infoSections.push(liveParts.filter(Boolean).join('\n'));
+      }
+
+      const stagingParts = [];
+      if (stagingUrl) {
+        stagingParts.push(this.formatTelegramLinkSection('🧪 Staging', stagingUrl));
+      }
+      if (shortJobsSummary) {
+        stagingParts.push(`🚀 Staging (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
+      }
+      if (stagingParts.filter(Boolean).length > 0) {
+        infoSections.push(stagingParts.filter(Boolean).join('\n'));
+      }
+    } else {
+      const liveParts = [];
+      if (liveUrl) {
+        liveParts.push(this.formatTelegramLinkSection('🌐 Live', liveUrl));
+      }
+      if (shortJobsSummary) {
+        liveParts.push(`🚀 Jenkins (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
+      }
+      if (liveParts.filter(Boolean).length > 0) {
+        infoSections.push(liveParts.filter(Boolean).join('\n'));
+      }
+
+      if (stagingUrl) {
+        const stgBlock = this.formatTelegramLinkSection('🧪 Staging', stagingUrl);
+        if (stgBlock) infoSections.push(stgBlock);
+      }
     }
 
     return await this.telegram.sendMessage({
