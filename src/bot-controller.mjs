@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -165,6 +166,48 @@ export function shortJenkinsJobLabel(jobPath) {
   const leaf = String(jobPath || '').split('/').pop() || String(jobPath || '');
   const stripped = leaf.replace(/^[a-z0-9.-]+\.[a-z]{2,}-/i, '');
   return stripped.length > 26 ? stripped.slice(-26) : stripped;
+}
+
+export function formatAgentErrorForTelegram(rawMessage) {
+  const raw = String(rawMessage ?? '').trim();
+  if (!raw) return 'Unknown agent error.';
+
+  let agyMeta = null;
+  const inlineAgyMatch = raw.match(/AGY_ERROR:\s*(\{[^\r\n]*\})/i);
+  if (inlineAgyMatch) {
+    try {
+      agyMeta = JSON.parse(inlineAgyMatch[1]);
+    } catch {}
+  }
+
+  let cleaned = raw
+    .replace(/^[ \t]*AGY_ERROR:\s*\{[^\r\n]*\}[ \t]*$/gim, '')
+    .replace(/\s*AGY_ERROR:\s*\{[^\r\n]*\}/gi, '')
+    .trim();
+
+  let prev = null;
+  while (cleaned && cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned
+      .replace(/^Agent finished with status\s+[A-Z0-9_-]+:\s*/i, '')
+      .replace(/^agy exited with error:\s*/i, '')
+      .replace(/^error:\s*/i, '')
+      .trim();
+  }
+
+  if (!cleaned && agyMeta && typeof agyMeta === 'object') {
+    cleaned = String(
+      agyMeta.short_error ||
+        agyMeta.message ||
+        agyMeta.error ||
+        [agyMeta.status, agyMeta.error_code ? `(code ${agyMeta.error_code})` : '']
+          .filter(Boolean)
+          .join(' ') ||
+        ''
+    ).trim();
+  }
+
+  return cleaned || raw;
 }
 
 export class BotController {
@@ -2668,6 +2711,166 @@ export class BotController {
     }
   }
 
+  async #clearLastFailedRetryButton(st, fallbackChatId = null, skipMessageId = null) {
+    if (!st?.lastFailedRequest) return;
+    const errChatId = st.lastFailedRequest.chatId || fallbackChatId;
+    const errMsgId = st.lastFailedRequest.errorMessageId;
+    if (errChatId && errMsgId && Number(errMsgId) !== Number(skipMessageId)) {
+      await this.telegram.clearInlineButtons(errChatId, errMsgId).catch(() => {});
+    }
+    st.lastFailedRequest = null;
+  }
+
+  async handleRetryLastMessage(chatId, wsId, messageId = null, userId = null, senderName = '') {
+    const ws = this.getWorkspace(wsId);
+    if (!ws) return;
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const st = this.configStore.getWorkspaceState(ws.id);
+
+    if (chatId && messageId) {
+      await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+    }
+
+    if (userId) {
+      const sess = this.configStore.getUserSession(userId);
+      if (sess) {
+        sess.selectedWorkspaceId = ws.id;
+        sess.currentView = 'CHAT';
+      }
+    }
+
+    let failedReq = st.lastFailedRequest || null;
+    if (!failedReq) {
+      const lastFailedHistory = Array.isArray(st.history)
+        ? [...st.history].reverse().find((h) => h && h.outcome === 'FAILED' && h.prompt)
+        : null;
+      if (lastFailedHistory) {
+        failedReq = {
+          kind: 'turn',
+          text: lastFailedHistory.prompt === '(Photo prompt)' ? '' : lastFailedHistory.prompt,
+          photos: [],
+          user: lastFailedHistory.user || senderName || 'User',
+          chatId,
+          userMessageId: null
+        };
+      } else if (Array.isArray(st.messages)) {
+        const lastUserMsg = [...st.messages].reverse().find((m) => m && m.role === 'user');
+        if (lastUserMsg) {
+          failedReq = {
+            kind: 'turn',
+            text: /^\[Attached \d+ file\(s\)\]$/.test(String(lastUserMsg.text || ''))
+              ? ''
+              : String(lastUserMsg.text || ''),
+            photos: Array.isArray(lastUserMsg.attachments) ? lastUserMsg.attachments : [],
+            user: senderName || 'User',
+            chatId,
+            userMessageId: null
+          };
+        }
+      }
+    }
+
+    await this.#clearLastFailedRetryButton(st, chatId, messageId);
+    await this.configStore.saveState();
+
+    if (!failedReq) {
+      await this.telegram.sendMessage({
+        chatId,
+        text: `⚠️ No previous failed message found to retry in <b>${escapeHtml(wsLabel)}</b>.`
+      });
+      return;
+    }
+
+    if (failedReq.kind === 'jenkins_fix') {
+      await this.handleJenkinsFixError(chatId, ws.id);
+      return;
+    }
+
+    const validPhotos = (Array.isArray(failedReq.photos) ? failedReq.photos : []).filter(
+      (p) => p && p.path && fs.existsSync(p.path)
+    );
+    const promptText = typeof failedReq.text === 'string' ? failedReq.text : '';
+
+    if (!promptText && validPhotos.length === 0) {
+      await this.telegram.sendMessage({
+        chatId,
+        text: `⚠️ No previous failed message found to retry in <b>${escapeHtml(wsLabel)}</b>.`
+      });
+      return;
+    }
+
+    const retryUser = failedReq.user || senderName || 'User';
+
+    if (
+      (failedReq.kind === 'add_fix' || failedReq.kind === 'continue_turn') &&
+      (st.phase === 'AWAITING_COMMIT_CHOICE' ||
+        st.phase === 'AWAITING_FIX_PROMPT' ||
+        st.phase === 'AWAITING_CUSTOM_BRANCH')
+    ) {
+      await this.clearWorkspacePromptButtons(ws.id, chatId, messageId);
+      st.pendingPhotos = validPhotos;
+      await this.startAgentTurn(chatId, ws, promptText, {
+        isAddFix: true,
+        replyToMessageId: failedReq.userMessageId || null,
+        user: retryUser
+      });
+      return;
+    }
+
+    const isJenkinsParallelReady =
+      (st.phase === 'RUNNING_JENKINS' ||
+        st.phase === 'RUNNING_PROD_JENKINS' ||
+        st.phase === 'RUNNING_REVERT_JENKINS' ||
+        Boolean(st.runningJenkins)) &&
+      !this.runtime.get(ws.id)?.abortAgent;
+
+    if (st.phase === 'IDLE' || st.phase === 'SELECT_CHAT' || isJenkinsParallelReady) {
+      st.pendingPhotos = validPhotos;
+      await this.startAgentTurn(chatId, ws, promptText, {
+        replyToMessageId: failedReq.userMessageId || null,
+        user: retryUser
+      });
+      return;
+    }
+
+    // Workspace is currently busy with another turn — queue the retry so it is never lost
+    st.messageQueue = st.messageQueue || [];
+    const candidateId = `q_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const queuePos = st.messageQueue.length + 1;
+    const preview = promptText
+      ? promptText.length > 70
+        ? `${promptText.slice(0, 67)}…`
+        : promptText
+      : validPhotos.length > 0
+        ? `[${validPhotos.length} file(s)]`
+        : '(Retry)';
+
+    const sentQueueMsg = await this.telegram.sendMessage({
+      chatId,
+      text:
+        `📥 <b>Retry queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
+        `<i>"${escapeHtml(preview)}"</i>`,
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${candidateId}` }]
+        ]
+      }
+    });
+
+    st.messageQueue.push({
+      id: candidateId,
+      queueNumber: queuePos,
+      text: promptText,
+      user: retryUser,
+      photos: validPhotos,
+      chatId,
+      userMessageId: failedReq.userMessageId || null,
+      queueMessageId: sentQueueMsg?.message_id || null,
+      queuedAt: this.nowProvider().toISOString()
+    });
+    await this.configStore.saveState();
+  }
+
   // ── Callback Query Dispatcher ──────────────────────────────────────────────
   async handleCallbackQuery(cb) {
     const cbId = cb.id;
@@ -3244,6 +3447,17 @@ export class BotController {
       if (data.startsWith('agent:stop:')) {
         const wsId = data.slice('agent:stop:'.length);
         await this.#stopAgentForWorkspace(chatId, wsId, messageId);
+        return;
+      }
+
+      if (data.startsWith('agent:retry:')) {
+        const wsId = data.slice('agent:retry:'.length);
+        const senderName = cb.from
+          ? cb.from.username
+            ? `@${cb.from.username}`
+            : [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || String(cb.from.id)
+          : '';
+        await this.handleRetryLastMessage(chatId, wsId, messageId, userId, senderName);
         return;
       }
 
@@ -4673,6 +4887,8 @@ export class BotController {
       return;
     }
 
+    await this.#clearLastFailedRetryButton(st, chatId);
+
     if (!isAddFix || !st.baselineSnapshots) {
       const baselineSnapshots = await snapshotWorkspaceRepos(ws.repos || []);
       st.baselineSnapshots = baselineSnapshots;
@@ -4692,7 +4908,10 @@ export class BotController {
         st.activeTurn.chatId = chatId;
       }
       if (promptText) {
-        st.activeTurn.prompt = `${st.activeTurn.prompt}\n[Fix]: ${promptText}`;
+        const suffix = `\n[Fix]: ${promptText}`;
+        if (!String(st.activeTurn.prompt || '').endsWith(suffix)) {
+          st.activeTurn.prompt = `${st.activeTurn.prompt}${suffix}`;
+        }
       }
       if (attachedPhotos.length > 0) {
         const existingPhotos = Array.isArray(st.activeTurn.attachments)
@@ -4700,7 +4919,9 @@ export class BotController {
           : Array.isArray(st.activeTurn.photos)
             ? st.activeTurn.photos
             : [];
-        const mergedPhotos = [...existingPhotos, ...attachedPhotos];
+        const existingPaths = new Set(existingPhotos.map((p) => p?.path).filter(Boolean));
+        const dedupedNew = attachedPhotos.filter((p) => !p?.path || !existingPaths.has(p.path));
+        const mergedPhotos = [...existingPhotos, ...dedupedNew];
         st.activeTurn.attachments = mergedPhotos;
         st.activeTurn.photos = mergedPhotos;
         st.activeTurn.photoCount = mergedPhotos.length;
@@ -4713,6 +4934,7 @@ export class BotController {
         id: turnId,
         createdAt: this.nowProvider().toISOString(),
         prompt: promptText || '(Photo prompt)',
+        rawPrompt: promptText || '',
         photoCount: attachedPhotos.length,
         photos: attachedPhotos,
         attachments: attachedPhotos,
@@ -5201,20 +5423,95 @@ export class BotController {
           } catch {}
         }
 
+        const cleanErrorText = formatAgentErrorForTelegram(agentErr?.message || String(agentErr));
+        const turnPromptText =
+          typeof st.activeTurn?.rawPrompt === 'string'
+            ? st.activeTurn.rawPrompt
+            : st.activeTurn?.prompt === '(Photo prompt)'
+              ? ''
+              : st.activeTurn?.prompt || '';
+        const turnPhotos = Array.isArray(st.activeTurn?.attachments)
+          ? st.activeTurn.attachments
+          : Array.isArray(st.activeTurn?.photos)
+            ? st.activeTurn.photos
+            : attachedPhotos || [];
+        const retryKeyboard = {
+          inline_keyboard: [[{ text: '🔄 Retry', callback_data: `agent:retry:${ws.id}` }]]
+        };
+
         if (deltas.length > 0) {
           st.phase = 'AWAITING_COMMIT_CHOICE';
           st.pendingDeltas = deltas;
           st.lastError = agentErr.message;
+          st.lastFailedRequest = isAutoCommitFix
+            ? {
+                kind: 'jenkins_fix',
+                text: '',
+                photos: [],
+                user: st.activeTurn?.user || 'User',
+                chatId,
+                userMessageId: st.activeTurn?.userMessageId || null,
+                failedAt: this.nowProvider().toISOString()
+              }
+            : {
+                kind: isAddFix ? 'add_fix' : 'continue_turn',
+                text: isAddFix ? promptOverride || st.activeTurn?.fixPrompt || '' : turnPromptText,
+                photos: isAddFix ? attachedPhotos || [] : turnPhotos,
+                user: st.activeTurn?.user || 'User',
+                chatId,
+                userMessageId: st.activeTurn?.userMessageId || null,
+                failedAt: this.nowProvider().toISOString()
+              };
           await this.configStore.saveState();
 
-          await this.telegram.sendMessage({
+          const sentWarn = await this.telegram.sendMessage({
             chatId,
             text:
-              `⚠️ <b>Agent stopped/failed in ${escapeHtml(wsLabel)}:</b>\n\n` +
-              `${escapeHtml(agentErr.message)}\n\n` +
-              `Code edits were made before stopping and have been preserved.`
+              `⚠️ <b>Agent failed in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `${escapeHtml(cleanErrorText)}\n\n` +
+              `Code edits were made before stopping and have been preserved.`,
+            replyMarkup: retryKeyboard
           });
+          if (sentWarn?.message_id && st.lastFailedRequest) {
+            st.lastFailedRequest.errorMessageId = sentWarn.message_id;
+            await this.configStore.saveState();
+          }
           await this.sendCommitPrompt(chatId, ws, deltas);
+          return;
+        }
+
+        if (isAutoCommitFix) {
+          st.phase = 'AWAITING_OK_OR_REVERT';
+          st.lastError = originalErrorLog || agentErr.message;
+          st.lastFailedRequest = {
+            kind: 'jenkins_fix',
+            text: '',
+            photos: [],
+            user: st.activeTurn?.user || 'User',
+            chatId,
+            userMessageId: null,
+            failedAt: this.nowProvider().toISOString()
+          };
+          await this.configStore.saveState();
+
+          const sentFixErr = await this.telegram.sendMessage({
+            chatId,
+            text:
+              `❌ <b>Agent failed while fixing Jenkins build in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `${escapeHtml(cleanErrorText)}\n\n` +
+              `Tap <b>Retry</b> to try fixing again.`,
+            replyMarkup: retryKeyboard
+          });
+          if (sentFixErr?.message_id && st.lastFailedRequest) {
+            st.lastFailedRequest.errorMessageId = sentFixErr.message_id;
+            await this.configStore.saveState();
+          }
+          await this.sendJenkinsFailurePrompt(chatId, ws, {
+            jobName: st.activeTurn?.lastFailedJob || '',
+            buildNumber: st.activeTurn?.lastFailedBuildNumber,
+            result: 'FAILURE',
+            errorLog: st.lastError
+          });
           return;
         }
 
@@ -5222,15 +5519,20 @@ export class BotController {
           for (const repo of ws.repos || []) {
             await discardUncommittedTurnChanges(repo, st.baselineSnapshots?.[repo.name]).catch(() => {});
           }
+          const failedUser = st.activeTurn?.user || 'User';
+          const failedUserMessageId = st.activeTurn?.userMessageId || null;
           if (st.activeTurn) {
             this.#recordHistory(st, {
               id: st.activeTurn.id,
               createdAt: st.activeTurn.createdAt,
               finishedAt: this.nowProvider().toISOString(),
               prompt: st.activeTurn.prompt,
-              user: st.activeTurn.user || 'User',
+              user: failedUser,
               outcome: 'FAILED'
             });
+          }
+          if (st.messages && st.messages.length > 0 && st.messages[st.messages.length - 1].role === 'user') {
+            st.messages.pop();
           }
           st.phase = st.runningJenkins ? st.runningJenkins.phase : 'IDLE';
           st.activeTurn = st.deployingTurn || null;
@@ -5238,20 +5540,32 @@ export class BotController {
           st.baselineSnapshots = null;
           st.pendingDeltas = [];
           st.lastError = agentErr.message;
+          st.lastFailedRequest = {
+            kind: 'turn',
+            text: turnPromptText,
+            photos: turnPhotos,
+            user: failedUser,
+            chatId,
+            userMessageId: failedUserMessageId,
+            failedAt: this.nowProvider().toISOString()
+          };
           const remainingQueueCount = st.messageQueue?.length || 0;
           await this.configStore.saveState();
 
-          await this.telegram.sendMessage({
+          const sentFailed = await this.telegram.sendMessage({
             chatId,
             text:
-              `❌ <b>Agent stopped/failed in ${escapeHtml(wsLabel)}:</b>\n\n` +
-              `${escapeHtml(agentErr.message)}\n\n` +
-              `Uncommitted edits from this run were cleaned up.` +
+              `❌ <b>Agent failed in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `${escapeHtml(cleanErrorText)}\n\n` +
               (remainingQueueCount > 0
-                ? ` Continuing with ${remainingQueueCount} queued message${remainingQueueCount === 1 ? '' : 's'}…`
-                : ` Ready for your next message.`),
-            replyMarkup: MAIN_REPLY_KEYBOARD
+                ? `Continuing with ${remainingQueueCount} queued message${remainingQueueCount === 1 ? '' : 's'}…`
+                : `Ready for your next message, or tap <b>Retry</b> to retry your last message.`),
+            replyMarkup: retryKeyboard
           });
+          if (sentFailed?.message_id && st.lastFailedRequest) {
+            st.lastFailedRequest.errorMessageId = sentFailed.message_id;
+            await this.configStore.saveState();
+          }
 
           if (!st.runningJenkins && st.messageQueue && st.messageQueue.length > 0) {
             await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'previous_failed' });
@@ -5259,17 +5573,32 @@ export class BotController {
         } else {
           st.phase = 'AWAITING_COMMIT_CHOICE';
           st.lastError = agentErr.message;
+          st.lastFailedRequest = {
+            kind: 'add_fix',
+            text: promptOverride || st.activeTurn?.fixPrompt || '',
+            photos: attachedPhotos || [],
+            user: st.activeTurn?.user || 'User',
+            chatId,
+            userMessageId: st.activeTurn?.userMessageId || null,
+            failedAt: this.nowProvider().toISOString()
+          };
+          const effectiveDeltas = deltas.length > 0 ? deltas : st.pendingDeltas || [];
+          st.pendingDeltas = effectiveDeltas;
           await this.configStore.saveState();
 
-          await this.telegram.sendMessage({
+          const sentAddFixErr = await this.telegram.sendMessage({
             chatId,
             text:
-              `❌ <b>Agent stopped/failed while applying fix in ${escapeHtml(wsLabel)}:</b>\n\n` +
-              `${escapeHtml(agentErr.message)}\n\n` +
-              `Existing uncommitted edits are preserved.`
+              `❌ <b>Agent failed while applying fix in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `${escapeHtml(cleanErrorText)}\n\n` +
+              `Existing uncommitted edits are preserved.`,
+            replyMarkup: retryKeyboard
           });
-          st.pendingDeltas = deltas;
-          await this.sendCommitPrompt(chatId, ws, deltas);
+          if (sentAddFixErr?.message_id && st.lastFailedRequest) {
+            st.lastFailedRequest.errorMessageId = sentAddFixErr.message_id;
+            await this.configStore.saveState();
+          }
+          await this.sendCommitPrompt(chatId, ws, effectiveDeltas);
         }
         return;
       }
@@ -5566,6 +5895,7 @@ export class BotController {
     await this.clearWorkspacePromptButtons(ws.id);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
+    await this.#clearLastFailedRetryButton(st, chatId);
 
     if (
       st.phase !== 'AWAITING_COMMIT_CHOICE' &&
@@ -5753,6 +6083,7 @@ export class BotController {
     await this.clearWorkspacePromptButtons(ws.id);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
+    await this.#clearLastFailedRetryButton(st, chatId);
 
     if (
       st.phase !== 'AWAITING_COMMIT_CHOICE' &&

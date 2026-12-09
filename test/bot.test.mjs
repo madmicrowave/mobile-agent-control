@@ -63,7 +63,8 @@ import {
   REPLY_BTN_SETTINGS,
   REPLY_BTN_SWITCH_IDE,
   REPLY_BTN_SWITCH_WORKSPACE,
-  formatResetDuration
+  formatResetDuration,
+  formatAgentErrorForTelegram
 } from '../src/bot-controller.mjs';
 import { PassThrough } from 'node:stream';
 import {
@@ -3447,8 +3448,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       'Normal agent response must be sent'
     );
     assert.ok(
-      !mockTg.sentMessages.some((m) => /Agent stopped\/failed/i.test(m.text)),
-      'Must not send Agent stopped/failed message'
+      !mockTg.sentMessages.some((m) => /Agent (?:stopped\/)?failed/i.test(m.text)),
+      'Must not send Agent failed message'
     );
 
     // Verify workspace entered AWAITING_COMMIT_CHOICE with commit prompt for the modified file
@@ -3483,7 +3484,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     // Must be treated as success (NOT ❌ Agent stopped/failed)
     assert.ok(
-      !mockTg.sentMessages.some((m) => /❌.*Agent stopped\/failed/i.test(m.text)),
+      !mockTg.sentMessages.some((m) => /❌.*Agent (?:stopped\/)?failed/i.test(m.text)),
       'Timeout must not send failure error message'
     );
     assert.ok(
@@ -5009,5 +5010,116 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       configStore.unlockUser(USER_ID, currentNow);
       await configStore.saveState();
     }
+  });
+
+  it('cleans up AGY_ERROR failure messages, renders Retry button, and retries last message with attachments', async () => {
+    const raw503Error =
+      'Agent finished with status ERROR: error: Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-hydrogen-high on the server)\n' +
+      'AGY_ERROR: {"short_error":"UNAVAILABLE (code 503): No capacity available for model gemini-4-hydrogen-high on the server","status":"UNAVAILABLE","error_code":503,"code_kind":"http","retryable":true,"error_id":"0ffeec24-4f30-4142-b17e-68bd73b8afd4-7741-2010"}';
+
+    assert.equal(
+      formatAgentErrorForTelegram(raw503Error),
+      'Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-hydrogen-high on the server)'
+    );
+    assert.equal(
+      formatAgentErrorForTelegram(
+        'Agent finished with status ERROR: AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Quota exceeded","status":"RESOURCE_EXHAUSTED","error_code":429}'
+      ),
+      'RESOURCE_EXHAUSTED (code 429): Quota exceeded'
+    );
+
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+    mockTg.clearSent();
+
+    // Attach a photo and send a prompt that fails twice with 503 before succeeding on second Retry
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        photo: [
+          { file_id: 'retry_thumb', width: 100, height: 100 },
+          { file_id: 'retry_hires_photo', width: 1200, height: 800 }
+        ]
+      })
+    );
+    assert.equal(configStore.getWorkspaceState('payments').pendingPhotos.length, 1);
+
+    const capturedRuns = [];
+    let attemptCount = 0;
+    nextAgentBehavior = async (opts) => {
+      attemptCount += 1;
+      capturedRuns.push({
+        prompt: opts.prompt,
+        imagePaths: [...(opts.imagePaths || [])]
+      });
+      throw new Error(raw503Error);
+    };
+
+    mockTg.clearSent();
+    const userPromptUpdate = makeUserMsg('Update portfolio hero animation');
+    await controller.handleUpdate(userPromptUpdate);
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(attemptCount, 1);
+    assert.equal(capturedRuns[0].prompt, 'Update portfolio hero animation');
+    assert.equal(capturedRuns[0].imagePaths.length, 1);
+
+    const firstFailMsg = mockTg.lastSent();
+    assert.match(firstFailMsg.text, /❌ <b>Agent failed in Payments Platform:<\/b>/);
+    assert.match(
+      firstFailMsg.text,
+      /Our servers are experiencing high traffic right now, please try again in a minute\./
+    );
+    assert.doesNotMatch(firstFailMsg.text, /Agent finished with status/i);
+    assert.doesNotMatch(firstFailMsg.text, /AGY_ERROR:/i);
+    assert.doesNotMatch(firstFailMsg.text, /Uncommitted edits from this run were cleaned up/i);
+    assert.deepEqual(firstFailMsg.reply_markup?.inline_keyboard, [
+      [{ text: '🔄 Retry', callback_data: 'agent:retry:payments' }]
+    ]);
+
+    // First Retry tap -> still 503 -> clears button on firstFailMsg and renders a fresh Retry button
+    nextAgentBehavior = async (opts) => {
+      attemptCount += 1;
+      capturedRuns.push({
+        prompt: opts.prompt,
+        imagePaths: [...(opts.imagePaths || [])]
+      });
+      throw new Error(raw503Error);
+    };
+    await controller.handleUpdate(makeCallback('agent:retry:payments', firstFailMsg.message_id));
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(attemptCount, 2);
+    assert.equal(capturedRuns[1].prompt, 'Update portfolio hero animation');
+    assert.equal(capturedRuns[1].imagePaths.length, 1);
+    const secondFailMsg = mockTg.lastSent();
+    assert.deepEqual(secondFailMsg.reply_markup?.inline_keyboard, [
+      [{ text: '🔄 Retry', callback_data: 'agent:retry:payments' }]
+    ]);
+
+    // Second Retry tap -> succeeds with exact same prompt and photo attachment!
+    nextAgentBehavior = async (opts) => {
+      attemptCount += 1;
+      capturedRuns.push({
+        prompt: opts.prompt,
+        imagePaths: [...(opts.imagePaths || [])]
+      });
+      return {
+        conversationId: 'conv-retry-recovered',
+        response: 'Portfolio hero animation updated successfully!'
+      };
+    };
+    mockTg.clearSent();
+    await controller.handleUpdate(makeCallback('agent:retry:payments', secondFailMsg.message_id));
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(attemptCount, 3);
+    assert.equal(capturedRuns[2].prompt, 'Update portfolio hero animation');
+    assert.equal(capturedRuns[2].imagePaths.length, 1);
+    assert.ok(
+      mockTg.sentMessages.some((m) =>
+        /Agent Response:.*Portfolio hero animation updated successfully!/s.test(m.text)
+      )
+    );
+    assert.equal(configStore.getWorkspaceState('payments').lastFailedRequest, null);
   });
 });
