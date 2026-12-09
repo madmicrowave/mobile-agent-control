@@ -5122,4 +5122,219 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     );
     assert.equal(configStore.getWorkspaceState('payments').lastFailedRequest, null);
   });
+
+  it('starts queued messages reliably after AWAITING_OK_OR_REVERT confirm (both tap orders & across memory resets) and during/after Jenkins deploy', async () => {
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+    const ws = controller.getWorkspace('payments');
+    const st = configStore.getWorkspaceState('payments');
+
+    // ── Part 1A: AWAITING_OK_OR_REVERT -> send photo + text -> Queue Message -> Okay ──
+    st.phase = 'AWAITING_OK_OR_REVERT';
+    st.runningJenkins = null;
+    st.messageQueue = [];
+    st.lastError = 'stale transient cli warning';
+    st.activeTurn = {
+      id: 'turn-awaiting-ok-1',
+      createdAt: currentNow.toISOString(),
+      prompt: 'Previous deployed feature',
+      commits: [],
+      builds: []
+    };
+    await configStore.saveState();
+
+    const executedRuns = [];
+    nextAgentBehavior = async (opts) => {
+      executedRuns.push({
+        prompt: opts.prompt,
+        imagePaths: [...(opts.imagePaths || [])]
+      });
+      return {
+        conversationId: 'conv-after-ok-1',
+        response: `Executed: ${opts.prompt}`
+      };
+    };
+
+    mockTg.clearSent();
+    // Send captionless photo followed by text prompt while in AWAITING_OK_OR_REVERT
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        photo: [{ file_id: 'ok_queue_photo_1', width: 1200, height: 800 }]
+      })
+    );
+    await controller.handleUpdate(
+      makeUserMsg('Add red SALE badge with tooltip next to plan currency')
+    );
+
+    const queueCards = mockTg.sentMessages.filter((m) =>
+      m.reply_markup?.inline_keyboard?.flat()?.some((b) => b.callback_data?.startsWith('agent:queue:'))
+    );
+    const latestQueueCard = queueCards[queueCards.length - 1];
+    assert.ok(latestQueueCard, 'Expected Queue Message card during AWAITING_OK_OR_REVERT');
+    const queueBtn1 = latestQueueCard.reply_markup.inline_keyboard
+      .flat()
+      .find((b) => b.callback_data?.startsWith('agent:queue:'));
+
+    // Simulate in-memory Map loss (e.g. bot reload) — persisted st.pendingQueueCandidates must still resolve!
+    controller.pendingQueueCandidates.clear();
+
+    await controller.handleUpdate(makeCallback(queueBtn1.callback_data, latestQueueCard.message_id));
+    assert.equal(st.messageQueue.length, 1);
+    assert.equal(st.messageQueue[0].photos.length, 1, 'Coalesced photo must be preserved on queued message');
+
+    // Click Okay (ok:yes) -> queued message MUST start even if st.lastError had stale text!
+    await controller.handleUpdate(makeCallback('ok:yes:payments'));
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(executedRuns.length, 1, 'Queued message must start right after clicking Okay');
+    assert.equal(executedRuns[0].prompt, 'Add red SALE badge with tooltip next to plan currency');
+    assert.equal(executedRuns[0].imagePaths.length, 1);
+    assert.equal(st.messageQueue.length, 0);
+    assert.equal(st.phase, 'IDLE');
+
+    // ── Part 1B: Race order — user clicks Okay FIRST, then clicks Queue Message ──
+    st.phase = 'AWAITING_OK_OR_REVERT';
+    st.activeTurn = {
+      id: 'turn-awaiting-ok-2',
+      createdAt: currentNow.toISOString(),
+      prompt: 'Second deployed feature',
+      commits: [],
+      builds: []
+    };
+    await configStore.saveState();
+    mockTg.clearSent();
+
+    const raceUserUpdate = makeUserMsg('Run me even if Okay was tapped before Queue Message');
+    await controller.handleUpdate(raceUserUpdate);
+    const raceQueueCard = mockTg.sentMessages.find((m) =>
+      m.reply_markup?.inline_keyboard?.flat()?.some((b) => b.callback_data?.startsWith('agent:queue:'))
+    );
+    const raceQueueBtn = raceQueueCard.reply_markup.inline_keyboard
+      .flat()
+      .find((b) => b.callback_data?.startsWith('agent:queue:'));
+
+    // Tap Okay FIRST (workspace becomes IDLE), then tap Queue Message!
+    await controller.handleUpdate(makeCallback('ok:yes:payments'));
+    assert.equal(st.phase, 'IDLE');
+    await controller.handleUpdate(makeCallback(raceQueueBtn.callback_data, raceQueueCard.message_id));
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(executedRuns.length, 2, 'Tapping Queue Message after Okay must start immediately instead of deadlocking');
+    assert.equal(executedRuns[1].prompt, 'Run me even if Okay was tapped before Queue Message');
+    assert.equal(st.messageQueue.length, 0);
+
+    // ── Part 2A: Jenkins deploy prompt (AWAITING_JENKINS_CHOICE) -> add message -> Run Jenkins ──
+    const deployCommit = {
+      repoName: 'payments_gate',
+      repoPath: coreRepo.cloneDir,
+      branch: 'master',
+      commitSha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555',
+      shortSha: 'aaaa111',
+      commitMessage: 'feat: initial jenkins turn',
+      changedFiles: ['src/app.js'],
+      pushed: true,
+      jenkinsJob: 'Prod/payments/payments.example.com-GATE',
+      deployEnabled: true
+    };
+    st.phase = 'AWAITING_JENKINS_CHOICE';
+    st.accumulatedCommits = [deployCommit];
+    st.activeTurn = {
+      id: 'turn-jnk-prompt-1',
+      createdAt: currentNow.toISOString(),
+      prompt: 'Turn awaiting Jenkins deploy choice',
+      commits: [deployCommit]
+    };
+    await configStore.saveState();
+    mockTg.clearSent();
+    mockJenkins.triggeredBuilds.length = 0;
+    mockJenkins.setNextOutcome('SUCCESS', 'Build OK\nFinished: SUCCESS');
+
+    // User adds a message while "Run Jenkins deploy?" is shown and clicks Queue Message
+    await controller.handleUpdate(makeUserMsg('Start this task when Jenkins deploy runs'));
+    const jnkPromptQueueCard = mockTg.sentMessages.find((m) =>
+      m.reply_markup?.inline_keyboard?.flat()?.some((b) => b.callback_data?.startsWith('agent:queue:'))
+    );
+    const jnkPromptQueueBtn = jnkPromptQueueCard.reply_markup.inline_keyboard
+      .flat()
+      .find((b) => b.callback_data?.startsWith('agent:queue:'));
+    await controller.handleUpdate(
+      makeCallback(jnkPromptQueueBtn.callback_data, jnkPromptQueueCard.message_id)
+    );
+    assert.equal(st.messageQueue.length, 1);
+
+    // User clicks "Yes, Run Jenkins" -> Jenkins triggers AND queued message starts!
+    await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(mockJenkins.triggeredBuilds.length, 1, 'Jenkins deploy must run');
+    assert.equal(executedRuns.length, 3, 'Queued message added on Jenkins deploy prompt must execute');
+    assert.equal(executedRuns[2].prompt, 'Start this task when Jenkins deploy runs');
+    assert.equal(st.accumulatedCommits.length, 0, 'Already-deployed commits must not leak into subsequent turns');
+
+    // ── Part 2B: Parallel agent fails while Jenkins is running -> next queued message still starts! ──
+    let releaseParallel1;
+    const parallel1Gate = new Promise((resolve) => {
+      releaseParallel1 = resolve;
+    });
+    st.phase = 'RUNNING_JENKINS';
+    st.runningJenkins = {
+      type: 'staging',
+      phase: 'RUNNING_JENKINS',
+      deployTargets: [{ jenkinsJob: 'Prod/payments/payments.example.com-GATE', branch: 'master' }],
+      isAfterRevert: false,
+      progressMsgId: null,
+      chatId: CHAT_ID,
+      startedAt: currentNow.toISOString()
+    };
+    st.activeTurn = {
+      id: 'turn-deploying-bg',
+      createdAt: currentNow.toISOString(),
+      prompt: 'Background Jenkins turn',
+      commits: [deployCommit]
+    };
+    await configStore.saveState();
+    mockTg.clearSent();
+
+    let parallelCallIdx = 0;
+    nextAgentBehavior = async (opts) => {
+      parallelCallIdx += 1;
+      if (parallelCallIdx === 1) {
+        await parallel1Gate;
+        throw new Error('UNAVAILABLE (code 503): temporary overload');
+      }
+      executedRuns.push({ prompt: opts.prompt, imagePaths: [] });
+      return {
+        conversationId: 'conv-parallel-2',
+        response: 'Second message during Jenkins completed!'
+      };
+    };
+
+    // Add Message #1 while Jenkins is running (starts in parallel)
+    await controller.handleUpdate(makeUserMsg('Parallel message 1 during Jenkins'));
+    const p1Card = mockTg.lastSent();
+    const p1Btn = p1Card.reply_markup.inline_keyboard[0][0];
+    await controller.handleUpdate(makeCallback(p1Btn.callback_data, p1Card.message_id));
+    assert.equal(st.phase, 'RUNNING_AGENT');
+
+    // Add Message #2 while Jenkins + Parallel Message #1 are both running
+    mockTg.clearSent();
+    await controller.handleUpdate(makeUserMsg('Message 2 added while Jenkins and parallel agent run'));
+    const p2Card = mockTg.lastSent();
+    const p2Btn = p2Card.reply_markup.inline_keyboard[0][0];
+    await controller.handleUpdate(makeCallback(p2Btn.callback_data, p2Card.message_id));
+    assert.equal(st.messageQueue.length, 1);
+
+    // Parallel Message #1 fails while st.runningJenkins is still active -> Message #2 MUST still start!
+    releaseParallel1();
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(executedRuns.length, 4, 'Second queued message during Jenkins must start even when first parallel run fails');
+    assert.equal(executedRuns[3].prompt, 'Message 2 added while Jenkins and parallel agent run');
+
+    // Clean up background Jenkins flag
+    st.runningJenkins = null;
+    st.deployingTurn = null;
+    st.phase = 'IDLE';
+    await configStore.saveState();
+  });
 });

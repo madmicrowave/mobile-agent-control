@@ -1337,27 +1337,74 @@ export class BotController {
 
       // If media_group_id is present, attach additional photos/text to an existing candidate for this group
       if (msg.media_group_id) {
-        for (const [cId, cVal] of this.pendingQueueCandidates.entries()) {
-          if (cVal.wsId === ws.id && cVal.mediaGroupId === msg.media_group_id) {
-            if (savedPhoto) cVal.photos.push(savedPhoto);
-            if (text) cVal.text = cVal.text ? `${cVal.text}\n${text}` : text;
-            return;
+        const existingGroupCandidate = this.#findRecentPendingCandidate(
+          st,
+          ws.id,
+          (cVal) => cVal.mediaGroupId === msg.media_group_id
+        );
+        if (existingGroupCandidate) {
+          if (savedPhoto && existingGroupCandidate.photos.length < MAX_FILES_PER_TURN) {
+            existingGroupCandidate.photos.push(savedPhoto);
           }
+          if (text) {
+            existingGroupCandidate.text = existingGroupCandidate.text
+              ? `${existingGroupCandidate.text}\n${text}`
+              : text;
+          }
+          this.#savePendingQueueCandidate(st, existingGroupCandidate);
+          await this.configStore.saveState();
+          return;
         }
       }
 
       const promptText = text || '';
+      const nowMs = this.nowProvider().getTime();
+      let mergedPhotos = savedPhoto ? [savedPhoto] : [];
+
+      // Coalesce captionless photo(s) followed shortly by prompt text (or additional captionless photos)
+      if (!msg.media_group_id) {
+        const recentPhotoOnlyCandidate = this.#findRecentPendingCandidate(st, ws.id, (cVal) => {
+          if (String(cVal.chatId) !== String(chatId)) return false;
+          if (cVal.text || !Array.isArray(cVal.photos) || cVal.photos.length === 0) return false;
+          const ageMs = nowMs - new Date(cVal.createdAt || 0).getTime();
+          return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 120_000;
+        });
+
+        if (recentPhotoOnlyCandidate) {
+          if (savedPhoto && !promptText && recentPhotoOnlyCandidate.photos.length < MAX_FILES_PER_TURN) {
+            recentPhotoOnlyCandidate.photos.push(savedPhoto);
+            recentPhotoOnlyCandidate.createdAt = this.nowProvider().toISOString();
+            this.#savePendingQueueCandidate(st, recentPhotoOnlyCandidate);
+            await this.configStore.saveState();
+            return;
+          }
+          if (!savedPhoto && promptText) {
+            mergedPhotos = [...recentPhotoOnlyCandidate.photos];
+            if (recentPhotoOnlyCandidate.promptMessageId) {
+              await this.telegram
+                .clearInlineButtons(chatId, recentPhotoOnlyCandidate.promptMessageId)
+                .catch(() => {});
+            }
+            this.#deletePendingQueueCandidate(st, recentPhotoOnlyCandidate.id);
+          }
+        }
+      }
+
       const candidateId = `q_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
-      this.pendingQueueCandidates.set(candidateId, {
+      const candidateRecord = {
+        id: candidateId,
         wsId: ws.id,
         chatId,
         userMessageId: msg.message_id || null,
+        promptMessageId: null,
         text: promptText,
-        photos: savedPhoto ? [savedPhoto] : [],
+        photos: mergedPhotos,
         mediaGroupId: msg.media_group_id || null,
         user: senderName,
         createdAt: this.nowProvider().toISOString()
-      });
+      };
+      this.#savePendingQueueCandidate(st, candidateRecord);
+      await this.configStore.saveState();
 
       const isJenkinsRunning = Boolean(
         st.runningJenkins ||
@@ -1366,26 +1413,12 @@ export class BotController {
         st.phase === 'RUNNING_REVERT_JENKINS'
       );
 
+      let sentCandidatePrompt = null;
       if (st.phase === 'RUNNING_AGENT') {
         const { text: agentText } = this.#buildRunningAgentNotice(wsLabel, st);
-        await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.telegram.sendMessage({
           chatId,
           text: agentText,
-          replyMarkup: {
-            inline_keyboard: [
-              [
-                { text: '📥 Queue Message', callback_data: `agent:queue:${ws.id}:${candidateId}` }
-              ]
-            ]
-          },
-          replyToMessageId: msg.message_id || undefined
-        });
-      } else if (isJenkinsRunning) {
-        await this.telegram.sendMessage({
-          chatId,
-          text:
-            `⏳ Jenkins deployment is currently running in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
-            `You can queue this message to run with AI in parallel with Jenkins:`,
           replyMarkup: {
             inline_keyboard: [
               [
@@ -1402,8 +1435,9 @@ export class BotController {
         );
 
         if (isDirectReplyToPrompt) {
-          this.pendingQueueCandidates.delete(candidateId);
-          st.pendingPhotos = savedPhoto ? [savedPhoto] : [];
+          this.#deletePendingQueueCandidate(st, candidateId);
+          await this.configStore.saveState();
+          st.pendingPhotos = mergedPhotos;
           await this.startAgentTurn(chatId, ws, promptText, {
             isAddFix: true,
             user: senderName,
@@ -1413,7 +1447,7 @@ export class BotController {
         }
 
         const waitingCount = Array.isArray(st.messageQueue) ? st.messageQueue.length : 0;
-        await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.telegram.sendMessage({
           chatId,
           text:
             `⚠️ <b>${escapeHtml(wsLabel)}</b> is waiting for your commit choice` +
@@ -1436,8 +1470,23 @@ export class BotController {
         if (!this.#shouldSuppressDuplicateGateNotice(ws.id, msg.media_group_id)) {
           await this.sendCurrentWorkspaceGatePrompt(chatId, ws);
         }
+      } else if (isJenkinsRunning && !this.#isParallelTurnActive(ws.id, st)) {
+        sentCandidatePrompt = await this.telegram.sendMessage({
+          chatId,
+          text:
+            `⏳ Jenkins deployment is currently running in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
+            `You can queue this message to run with AI in parallel with Jenkins:`,
+          replyMarkup: {
+            inline_keyboard: [
+              [
+                { text: '📥 Queue Message', callback_data: `agent:queue:${ws.id}:${candidateId}` }
+              ]
+            ]
+          },
+          replyToMessageId: msg.message_id || undefined
+        });
       } else {
-        await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.telegram.sendMessage({
           chatId,
           text:
             `⚠️ <b>${escapeHtml(wsLabel)}</b> is currently in step <code>${escapeHtml(st.phase)}</code>.\n\n` +
@@ -1454,6 +1503,12 @@ export class BotController {
         if (!this.#shouldSuppressDuplicateGateNotice(ws.id, msg.media_group_id)) {
           await this.sendCurrentWorkspaceGatePrompt(chatId, ws);
         }
+      }
+
+      if (sentCandidatePrompt?.message_id) {
+        candidateRecord.promptMessageId = sentCandidatePrompt.message_id;
+        this.#savePendingQueueCandidate(st, candidateRecord);
+        await this.configStore.saveState();
       }
       return;
     }
@@ -2178,6 +2233,141 @@ export class BotController {
     }
   }
 
+  #isParallelTurnActive(wsId, st) {
+    return Boolean(
+      this.runtime.get(wsId)?.abortAgent ||
+        st?.phase === 'RUNNING_AGENT' ||
+        st?.phase === 'AWAITING_COMMIT_CHOICE' ||
+        st?.phase === 'AWAITING_FIX_PROMPT' ||
+        st?.phase === 'AWAITING_CUSTOM_BRANCH' ||
+        st?.phase === 'AWAITING_JENKINS_CHOICE'
+    );
+  }
+
+  #removeDeployedCommitsFromAccumulated(st, targetTurn) {
+    if (!st || !Array.isArray(st.accumulatedCommits) || st.accumulatedCommits.length === 0) return;
+    const deployedShas = new Set(
+      (Array.isArray(targetTurn?.commits) ? targetTurn.commits : [])
+        .map((c) => c?.commitSha)
+        .filter(Boolean)
+    );
+    if (deployedShas.size === 0) return;
+    st.accumulatedCommits = st.accumulatedCommits.filter((c) => !deployedShas.has(c?.commitSha));
+    if (st.activeTurn && st.activeTurn !== targetTurn && Array.isArray(st.activeTurn.commits)) {
+      st.activeTurn.commits = st.activeTurn.commits.filter((c) => !deployedShas.has(c?.commitSha));
+    }
+  }
+
+  #savePendingQueueCandidate(st, candidate) {
+    if (!candidate?.id) return;
+    this.pendingQueueCandidates.set(candidate.id, candidate);
+    if (st) {
+      const list = Array.isArray(st.pendingQueueCandidates)
+        ? st.pendingQueueCandidates.filter((c) => c && c.id !== candidate.id)
+        : [];
+      list.push(candidate);
+      st.pendingQueueCandidates = list.slice(-30);
+    }
+  }
+
+  #getPendingQueueCandidate(st, candidateId) {
+    if (!candidateId) return null;
+    const fromMem = this.pendingQueueCandidates.get(candidateId);
+    if (fromMem) return fromMem;
+    if (Array.isArray(st?.pendingQueueCandidates)) {
+      const fromDisk = st.pendingQueueCandidates.find((c) => c && c.id === candidateId);
+      if (fromDisk) {
+        this.pendingQueueCandidates.set(candidateId, fromDisk);
+        return fromDisk;
+      }
+    }
+    return null;
+  }
+
+  #findRecentPendingCandidate(st, wsId, predicate) {
+    const combined = [];
+    const seen = new Set();
+    if (Array.isArray(st?.pendingQueueCandidates)) {
+      for (const item of st.pendingQueueCandidates) {
+        if (item?.id && (!wsId || item.wsId === wsId) && !seen.has(item.id)) {
+          seen.add(item.id);
+          combined.push(item);
+        }
+      }
+    }
+    for (const item of this.pendingQueueCandidates.values()) {
+      if (item?.id && (!wsId || item.wsId === wsId) && !seen.has(item.id)) {
+        seen.add(item.id);
+        combined.push(item);
+      }
+    }
+    for (let i = combined.length - 1; i >= 0; i--) {
+      if (predicate(combined[i])) return combined[i];
+    }
+    return null;
+  }
+
+  #deletePendingQueueCandidate(st, candidateId) {
+    if (!candidateId) return;
+    this.pendingQueueCandidates.delete(candidateId);
+    if (st && Array.isArray(st.pendingQueueCandidates)) {
+      st.pendingQueueCandidates = st.pendingQueueCandidates.filter((c) => c && c.id !== candidateId);
+    }
+  }
+
+  async #reconstructQueueCandidateFromCallback(ws, cb, candidateId) {
+    const replyMsg = cb?.message?.reply_to_message;
+    if (!replyMsg || !ws) return null;
+    const rawText = String(replyMsg.text ?? replyMsg.caption ?? '').trim();
+    const attachment = this.extractIncomingAttachment(replyMsg);
+    if (!rawText && !attachment) return null;
+
+    const photos = [];
+    if (attachment) {
+      const destBase = path.join(
+        this.configStore.uploadsDir,
+        `${ws.id}-queued-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
+      );
+      try {
+        const savedPath = await this.telegram.downloadFile(
+          attachment.fileId,
+          destBase,
+          attachment.preferredExt
+        );
+        photos.push({
+          path: savedPath,
+          fileName: path.basename(savedPath),
+          originalName:
+            attachment.displayName &&
+            attachment.displayName !== 'photo.jpg' &&
+            attachment.displayName !== 'file'
+              ? attachment.displayName
+              : path.basename(savedPath)
+        });
+      } catch {}
+    }
+    if (!rawText && photos.length === 0) return null;
+
+    const fromUser = replyMsg.from || cb.from;
+    const senderName = fromUser
+      ? fromUser.username
+        ? `@${fromUser.username}`
+        : [fromUser.first_name, fromUser.last_name].filter(Boolean).join(' ') || String(fromUser.id)
+      : 'User';
+
+    return {
+      id: candidateId,
+      wsId: ws.id,
+      chatId: cb.message?.chat?.id || null,
+      userMessageId: replyMsg.message_id || null,
+      text: rawText,
+      photos,
+      mediaGroupId: replyMsg.media_group_id || null,
+      user: senderName,
+      createdAt: this.nowProvider().toISOString()
+    };
+  }
+
   async #executeNextQueuedMessage(chatId, ws, st, { reason = 'skipping_jenkins' } = {}) {
     await this.processExternalQueueActions();
     if (!st.messageQueue || st.messageQueue.length === 0) return false;
@@ -2202,6 +2392,7 @@ export class BotController {
     if (isJenkinsCurrentlyRunning) {
       if (st.activeTurn && !st.deployingTurn) {
         st.deployingTurn = st.activeTurn;
+        this.#removeDeployedCommitsFromAccumulated(st, st.deployingTurn);
       }
     } else {
       st.deployingTurn = null;
@@ -3175,9 +3366,19 @@ export class BotController {
         if (!ws) return;
         const wsLabel = this.getWorkspaceLabel(ws);
         const st = this.configStore.getWorkspaceState(ws.id);
-        const candidate = this.pendingQueueCandidates.get(candidateId);
+        let candidate = this.#getPendingQueueCandidate(st, candidateId);
+        if (!candidate) {
+          candidate = await this.#reconstructQueueCandidateFromCallback(ws, cb, candidateId);
+        }
 
         if (!candidate) {
+          if (chatId && messageId) {
+            await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          }
+          await this.telegram.sendMessage({
+            chatId,
+            text: `⚠️ Message expired or was already queued in <b>${escapeHtml(wsLabel)}</b>.`
+          });
           return;
         }
 
@@ -3189,13 +3390,13 @@ export class BotController {
           text: candidate.text,
           user: candidate.user || 'User',
           photos: candidate.photos || [],
-          chatId: candidate.chatId,
+          chatId: candidate.chatId || chatId,
           userMessageId: candidate.userMessageId || null,
           queueMessageId: messageId,
           queuedAt: candidate.createdAt
         });
+        this.#deletePendingQueueCandidate(st, candidateId);
         await this.configStore.saveState();
-        this.pendingQueueCandidates.delete(candidateId);
         const preview = candidate.text
           ? (candidate.text.length > 70 ? candidate.text.slice(0, 67) + '…' : candidate.text)
           : (candidate.photos?.length ? `[${candidate.photos.length} file(s)]` : '(Message)');
@@ -3207,11 +3408,13 @@ export class BotController {
           st.phase === 'RUNNING_REVERT_JENKINS'
         );
         const isAgentActive = Boolean(this.runtime.get(ws.id)?.abortAgent || st.phase === 'RUNNING_AGENT');
+        const hasParallelGateTurn = this.#isParallelTurnActive(ws.id, st);
 
-        if (isJenkinsRunning && !isAgentActive) {
+        if (isJenkinsRunning && !hasParallelGateTurn) {
           st.messageQueue.pop();
           if (st.activeTurn && !st.deployingTurn) {
             st.deployingTurn = st.activeTurn;
+            this.#removeDeployedCommitsFromAccumulated(st, st.deployingTurn);
           }
           await this.configStore.saveState();
 
@@ -3243,6 +3446,25 @@ export class BotController {
               promptText: preview
             }
           });
+          return;
+        }
+
+        // If the previous gate step or Jenkins deploy ALREADY finished before/as Queue Message was clicked, execute immediately!
+        if (!hasParallelGateTurn && !isJenkinsRunning && (st.phase === 'IDLE' || st.phase === 'SELECT_CHAT')) {
+          if (chatId && messageId) {
+            await this.telegram
+              .editMessageText({
+                chatId,
+                messageId,
+                text:
+                  `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
+                  `<i>"${escapeHtml(preview)}"</i>\n\n` +
+                  `▶️ <b>Starting queued message now…</b>`,
+                replyMarkup: { inline_keyboard: [] }
+              })
+              .catch(() => {});
+          }
+          await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'confirmed' });
           return;
         }
 
@@ -3295,7 +3517,10 @@ export class BotController {
         if (!ws) return;
         const wsLabel = this.getWorkspaceLabel(ws);
         const st = this.configStore.getWorkspaceState(ws.id);
-        const candidate = this.pendingQueueCandidates.get(candidateId);
+        let candidate = this.#getPendingQueueCandidate(st, candidateId);
+        if (!candidate) {
+          candidate = await this.#reconstructQueueCandidateFromCallback(ws, cb, candidateId);
+        }
         if (!candidate) {
           if (chatId && messageId) {
             await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
@@ -3307,7 +3532,8 @@ export class BotController {
           return;
         }
 
-        this.pendingQueueCandidates.delete(candidateId);
+        this.#deletePendingQueueCandidate(st, candidateId);
+        await this.configStore.saveState();
         await this.clearWorkspacePromptButtons(ws.id, chatId, messageId);
 
         const preview = candidate.text
@@ -3602,6 +3828,22 @@ export class BotController {
         const wsId = data.slice('rjnk:no:'.length);
         await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
         await this.handleRunJenkinsChoice(chatId, wsId, false, { isAfterRevert: true });
+        return;
+      }
+
+      if (data.startsWith('rjnk:run:')) {
+        const parts = data.split(':');
+        const wsId = parts[2];
+        const runMode = parts[3] || 'matched';
+        await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
+        await this.handleRunJenkinsChoice(chatId, wsId, true, { isAfterRevert: false, mode: runMode });
+        return;
+      }
+
+      if (data.startsWith('rjnk:skip:')) {
+        const wsId = data.slice('rjnk:skip:'.length);
+        await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
+        await this.handleRunJenkinsChoice(chatId, wsId, false, { isAfterRevert: false });
         return;
       }
 
@@ -5567,7 +5809,7 @@ export class BotController {
             await this.configStore.saveState();
           }
 
-          if (!st.runningJenkins && st.messageQueue && st.messageQueue.length > 0) {
+          if (st.messageQueue && st.messageQueue.length > 0) {
             await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'previous_failed' });
           }
         } else {
@@ -5703,8 +5945,9 @@ export class BotController {
         return;
       }
 
-      st.phase = 'IDLE';
-      st.activeTurn = null;
+      st.phase = st.runningJenkins ? st.runningJenkins.phase : 'IDLE';
+      st.activeTurn = st.deployingTurn || null;
+      st.deployingTurn = null;
       st.baselineSnapshots = null;
       st.pendingDeltas = [];
       await this.configStore.saveState();
@@ -6232,16 +6475,19 @@ export class BotController {
     if (st.runningJenkins) {
       st.phase = 'AWAITING_JENKINS_CHOICE';
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      const sentPendingJnk = await this.telegram.sendMessage({
         chatId,
         text: `⏳ <b>Previous Jenkins deployment is still running in background.</b>\n\nYour new commits were pushed. You can deploy when ready:`,
         replyMarkup: {
           inline_keyboard: [
-            [{ text: '🚀 Run Jenkins Deploy', callback_data: `rjnk:run:${ws.id}:matched` }],
-            [{ text: '⏹ Skip Jenkins', callback_data: `rjnk:skip:${ws.id}` }]
+            [{ text: '🚀 Run Jenkins Deploy', callback_data: `jnk:yes:${ws.id}` }],
+            [{ text: '⏹ Skip Jenkins', callback_data: `jnk:no:${ws.id}` }]
           ]
         }
       });
+      if (sentPendingJnk?.message_id) {
+        this.registerWorkspacePromptMessage(ws.id, chatId, sentPendingJnk.message_id);
+      }
       return;
     }
 
@@ -6541,6 +6787,25 @@ export class BotController {
         return;
       }
 
+      // If messages were queued while awaiting Jenkins choice and user skipped Jenkins, run next queued message immediately!
+      if (st.messageQueue && st.messageQueue.length > 0) {
+        if (st.activeTurn) {
+          this.#recordHistory(st, {
+            id: st.activeTurn.id,
+            createdAt: st.activeTurn.createdAt,
+            finishedAt: this.nowProvider().toISOString(),
+            prompt: st.activeTurn.prompt,
+            user: st.activeTurn.user || 'User',
+            commits: st.activeTurn.commits,
+            files: st.activeTurn.files,
+            attachments: st.activeTurn.attachments,
+            outcome: 'CONFIRMED'
+          });
+        }
+        await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'skipping_jenkins' });
+        return;
+      }
+
       // Forward skip Jenkins -> still ask "Is it okay? Yes / Revert"
       st.phase = 'AWAITING_OK_OR_REVERT';
       await this.configStore.saveState();
@@ -6614,7 +6879,7 @@ export class BotController {
             progressMsg?.message_id
           ).catch(async (err) => {
             st.runningJenkins = null;
-            if (st.phase !== 'RUNNING_AGENT' && st.phase !== 'AWAITING_COMMIT_CHOICE') {
+            if (!this.#isParallelTurnActive(ws.id, st)) {
               st.phase = isAfterRevert ? 'AWAITING_REVERT_JENKINS_CHOICE' : 'AWAITING_OK_OR_REVERT';
             }
             st.lastError = err.message;
@@ -6625,6 +6890,9 @@ export class BotController {
             });
           })
         );
+        if (!isAfterRevert && !this.#isParallelTurnActive(ws.id, st) && st.messageQueue && st.messageQueue.length > 0) {
+          await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'parallel_jenkins' });
+        }
         return;
       }
     }
@@ -6670,7 +6938,7 @@ export class BotController {
         progressMsg?.message_id
       ).catch(async (err) => {
         st.runningJenkins = null;
-        if (st.phase !== 'RUNNING_AGENT' && st.phase !== 'AWAITING_COMMIT_CHOICE') {
+        if (!this.#isParallelTurnActive(ws.id, st)) {
           st.phase = isAfterRevert ? 'AWAITING_REVERT_JENKINS_CHOICE' : 'AWAITING_OK_OR_REVERT';
         }
         st.lastError = err.message;
@@ -6681,6 +6949,10 @@ export class BotController {
         });
       })
     );
+
+    if (!isAfterRevert && !this.#isParallelTurnActive(ws.id, st) && st.messageQueue && st.messageQueue.length > 0) {
+      await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'parallel_jenkins' });
+    }
   }
 
   async #executeJenkinsBuilds(chatId, ws, st, deployTargets, isAfterRevert, progressMsgId) {
@@ -6810,10 +7082,7 @@ export class BotController {
       st.lastError = failedBuild.errorLog;
       await this.configStore.saveState();
 
-      const isParallelAgentActive =
-        st.phase === 'RUNNING_AGENT' ||
-        st.phase === 'AWAITING_COMMIT_CHOICE' ||
-        this.runtime.get(ws.id)?.abortAgent;
+      const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
         await this.telegram.sendMessage({
@@ -6880,10 +7149,7 @@ export class BotController {
       await this.configStore.saveState();
 
       const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
-      const isParallelAgentActive =
-        st.phase === 'RUNNING_AGENT' ||
-        st.phase === 'AWAITING_COMMIT_CHOICE' ||
-        this.runtime.get(ws.id)?.abortAgent;
+      const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
         await this.telegram.sendMessage({
@@ -6940,10 +7206,7 @@ export class BotController {
         : `⚙️ <b>CLI Commands:</b>\n${cmdSummary}`;
     }
 
-    const isParallelAgentActive =
-      st.phase === 'RUNNING_AGENT' ||
-      st.phase === 'AWAITING_COMMIT_CHOICE' ||
-      this.runtime.get(ws.id)?.abortAgent;
+    const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
     if (isAfterRevert) {
       if (targetTurn) {
@@ -6989,6 +7252,7 @@ export class BotController {
 
     if (isParallelAgentActive) {
       if (targetTurn && targetTurn !== st.activeTurn) {
+        this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
         this.#recordHistory(st, {
           id: targetTurn.id,
           createdAt: targetTurn.createdAt,
@@ -7025,11 +7289,6 @@ export class BotController {
 
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
-
-    st.phase = 'AWAITING_OK_OR_REVERT';
-    st.lastError = null;
-    await this.configStore.saveState();
-
     const hasProd = this.hasWorkspaceProdDeploy(liveWs);
     const deployHeading = hasProd
       ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
@@ -7038,6 +7297,39 @@ export class BotController {
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
+
+    if (!hasProd && st.messageQueue && st.messageQueue.length > 0) {
+      if (targetTurn) {
+        this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
+        this.#recordHistory(st, {
+          id: targetTurn.id,
+          createdAt: targetTurn.createdAt,
+          finishedAt: this.nowProvider().toISOString(),
+          prompt: targetTurn.prompt,
+          user: targetTurn.user || 'User',
+          commits: targetTurn.commits,
+          builds: results,
+          outcome: 'DEPLOYED_IN_PARALLEL'
+        });
+      }
+      st.deployingTurn = null;
+      st.activeTurn = null;
+      st.accumulatedCommits = [];
+      st.lastError = null;
+      st.phase = 'IDLE';
+      await this.configStore.saveState();
+
+      await this.telegram.sendMessage({
+        chatId,
+        text: `${deployHeading}\n\n${buildSummary}${liveLinkLine}`
+      });
+      await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
+      return;
+    }
+
+    st.phase = 'AWAITING_OK_OR_REVERT';
+    st.lastError = null;
+    await this.configStore.saveState();
 
     if (liveWs.autoApproveCommits) {
       if (hasProd) {
@@ -7085,10 +7377,7 @@ export class BotController {
       await this.configStore.saveState();
 
       const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
-      const isParallelAgentActive =
-        st.phase === 'RUNNING_AGENT' ||
-        st.phase === 'AWAITING_COMMIT_CHOICE' ||
-        this.runtime.get(ws.id)?.abortAgent;
+      const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
         await this.telegram.sendMessage({
@@ -7133,10 +7422,7 @@ export class BotController {
         .map((c) => `• <b>${escapeHtml(c.repoName)}</b>: <code>${escapeHtml(c.command)}</code> ✅`)
         .join('\n');
 
-    const isParallelAgentActive =
-      st.phase === 'RUNNING_AGENT' ||
-      st.phase === 'AWAITING_COMMIT_CHOICE' ||
-      this.runtime.get(ws.id)?.abortAgent;
+    const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
     if (isAfterRevert) {
       if (targetTurn) {
@@ -7171,21 +7457,76 @@ export class BotController {
             : `<b>${escapeHtml(wsLabel)}</b> is restored and ready for your next message!`),
         replyMarkup: isParallelAgentActive ? undefined : MAIN_REPLY_KEYBOARD
       });
+
+      if (!isParallelAgentActive && st.messageQueue && st.messageQueue.length > 0) {
+        await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'confirmed' });
+      }
       return;
     }
 
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
-
-    st.phase = 'AWAITING_OK_OR_REVERT';
-    st.lastError = null;
-    await this.configStore.saveState();
-
     const hasProd = this.hasWorkspaceProdDeploy(liveWs);
     const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
+
+    if (isParallelAgentActive) {
+      if (targetTurn && targetTurn !== st.activeTurn) {
+        this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
+        this.#recordHistory(st, {
+          id: targetTurn.id,
+          createdAt: targetTurn.createdAt,
+          finishedAt: this.nowProvider().toISOString(),
+          prompt: targetTurn.prompt,
+          user: targetTurn.user || 'User',
+          commits: targetTurn.commits,
+          outcome: 'DEPLOYED_IN_PARALLEL'
+        });
+        st.deployingTurn = null;
+      }
+      await this.configStore.saveState();
+      await this.telegram.sendMessage({
+        chatId,
+        text:
+          `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}\n\n` +
+          `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
+      });
+      return;
+    }
+
+    if (!hasProd && st.messageQueue && st.messageQueue.length > 0) {
+      if (targetTurn) {
+        this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
+        this.#recordHistory(st, {
+          id: targetTurn.id,
+          createdAt: targetTurn.createdAt,
+          finishedAt: this.nowProvider().toISOString(),
+          prompt: targetTurn.prompt,
+          user: targetTurn.user || 'User',
+          commits: targetTurn.commits,
+          outcome: 'DEPLOYED_IN_PARALLEL'
+        });
+      }
+      st.deployingTurn = null;
+      st.activeTurn = null;
+      st.accumulatedCommits = [];
+      st.lastError = null;
+      st.phase = 'IDLE';
+      await this.configStore.saveState();
+
+      await this.telegram.sendMessage({
+        chatId,
+        text: `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}`
+      });
+      await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
+      return;
+    }
+
+    st.phase = 'AWAITING_OK_OR_REVERT';
+    st.lastError = null;
+    await this.configStore.saveState();
 
     if (liveWs.autoApproveCommits) {
       if (hasProd) {
@@ -7318,16 +7659,6 @@ export class BotController {
       return;
     }
 
-    if (st.lastError && (!st.activeTurn?.prodBuilds || st.activeTurn.prodBuilds.length === 0)) {
-      await this.sendJenkinsFailurePrompt(chatId, ws, st.activeTurn?.lastFailedBuild || {
-        jobName: st.activeTurn?.lastFailedJob || '',
-        buildNumber: st.activeTurn?.lastFailedBuildNumber,
-        result: 'FAILURE',
-        errorLog: st.lastError
-      });
-      return;
-    }
-
     if (st.activeTurn) {
       this.#recordHistory(st, {
         id: st.activeTurn.id,
@@ -7414,7 +7745,7 @@ export class BotController {
       this.#trackAsync(
         this.#executeProdCliOnly(chatId, ws, st, prodCmdRepos, progressMsg?.message_id).catch(async (err) => {
           st.runningJenkins = null;
-          if (st.phase !== 'RUNNING_AGENT' && st.phase !== 'AWAITING_COMMIT_CHOICE') {
+          if (!this.#isParallelTurnActive(ws.id, st)) {
             st.phase = 'AWAITING_OK_OR_REVERT';
           }
           st.lastError = err.message;
@@ -7425,6 +7756,9 @@ export class BotController {
           });
         })
       );
+      if (!this.#isParallelTurnActive(ws.id, st) && st.messageQueue && st.messageQueue.length > 0) {
+        await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'parallel_jenkins' });
+      }
       return;
     }
 
@@ -7468,7 +7802,7 @@ export class BotController {
         progressMsg?.message_id
       ).catch(async (err) => {
         st.runningJenkins = null;
-        if (st.phase !== 'RUNNING_AGENT' && st.phase !== 'AWAITING_COMMIT_CHOICE') {
+        if (!this.#isParallelTurnActive(ws.id, st)) {
           st.phase = 'AWAITING_OK_OR_REVERT';
         }
         st.lastError = err.message;
@@ -7479,6 +7813,10 @@ export class BotController {
         });
       })
     );
+
+    if (!this.#isParallelTurnActive(ws.id, st) && st.messageQueue && st.messageQueue.length > 0) {
+      await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'parallel_jenkins' });
+    }
   }
 
   async #executeProdJenkinsBuilds(chatId, ws, st, prodTargets, progressMsgId) {
@@ -7583,10 +7921,7 @@ export class BotController {
       targetTurn.prodBuilds = results;
     }
 
-    const isParallelAgentActive =
-      st.phase === 'RUNNING_AGENT' ||
-      st.phase === 'AWAITING_COMMIT_CHOICE' ||
-      this.runtime.get(ws.id)?.abortAgent;
+    const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
     if (failedBuild) {
       const logSnippet = truncateText(failedBuild.errorLog || 'No console output available.', 2600);
@@ -7707,6 +8042,7 @@ export class BotController {
     }
 
     if (targetTurn && targetTurn !== st.activeTurn) {
+      this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
       this.#recordHistory(st, {
         id: targetTurn.id,
         createdAt: targetTurn.createdAt,
@@ -7792,10 +8128,7 @@ export class BotController {
 
     st.runningJenkins = null;
 
-    const isParallelAgentActive =
-      st.phase === 'RUNNING_AGENT' ||
-      st.phase === 'AWAITING_COMMIT_CHOICE' ||
-      this.runtime.get(ws.id)?.abortAgent;
+    const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
     if (failedCmd) {
       const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
