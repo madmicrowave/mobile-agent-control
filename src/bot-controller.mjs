@@ -610,10 +610,10 @@ export class BotController {
   }
 
   /**
-   * Resolves the configured Live and Staging URLs for display in workspace summary cards.
+   * Resolves the configured Production and Staging URLs for display in workspace summary cards.
    * - In `multi` environment mode (or when explicit production URL is configured alongside `liveUrl`),
-   *   `prodLiveUrl` is Live and `liveUrl` is Staging.
-   * - In `single` environment mode, `liveUrl` is Live.
+   *   `prodLiveUrl` is Production URL and `liveUrl` is Staging URL.
+   * - In `single` environment mode, `liveUrl` is Staging URL.
    */
   resolveWorkspaceDisplayUrls(ws) {
     if (!ws) return { liveUrl: '', stagingUrl: '' };
@@ -682,7 +682,7 @@ export class BotController {
 
   /**
    * Formats one or more URLs into a multi-line bulleted Telegram HTML block:
-   *   🌐 Live:
+   *   🌐 Production URL:
    *    - https://example.com
    *    - https://app.example.com
    */
@@ -5075,7 +5075,7 @@ export class BotController {
     if (isMultiEnv) {
       const liveParts = [];
       if (liveUrl) {
-        liveParts.push(this.formatTelegramLinkSection('🌐 Live', liveUrl));
+        liveParts.push(this.formatTelegramLinkSection('🌐 Production URL', liveUrl));
       }
       if (shortProdSummary) {
         liveParts.push(`🏁 Prod (${prodJobs.length}): <code>${escapeHtml(shortProdSummary)}</code>`);
@@ -5090,7 +5090,7 @@ export class BotController {
 
       const stagingParts = [];
       if (stagingUrl) {
-        stagingParts.push(this.formatTelegramLinkSection('🧪 Staging', stagingUrl));
+        stagingParts.push(this.formatTelegramLinkSection('🌐 Staging URL', stagingUrl));
       }
       if (shortJobsSummary) {
         stagingParts.push(`🚀 Staging (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
@@ -5103,9 +5103,35 @@ export class BotController {
         infoSections.push(stagingParts.filter(Boolean).join('\n'));
       }
     } else {
+      const hasExplicitProdUrl = Boolean(
+        String(
+          freshWs.prodLiveUrl ||
+          freshWs.prodUrl ||
+          freshWs.productionUrl ||
+          freshWs.productionLiveUrl ||
+          freshWs.prod_live_url ||
+          freshWs.liveProdUrl ||
+          ''
+        ).trim() ||
+          (Array.isArray(freshWs.repos) &&
+            freshWs.repos.some((r) =>
+              Boolean(
+                String(
+                  r?.prodLiveUrl ||
+                  r?.prodUrl ||
+                  r?.productionUrl ||
+                  r?.productionLiveUrl ||
+                  r?.prod_live_url ||
+                  r?.liveProdUrl ||
+                  ''
+                ).trim()
+              )
+            ))
+      );
+      const singleUrlTitle = hasExplicitProdUrl ? '🌐 Production URL' : '🌐 Staging URL';
       const liveParts = [];
       if (liveUrl) {
-        liveParts.push(this.formatTelegramLinkSection('🌐 Live', liveUrl));
+        liveParts.push(this.formatTelegramLinkSection(singleUrlTitle, liveUrl));
       }
       if (shortJobsSummary) {
         liveParts.push(`🚀 Jenkins (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
@@ -5119,7 +5145,7 @@ export class BotController {
       }
 
       if (stagingUrl) {
-        const stgBlock = this.formatTelegramLinkSection('🧪 Staging', stagingUrl);
+        const stgBlock = this.formatTelegramLinkSection('🌐 Staging URL', stagingUrl);
         if (stgBlock) infoSections.push(stgBlock);
       }
     }
@@ -7606,7 +7632,7 @@ export class BotController {
       const deployHeading = hasProd
         ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
         : '✅ <b>Jenkins Deploy Succeeded!</b>';
-      const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
+      const liveLinkTitle = '🌐 Staging URL';
       const stagingUrl = this.resolveWorkspaceStagingLiveUrl(parallelLiveWs, st, targetTurn);
       const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
       const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
@@ -7626,7 +7652,7 @@ export class BotController {
     const deployHeading = hasProd
       ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
       : '✅ <b>Jenkins Deploy Succeeded!</b>';
-    const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
+    const liveLinkTitle = '🌐 Staging URL';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
@@ -7800,7 +7826,7 @@ export class BotController {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
     const hasProd = this.hasWorkspaceProdDeploy(liveWs);
-    const liveLinkTitle = hasProd ? '🌐 Staging Live' : '🌐 Live';
+    const liveLinkTitle = '🌐 Staging URL';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
@@ -8393,7 +8419,7 @@ export class BotController {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
     const prodUrl = this.resolveWorkspaceProductionLiveUrl(liveWs, st, targetTurn);
-    const prodLiveBlock = this.formatTelegramLinkSection('🌐 Production Live', prodUrl);
+    const prodLiveBlock = this.formatTelegramLinkSection('🌐 Production URL', prodUrl);
     const prodLiveLinkLine = prodLiveBlock ? `\n\n${prodLiveBlock}` : '';
 
     if (isParallelAgentActive) {
@@ -8527,7 +8553,7 @@ export class BotController {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
     const prodUrl = this.resolveWorkspaceProductionLiveUrl(liveWs, st, targetTurn);
-    const prodLiveBlock = this.formatTelegramLinkSection('🌐 Production Live', prodUrl);
+    const prodLiveBlock = this.formatTelegramLinkSection('🌐 Production URL', prodUrl);
     const prodLiveLinkLine = prodLiveBlock ? `\n\n${prodLiveBlock}` : '';
 
     if (isParallelAgentActive) {
