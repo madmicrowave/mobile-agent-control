@@ -709,8 +709,9 @@ export function buildAgyArgs({
   }
 
   const resolvedModel = resolveEffectiveModelAndLevel({ model, modelLevel });
+  let agyModel = '';
   if (resolvedModel.modelId) {
-    let agyModel = resolvedModel.modelId;
+    agyModel = resolvedModel.modelId;
     if (agyModel.startsWith('google-cloud-code')) {
       const tier = resolvedModel.effort || 'high';
       agyModel = `gemini-3.8-flash-${tier}`;
@@ -719,7 +720,11 @@ export function buildAgyArgs({
     }
     args.push('--model', agyModel);
   }
-  if (resolvedModel.effort) {
+  const modelAlreadyEncodesEffort =
+    Boolean(agyModel) &&
+    (/-(?:low|medium|high|xhigh|max|argon|neon)$/i.test(agyModel) ||
+      agyModel.toLowerCase() === 'gemini-pro-orchestrator');
+  if (resolvedModel.effort && !modelAlreadyEncodesEffort) {
     args.push('--effort', resolvedModel.effort);
   }
 

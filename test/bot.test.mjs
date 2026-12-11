@@ -567,12 +567,40 @@ describe('Unit Helpers & Interactive Setup Wizard', () => {
     assert.ok(args.includes('conv-abc'));
     assert.ok(args.includes('--model'));
     assert.ok(args.includes('gemini-3.8-flash-high'));
-    assert.ok(args.includes('--effort'));
-    assert.ok(args.includes('high'));
+    assert.ok(!args.includes('--effort'));
     assert.ok(args.includes('/tmp/bot-uploads'));
     assert.ok(args.includes('/tmp/shared-lib'));
     assert.match(args[1], /Attached User Photo\(s\)/);
     assert.match(args[1], /\/tmp\/bot-uploads\/shot1\.jpg/);
+
+    // Tier-suffixed and Orchestrator models omit --effort since agy encodes effort in the model ID
+    const carbonArgs = buildAgyArgs({
+      prompt: 'Fix bug',
+      model: 'gemini-4-carbon',
+      modelLevel: 'medium'
+    });
+    assert.ok(carbonArgs.includes('--model'));
+    assert.ok(carbonArgs.includes('gemini-4-carbon-medium'));
+    assert.ok(!carbonArgs.includes('--effort'));
+
+    const orchArgs = buildAgyArgs({
+      prompt: 'Plan task',
+      model: 'gemini-pro-orchestrator',
+      modelLevel: 'medium'
+    });
+    assert.ok(orchArgs.includes('--model'));
+    assert.ok(orchArgs.includes('gemini-pro-orchestrator'));
+    assert.ok(!orchArgs.includes('--effort'));
+
+    // Default model (no --model flag) still forwards --effort when specified
+    const defaultArgs = buildAgyArgs({
+      prompt: 'Quick check',
+      model: 'default',
+      modelLevel: 'high'
+    });
+    assert.ok(!defaultArgs.includes('--model'));
+    assert.ok(defaultArgs.includes('--effort'));
+    assert.ok(defaultArgs.includes('high'));
 
     // Timeout normalization: defaults to 45m0s (45 min), min non-zero 5 min in settings, 0 = unlimited ('0s'), uncapped above 30m
     assert.equal(DEFAULT_AGENT_TIMEOUT_MINUTES, 45);
