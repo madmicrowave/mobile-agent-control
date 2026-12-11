@@ -925,6 +925,16 @@ private func testGitRemoteWebURLAndMultiJobMapping() throws {
     expect(repo.prodCommand == "bash deploy_prod.sh --arg=prod", "Prod command set")
     expect(repo.noOrigin == true, "noOrigin flag set to true")
 
+    let cliOnlyRepo = MACRepo(
+        name: "jenkins",
+        path: "/Users/test/code/jenkins-config",
+        stagingCommand: "bash sync_staging.sh",
+        prodCommand: "bash sync_prod.sh",
+        noOrigin: true
+    )
+    expect(cliOnlyRepo.jenkinsJobs.isEmpty, "CLI-only repo has no Jenkins jobs")
+    expect(cliOnlyRepo.deployEnabled == true, "CLI-only noOrigin repo auto-enables deployEnabled when CLI commands are present")
+
     // Test JSON roundtrip
     let encoder = JSONEncoder()
     let data = try encoder.encode(repo)

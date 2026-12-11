@@ -380,7 +380,9 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         self.prodJenkinsJobs = resolvedProd
         self.prodJenkinsJob = !prodJenkinsJob.isEmpty ? prodJenkinsJob : resolvedProd.joined(separator: ", ")
 
-        self.deployEnabled = deployEnabled || !resolvedStaging.isEmpty
+        let hasCmd = !stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.deployEnabled = deployEnabled || !resolvedStaging.isEmpty || !resolvedProd.isEmpty || hasCmd
     }
 
     enum CodingKeys: String, CodingKey {
@@ -444,7 +446,9 @@ public struct MACRepo: Identifiable, Codable, Equatable {
         self.prodJenkinsJobs = resolvedProd
         self.prodJenkinsJob = !decodedProd.isEmpty ? decodedProd : resolvedProd.joined(separator: ", ")
 
-        self.deployEnabled = try c.decodeIfPresent(Bool.self, forKey: .deployEnabled) ?? (!self.jenkinsJob.isEmpty || !self.jenkinsJobs.isEmpty)
+        let hasDecodedCmd = !self.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !self.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.deployEnabled = try c.decodeIfPresent(Bool.self, forKey: .deployEnabled) ?? (!self.jenkinsJob.isEmpty || !self.jenkinsJobs.isEmpty || !self.prodJenkinsJobs.isEmpty || hasDecodedCmd)
     }
 
     public func encode(to encoder: Encoder) throws {

@@ -325,6 +325,9 @@ async function startMockJenkinsServer() {
       };
       builds.set(`${jobName}:${buildNumber}`, record);
       state.triggeredBuilds.push(record);
+      if (typeof state.onBuildTriggered === 'function') {
+        state.onBuildTriggered(record);
+      }
 
       res.writeHead(201, {
         Location: `http://127.0.0.1:8080/queue/item/${buildNumber}/`
@@ -391,6 +394,9 @@ async function startMockJenkinsServer() {
     triggeredBuilds: state.triggeredBuilds,
     setNextOutcome(result, consoleText) {
       state.nextOutcome = { result, consoleText };
+    },
+    setOnBuildTriggered(fn) {
+      state.onBuildTriggered = fn;
     },
     close: () => new Promise((resolve) => server.close(resolve))
   };
@@ -3996,6 +4002,141 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await fsp.rm(prodMarker, { force: true });
     gateRepo.stagingCommand = '';
     gateRepo.prodCommand = '';
+  });
+
+  it('executes CLI commands from a noOrigin repo with no Jenkins jobs strictly BEFORE workspace Jenkins jobs in both Staging and Production', async () => {
+    const st = configStore.getWorkspaceState('payments');
+    st.phase = 'IDLE';
+    st.messageQueue = [];
+    st.activeTurn = null;
+    st.accumulatedCommits = [];
+    st.runningJenkins = null;
+    await configStore.saveState();
+
+    const ws = configStore.config.workspaces.find((w) => w.id === 'payments');
+    const backofficeRepo = ws.repos.find((r) => r.name === 'payments_backoffice');
+    const gateRepo = ws.repos.find((r) => r.name === 'payments_gate');
+    assert.ok(backofficeRepo && gateRepo);
+
+    const prevEnvMode = ws.environmentMode;
+    const prevWsJobs = [...(ws.jenkinsJobs || [])];
+    const prevProdJobs = ws.prodJenkinsJobs;
+    const prevGateProdJob = gateRepo.prodJenkinsJob;
+    const prevBoJob = backofficeRepo.jenkinsJob;
+    const prevBoJobs = backofficeRepo.jenkinsJobs;
+    const prevBoProdJob = backofficeRepo.prodJenkinsJob;
+    const prevBoNoOrigin = backofficeRepo.noOrigin;
+    const prevBoDeploy = backofficeRepo.deployEnabled;
+
+    const markerDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-cli-order-'));
+    const stgSyncFile = path.join(markerDir, 'synced_staging_env.marker');
+    const prodSyncFile = path.join(markerDir, 'synced_prod_env.marker');
+
+    // Configure backofficeRepo to mimic the `jenkins` config repo:
+    // noOrigin: true, NO Jenkins jobs mapped, but HAS staging & prod CLI commands
+    ws.environmentMode = 'multi';
+    ws.jenkinsJobs = ['Prod/payments/payments.example.com-GATE'];
+    ws.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
+    gateRepo.prodJenkinsJob = 'HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE';
+    backofficeRepo.noOrigin = true;
+    backofficeRepo.jenkinsJob = '';
+    backofficeRepo.jenkinsJobs = [];
+    backofficeRepo.prodJenkinsJob = '';
+    backofficeRepo.deployEnabled = true;
+    backofficeRepo.stagingCommand = `echo "stg-env-ready" > "${stgSyncFile}"`;
+    backofficeRepo.prodCommand = `echo "prod-env-ready" > "${prodSyncFile}"`;
+    await configStore.saveConfig();
+
+    const markerStateWhenJenkinsTriggered = [];
+    mockJenkins.setOnBuildTriggered((rec) => {
+      markerStateWhenJenkinsTriggered.push({
+        jobName: rec.jobName,
+        stgSyncedBeforeBuild: fs.existsSync(stgSyncFile),
+        prodSyncedBeforeBuild: fs.existsSync(prodSyncFile)
+      });
+    });
+
+    try {
+      await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      await controller.handleUpdate(makeCallback('chat:new:payments'));
+
+      // 1) Modify ONLY the noOrigin CLI-only repo -> must offer CLI command AND Cmd + workspace Jenkins jobs
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(backofficeRepo.path, 'ai_portfolio.env'), 'PORT=8080\n');
+        return { conversationId: 'conv-noorigin-cli-before-jnk', response: 'Updated .env in local config repo' };
+      };
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('Update .env in config repo'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_COMMIT_CHOICE');
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+
+      // Must NOT say "No Jenkins job is mapped" — must prompt to run staging command (with option to also run workspace Jenkins jobs!)
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
+      const jnkPrompt = mockTg.lastSent();
+      assert.match(jnkPrompt.text, /Run staging deploy command\?/);
+      const jnkCbs = jnkPrompt.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+      assert.ok(jnkCbs.includes('jnk:yes:payments'));
+      assert.ok(jnkCbs.includes('jnk:all:payments'), 'Expected option to run CLI command + all workspace Jenkins jobs');
+
+      // Click `jnk:all:payments` -> must execute stagingCommand FIRST, BEFORE Jenkins build triggers!
+      mockJenkins.triggeredBuilds.length = 0;
+      markerStateWhenJenkinsTriggered.length = 0;
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('jnk:all:payments'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(markerStateWhenJenkinsTriggered.length, 1);
+      assert.equal(
+        markerStateWhenJenkinsTriggered[0].stgSyncedBeforeBuild,
+        true,
+        'Staging CLI command must finish BEFORE Staging Jenkins job is triggered'
+      );
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
+
+      // Click `ok:prod:payments` -> must execute prodCommand FIRST, BEFORE Production Jenkins build triggers!
+      mockJenkins.triggeredBuilds.length = 0;
+      markerStateWhenJenkinsTriggered.length = 0;
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('ok:prod:payments'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(markerStateWhenJenkinsTriggered.length, 1);
+      assert.equal(
+        markerStateWhenJenkinsTriggered[0].jobName,
+        'HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'
+      );
+      assert.equal(
+        markerStateWhenJenkinsTriggered[0].prodSyncedBeforeBuild,
+        true,
+        'Production CLI command must finish BEFORE Production Jenkins job is triggered'
+      );
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
+    } finally {
+      mockJenkins.setOnBuildTriggered(null);
+      ws.environmentMode = prevEnvMode;
+      ws.jenkinsJobs = prevWsJobs;
+      ws.prodJenkinsJobs = prevProdJobs;
+      gateRepo.prodJenkinsJob = prevGateProdJob;
+      backofficeRepo.jenkinsJob = prevBoJob;
+      backofficeRepo.jenkinsJobs = prevBoJobs;
+      backofficeRepo.prodJenkinsJob = prevBoProdJob;
+      backofficeRepo.noOrigin = prevBoNoOrigin;
+      backofficeRepo.deployEnabled = prevBoDeploy;
+      backofficeRepo.stagingCommand = '';
+      backofficeRepo.prodCommand = '';
+      st.phase = 'IDLE';
+      st.activeTurn = null;
+      st.accumulatedCommits = [];
+      st.runningJenkins = null;
+      await configStore.saveConfig();
+      await configStore.saveState();
+      await fsp.rm(markerDir, { recursive: true, force: true });
+    }
   });
 
   it('skips repository CLI commands when Deploy checkbox is unchecked (deployEnabled: false)', async () => {

@@ -4058,7 +4058,7 @@ private struct WorkspaceEditorFormView: View {
                                                                 Button {
                                                                     repo.jenkinsJobs.removeAll(where: { $0 == job })
                                                                     repo.jenkinsJob = repo.jenkinsJobs.joined(separator: ", ")
-                                                                    if repo.jenkinsJobs.isEmpty && repo.prodJenkinsJobs.isEmpty {
+                                                                    if repo.jenkinsJobs.isEmpty && repo.prodJenkinsJobs.isEmpty && !repoHasNonJenkinsDeploy(repo) {
                                                                         repo.deployEnabled = false
                                                                     }
                                                                 } label: {
@@ -4162,6 +4162,9 @@ private struct WorkspaceEditorFormView: View {
                                                                     Button {
                                                                         repo.prodJenkinsJobs.removeAll(where: { $0 == job })
                                                                         repo.prodJenkinsJob = repo.prodJenkinsJobs.joined(separator: ", ")
+                                                                        if repo.jenkinsJobs.isEmpty && repo.prodJenkinsJobs.isEmpty && !repoHasNonJenkinsDeploy(repo) {
+                                                                            repo.deployEnabled = false
+                                                                        }
                                                                     } label: {
                                                                         Image(systemName: "xmark.circle.fill")
                                                                             .font(.system(size: 11))
@@ -4353,9 +4356,8 @@ private struct WorkspaceEditorFormView: View {
                                                     TextField("bash some_script.sh --arg=ooo", text: $repo.stagingCommand)
                                                         .textFieldStyle(.roundedBorder)
                                                         .font(.system(size: 11, design: .monospaced))
-                                                        .onChange(of: repo.stagingCommand) { oldVal, val in
-                                                            if oldVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                                                                !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                        .onChange(of: repo.stagingCommand) { _, val in
+                                                            if !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                                                                 !repo.deployEnabled {
                                                                 repo.deployEnabled = true
                                                             }
@@ -4377,9 +4379,8 @@ private struct WorkspaceEditorFormView: View {
                                                     TextField("bash deploy_prod.sh --arg=ooo", text: $repo.prodCommand)
                                                         .textFieldStyle(.roundedBorder)
                                                         .font(.system(size: 11, design: .monospaced))
-                                                        .onChange(of: repo.prodCommand) { oldVal, val in
-                                                            if oldVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                                                                !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                        .onChange(of: repo.prodCommand) { _, val in
+                                                            if !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                                                                 !repo.deployEnabled {
                                                                 repo.deployEnabled = true
                                                             }
@@ -4387,7 +4388,7 @@ private struct WorkspaceEditorFormView: View {
                                                         }
                                                 }
 
-                                                Text("Executed inside repository folder after CI deploy or directly when no CI is mapped.")
+                                                Text("Executed inside repository folder before CI deploy, or directly when no CI job is mapped.")
                                                     .font(.system(size: 10))
                                                     .foregroundColor(.secondary)
                                             }
@@ -4646,10 +4647,19 @@ private struct WorkspaceEditorFormView: View {
         return MACPathUtils.sanitizeJobList(draft.prodJenkinsJobs)
     }
 
+    private func repoHasNonJenkinsDeploy(_ repo: MACRepo) -> Bool {
+        return !repo.githubWorkflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !repo.prodGithubWorkflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !repo.gcpTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !repo.prodGcpTrigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !repo.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func toggleRepoStagingJob(repo: inout MACRepo, job: String) {
         if let idx = repo.jenkinsJobs.firstIndex(of: job) {
             repo.jenkinsJobs.remove(at: idx)
-            if repo.jenkinsJobs.isEmpty && repo.prodJenkinsJobs.isEmpty {
+            if repo.jenkinsJobs.isEmpty && repo.prodJenkinsJobs.isEmpty && !repoHasNonJenkinsDeploy(repo) {
                 repo.deployEnabled = false
             }
         } else {
@@ -4665,6 +4675,9 @@ private struct WorkspaceEditorFormView: View {
     private func toggleRepoProdJob(repo: inout MACRepo, job: String) {
         if let idx = repo.prodJenkinsJobs.firstIndex(of: job) {
             repo.prodJenkinsJobs.remove(at: idx)
+            if repo.jenkinsJobs.isEmpty && repo.prodJenkinsJobs.isEmpty && !repoHasNonJenkinsDeploy(repo) {
+                repo.deployEnabled = false
+            }
         } else {
             repo.prodJenkinsJobs.append(job)
             if !repo.deployEnabled {

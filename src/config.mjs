@@ -576,6 +576,18 @@ export class ConfigStore {
         r.prodGcpTrigger = String(r.prodGcpTrigger || '').trim();
         r.stagingCommand = String(r.stagingCommand || '').trim();
         r.prodCommand = String(r.prodCommand || '').trim();
+        if (typeof r.deployEnabled !== 'boolean') {
+          r.deployEnabled = Boolean(
+            r.jenkinsJob ||
+              r.prodJenkinsJob ||
+              r.githubWorkflow ||
+              r.prodGithubWorkflow ||
+              r.gcpTrigger ||
+              r.prodGcpTrigger ||
+              r.stagingCommand ||
+              r.prodCommand
+          );
+        }
         r.liveUrl = String(r.liveUrl || r.stagingUrl || r.stagingLiveUrl || '').trim();
         r.prodLiveUrl = String(
           r.prodLiveUrl ||
