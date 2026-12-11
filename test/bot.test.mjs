@@ -3690,14 +3690,28 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const queueBtn = queuePromptMsg.reply_markup?.inline_keyboard?.flat()?.find((b) => b.text.includes('Queue Message'));
     assert.ok(queueBtn, 'Must provide [ 📥 Queue Message ] button when Jenkins is running');
 
-    // 3) User clicks "Queue Message"
+    // 3) User clicks "Queue Message" (starts immediately in parallel with Jenkins)
     mockTg.clearSent();
+    mockTg.deletedMessages.length = 0;
     await controller.handleUpdate(makeCallback(queueBtn.callback_data, queuePromptMsg.message_id));
     await controller.waitForBackgroundTasks();
 
-    // Verify message was updated to show parallel execution
-    const queuedEdited = mockTg.lastSentOrEdited();
-    assert.match(queuedEdited.text, /Triggered Antigravity agent in parallel with Jenkins deployment/);
+    // Must remove the clicked Queue Message prompt and send a SINGLE combined message (no duplicate working card!)
+    assert.ok(
+      mockTg.deletedMessages.some((d) => d.messageId === queuePromptMsg.message_id),
+      'Must delete Queue Message prompt when starting immediately in parallel'
+    );
+    const parallelWorkingMsgs = mockTg.sentMessages.filter((m) =>
+      /Antigravity working…/.test(m.text)
+    );
+    assert.equal(parallelWorkingMsgs.length, 1, 'Must send exactly one combined working message');
+    assert.match(parallelWorkingMsgs[0].text, /Triggered Antigravity agent in parallel with Jenkins deployment/);
+    assert.match(parallelWorkingMsgs[0].text, /Queued Request \(#1\)/);
+    assert.equal(parallelWorkingMsgs[0].reply_to_message_id, userMsg.message.message_id);
+    assert.ok(
+      !mockTg.editedMessages.some((e) => /Message queued \(#1\)/.test(e.text)),
+      'Must NOT leave a separate "Message queued (#1)" message in chat'
+    );
 
     // Verify the parallel agent executed and prompt was received!
     assert.equal(parallelAgentStarted, true);
@@ -5655,12 +5669,27 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Tap Okay FIRST (workspace becomes IDLE), then tap Queue Message!
     await controller.handleUpdate(makeCallback('ok:yes:payments'));
     assert.equal(st.phase, 'IDLE');
+    mockTg.clearSent();
+    mockTg.deletedMessages.length = 0;
     await controller.handleUpdate(makeCallback(raceQueueBtn.callback_data, raceQueueCard.message_id));
     await controller.waitForBackgroundTasks();
 
     assert.equal(executedRuns.length, 2, 'Tapping Queue Message after Okay must start immediately instead of deadlocking');
     assert.equal(executedRuns[1].prompt, 'Run me even if Okay was tapped before Queue Message');
     assert.equal(st.messageQueue.length, 0);
+    assert.ok(
+      mockTg.deletedMessages.some((d) => d.messageId === raceQueueCard.message_id),
+      'Must delete Queue Message prompt when starting immediately in IDLE'
+    );
+    assert.equal(
+      mockTg.sentMessages.filter((m) => /Antigravity working…/.test(m.text)).length,
+      1,
+      'Must send only one combined working message on immediate queue start'
+    );
+    assert.ok(
+      !mockTg.editedMessages.some((e) => /Starting queued message now/.test(e.text)),
+      'Must NOT leave a duplicate edited queue card when starting immediately'
+    );
 
     // ── Part 2A: Jenkins deploy prompt (AWAITING_JENKINS_CHOICE) -> add message -> Run Jenkins ──
     const deployCommit = {

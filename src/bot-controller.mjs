@@ -2091,6 +2091,8 @@ export class BotController {
       reasonHeader = `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)}.</b>\n\n⏭️ <i>Executing queued message (${queueTag}) next…</i>`;
     } else if (reason === 'confirmed') {
       reasonHeader = `⏭️ <i>Executing queued message (${queueTag}) next…</i>`;
+    } else if (reason === 'immediate') {
+      reasonHeader = `▶️ <b>Starting queued message (${queueTag}) now…</b>`;
     } else if (reason === 'parallel_jenkins') {
       reasonHeader = localCommandPhrase
         ? `🚀 <b>Triggered Antigravity agent in parallel while running ${escapeHtml(localCommandPhrase)} (${queueTag})…</b>`
@@ -2685,7 +2687,12 @@ export class BotController {
     };
   }
 
-  async #executeNextQueuedMessage(chatId, ws, st, { reason = 'skipping_jenkins' } = {}) {
+  async #executeNextQueuedMessage(
+    chatId,
+    ws,
+    st,
+    { reason = 'skipping_jenkins', existingStatusMessageId = null } = {}
+  ) {
     await this.processExternalQueueActions();
     if (!st.messageQueue || st.messageQueue.length === 0) return false;
     const wsLabel = this.getWorkspaceLabel(ws);
@@ -2729,6 +2736,7 @@ export class BotController {
     await this.startAgentTurn(chatId, ws, nextItem.text || '', {
       replyToMessageId: notice.anchorMsgId || null,
       user: nextItem.user || '',
+      existingStatusMessageId,
       queueInfo: {
         queueNumber: notice.queueNum,
         waitingCount,
@@ -3899,7 +3907,7 @@ export class BotController {
         const hasParallelGateTurn = this.#isParallelTurnActive(ws.id, st);
 
         if (isJenkinsRunning && !hasParallelGateTurn) {
-          st.messageQueue.pop();
+          const poppedItem = st.messageQueue.pop();
           if (st.activeTurn && !st.deployingTurn) {
             st.deployingTurn = st.activeTurn;
             this.#removeDeployedCommitsFromAccumulated(st, st.deployingTurn);
@@ -3907,41 +3915,54 @@ export class BotController {
           await this.configStore.saveState();
 
           const waitingCount = Array.isArray(st.messageQueue) ? st.messageQueue.length : 0;
-          const waitingSuffix = typeof waitingCount === 'number' && waitingCount > 0 ? `/${waitingCount} waiting` : '';
-          const queueTag = `#${queuePos}${waitingSuffix}`;
           const isLocalCmd = this.isRunningLocalCommandState(st);
           const localPhrase = isLocalCmd
             ? this.formatLocalRepoCommandPhrase(this.getRunningLocalCommandRepoNames(st, ws))
             : '';
 
-          await this.telegram.editMessageText({
-            chatId,
-            messageId,
-            text:
-              `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
-              `<i>"${escapeHtml(preview)}"</i>\n\n` +
-              (isLocalCmd
-                ? `🚀 <b>Triggered Antigravity agent in parallel while running ${escapeHtml(localPhrase)}.</b>`
-                : `🚀 <b>Triggered Antigravity agent in parallel with Jenkins deployment.</b>`),
-            replyMarkup: {
-              inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
+          // Remove the Queue Message prompt so only a single combined working message exists in chat
+          let deletedPrompt = false;
+          if (chatId && messageId) {
+            try {
+              deletedPrompt = Boolean(await this.telegram.deleteMessage(chatId, messageId));
+            } catch {}
+          }
+
+          const notice = this.#buildQueuedExecutionNotice(
+            wsLabel,
+            {
+              queueNumber: queuePos,
+              text: candidate.text,
+              photos: candidate.photos || [],
+              userMessageId: candidate.userMessageId || null,
+              queueMessageId: !deletedPrompt ? poppedItem?.queueMessageId || messageId : null
+            },
+            {
+              reason: 'parallel_jenkins',
+              chatId,
+              waitingCount,
+              localCommandPhrase: localPhrase
             }
-          });
+          );
+
           this.log(
             'agent',
-            `Message queued for workspace "${wsLabel}" (${queueTag}) running in parallel with ${isLocalCmd ? localPhrase : 'Jenkins'}: ${preview}`,
+            `Message queued for workspace "${wsLabel}" (${notice.queueTag}) running in parallel with ${isLocalCmd ? localPhrase : 'Jenkins'}: ${notice.previewText}`,
             wsLabel
           );
 
           st.pendingPhotos = candidate.photos || [];
           await this.startAgentTurn(chatId, ws, candidate.text || '', {
-            replyToMessageId: candidate.userMessageId || null,
+            replyToMessageId: notice.anchorMsgId || null,
             user: candidate.user || '',
+            existingStatusMessageId: !deletedPrompt && messageId ? messageId : null,
             queueInfo: {
-              queueNumber: queuePos,
+              queueNumber: notice.queueNum,
               waitingCount,
-              queueTag,
-              promptText: preview
+              queueTag: notice.queueTag,
+              promptText: notice.previewText,
+              anchorLink: notice.anchorLink || '',
+              noticeHeader: notice.reasonHeader || ''
             }
           });
           return;
@@ -3949,20 +3970,22 @@ export class BotController {
 
         // If the previous gate step or Jenkins deploy ALREADY finished before/as Queue Message was clicked, execute immediately!
         if (!hasParallelGateTurn && !isJenkinsRunning && (st.phase === 'IDLE' || st.phase === 'SELECT_CHAT')) {
+          let deletedPrompt = false;
           if (chatId && messageId) {
-            await this.telegram
-              .editMessageText({
-                chatId,
-                messageId,
-                text:
-                  `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
-                  `<i>"${escapeHtml(preview)}"</i>\n\n` +
-                  `▶️ <b>Starting queued message now…</b>`,
-                replyMarkup: { inline_keyboard: [] }
-              })
-              .catch(() => {});
+            try {
+              deletedPrompt = Boolean(await this.telegram.deleteMessage(chatId, messageId));
+            } catch {}
           }
-          await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'confirmed' });
+          if (deletedPrompt && st.messageQueue.length > 0) {
+            const lastItem = st.messageQueue[st.messageQueue.length - 1];
+            if (lastItem && lastItem.id === candidateId) {
+              lastItem.queueMessageId = null;
+            }
+          }
+          await this.#executeNextQueuedMessage(chatId, ws, st, {
+            reason: 'immediate',
+            existingStatusMessageId: !deletedPrompt && messageId ? messageId : null
+          });
           return;
         }
 
@@ -4038,24 +4061,26 @@ export class BotController {
           ? (candidate.text.length > 70 ? candidate.text.slice(0, 67) + '…' : candidate.text)
           : (candidate.photos?.length ? `[${candidate.photos.length} file(s)]` : '(Fix)');
 
+        let deletedPrompt = false;
+        if (chatId && messageId) {
+          try {
+            deletedPrompt = Boolean(await this.telegram.deleteMessage(chatId, messageId));
+          } catch {}
+        }
+
         const waitingCount = Array.isArray(st.messageQueue) ? st.messageQueue.length : 0;
-        await this.telegram.editMessageText({
-          chatId,
-          messageId,
-          text:
-            `🔧 <b>Applying fix in ${escapeHtml(wsLabel)}:</b>\n` +
-            `<i>"${escapeHtml(preview)}"</i>\n\n` +
-            (waitingCount > 0
-              ? `<i>Running fix now before ${waitingCount} queued message${waitingCount === 1 ? '' : 's'}. Commit will be requested after fix.</i>`
-              : `<i>Running fix now. Commit will be requested after fix.</i>`),
-          replyMarkup: {
-            inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-          }
-        });
+        const fixNotice =
+          `<i>"${escapeHtml(preview)}"</i>\n` +
+          (waitingCount > 0
+            ? `Running fix now before ${waitingCount} queued message${waitingCount === 1 ? '' : 's'}. Commit will be requested after fix.`
+            : `Running fix now. Commit will be requested after fix.`);
 
         st.pendingPhotos = candidate.photos || [];
         await this.startAgentTurn(chatId, ws, candidate.text || '', {
           isAddFix: true,
+          extraNotice: fixNotice,
+          extraNoticeRawHtml: true,
+          existingStatusMessageId: !deletedPrompt && messageId ? messageId : null,
           replyToMessageId: candidate.userMessageId || null,
           user: candidate.user || ''
         });
@@ -4095,24 +4120,26 @@ export class BotController {
           ? (item.text.length > 70 ? item.text.slice(0, 67) + '…' : item.text)
           : (item.photos?.length ? `[${item.photos.length} file(s)]` : '(Fix)');
 
+        let deletedPrompt = false;
+        if (chatId && messageId) {
+          try {
+            deletedPrompt = Boolean(await this.telegram.deleteMessage(chatId, messageId));
+          } catch {}
+        }
+
         const waitingCount = st.messageQueue.length;
-        await this.telegram.editMessageText({
-          chatId,
-          messageId,
-          text:
-            `🔧 <b>Running queued message as fix in ${escapeHtml(wsLabel)}:</b>\n` +
-            `<i>"${escapeHtml(preview)}"</i>\n\n` +
-            (waitingCount > 0
-              ? `<i>Running fix now before ${waitingCount} queued message${waitingCount === 1 ? '' : 's'}. Commit will be requested after fix.</i>`
-              : `<i>Running fix now. Commit will be requested after fix.</i>`),
-          replyMarkup: {
-            inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-          }
-        });
+        const fixNotice =
+          `<i>"${escapeHtml(preview)}"</i>\n` +
+          (waitingCount > 0
+            ? `Running queued message as fix now before ${waitingCount} queued message${waitingCount === 1 ? '' : 's'}. Commit will be requested after fix.`
+            : `Running queued message as fix now. Commit will be requested after fix.`);
 
         st.pendingPhotos = item.photos || [];
         await this.startAgentTurn(chatId, ws, item.text || '', {
           isAddFix: true,
+          extraNotice: fixNotice,
+          extraNoticeRawHtml: true,
+          existingStatusMessageId: !deletedPrompt && messageId ? messageId : null,
           replyToMessageId: item.userMessageId || null,
           user: item.user || ''
         });
@@ -5615,7 +5642,15 @@ export class BotController {
     chatId,
     ws,
     promptText,
-    { extraNotice = '', isAddFix = false, replyToMessageId = null, queueInfo = null, user = '' } = {}
+    {
+      extraNotice = '',
+      extraNoticeRawHtml = false,
+      isAddFix = false,
+      replyToMessageId = null,
+      queueInfo = null,
+      user = '',
+      existingStatusMessageId = null
+    } = {}
   ) {
     const st = this.configStore.getWorkspaceState(ws.id);
     const allQueuedFiles = [...(st.pendingPhotos || [])];
@@ -5731,31 +5766,54 @@ export class BotController {
       ? `📥 <b>Queued Request (${queueTag}):</b>\n<i>"${escapeHtml(queueInfo.promptText)}"</i>${anchorSnippet}\n\n`
       : '';
 
-    const statusMsg = await this.telegram
-      .sendMessage({
-        chatId,
-        text: isAddFix
-          ? `🔧 <b>Applying fix in ${escapeHtml(wsLabel)}…</b>\n\n` +
-            `🧠 <code>${escapeHtml(modelInfo.displayLabel)}</code>` +
-            `\n<i>Working on requested fixes in the same process…</i>`
-          : noticeHeader +
-            `🤖 Antigravity working…\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            queueSnippet +
-            `🧠 <code>${escapeHtml(modelInfo.displayLabel)}</code>` +
-            (attachedPhotos.length > 0
-              ? `\n📎 Attached ${attachedPhotos.length}/${MAX_FILES_PER_TURN} file(s)`
-              : '') +
-            (combinedNotice ? `\n\n${escapeHtml(combinedNotice)}` : ''),
-        replyMarkup: {
-          inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-        },
-        replyToMessageId: replyToMessageId || undefined
-      })
-      .catch((err) => {
-        this.log('telegram', `Warning sending turn status card: ${err.message || err}`, wsLabel);
-        return null;
-      });
+    const statusText = isAddFix
+      ? `🔧 <b>Applying fix in ${escapeHtml(wsLabel)}…</b>\n\n` +
+        `🧠 <code>${escapeHtml(modelInfo.displayLabel)}</code>` +
+        (combinedNotice
+          ? `\n\n${extraNoticeRawHtml ? combinedNotice : escapeHtml(combinedNotice)}`
+          : `\n<i>Working on requested fixes in the same process…</i>`)
+      : noticeHeader +
+        `🤖 Antigravity working…\n\n` +
+        `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+        queueSnippet +
+        `🧠 <code>${escapeHtml(modelInfo.displayLabel)}</code>` +
+        (attachedPhotos.length > 0
+          ? `\n📎 Attached ${attachedPhotos.length}/${MAX_FILES_PER_TURN} file(s)`
+          : '') +
+        (combinedNotice
+          ? `\n\n${extraNoticeRawHtml ? combinedNotice : escapeHtml(combinedNotice)}`
+          : '');
+    const statusMarkup = {
+      inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
+    };
+
+    let statusMsg = null;
+    if (existingStatusMessageId) {
+      const edited = await this.telegram
+        .editMessageText({
+          chatId,
+          messageId: existingStatusMessageId,
+          text: statusText,
+          replyMarkup: statusMarkup
+        })
+        .catch(() => null);
+      if (edited) {
+        statusMsg = { message_id: existingStatusMessageId };
+      }
+    }
+    if (!statusMsg) {
+      statusMsg = await this.telegram
+        .sendMessage({
+          chatId,
+          text: statusText,
+          replyMarkup: statusMarkup,
+          replyToMessageId: replyToMessageId || undefined
+        })
+        .catch((err) => {
+          this.log('telegram', `Warning sending turn status card: ${err.message || err}`, wsLabel);
+          return null;
+        });
+    }
 
     if (st.activeTurn && statusMsg?.message_id) {
       st.activeTurn.statusMessageId = statusMsg.message_id;
