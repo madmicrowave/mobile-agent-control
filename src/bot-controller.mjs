@@ -610,10 +610,9 @@ export class BotController {
   }
 
   /**
-   * Resolves the configured Production and Staging URLs for display in workspace summary cards.
-   * - In `multi` environment mode (or when explicit production URL is configured alongside `liveUrl`),
-   *   `prodLiveUrl` is Production URL and `liveUrl` is Staging URL.
-   * - In `single` environment mode, `liveUrl` is Staging URL.
+   * Resolves the configured URLs for display in workspace summary cards.
+   * - In multi-level deploy (`Staging -> Production`), `prodLiveUrl` is Production URL and `liveUrl` is Staging URL.
+   * - In single-level deploy or no-deploy (just links), configured URLs are shown under `Live`.
    */
   resolveWorkspaceDisplayUrls(ws) {
     if (!ws) return { liveUrl: '', stagingUrl: '' };
@@ -5049,8 +5048,9 @@ export class BotController {
       return `⚙️ CLI Commands (${repos.length}):\n${lines.join('\n')}`;
     };
 
+    const hasStagingDeploy = allJobs.length > 0 || stagingCmdRepos.length > 0;
     const hasProd = prodJobs.length > 0 || prodCmdRepos.length > 0;
-    const isMultiEnv = hasProd || freshWs.environmentMode === 'multi';
+    const isMultiEnv = hasProd && (hasStagingDeploy || freshWs.environmentMode === 'multi');
     const modelInfo = this.resolveWorkspaceModel(freshWs);
 
     const currentEngine = freshWs.engine || 'agy';
@@ -5073,21 +5073,6 @@ export class BotController {
     ];
 
     if (isMultiEnv) {
-      const liveParts = [];
-      if (liveUrl) {
-        liveParts.push(this.formatTelegramLinkSection('🌐 Production URL', liveUrl));
-      }
-      if (shortProdSummary) {
-        liveParts.push(`🏁 Prod (${prodJobs.length}): <code>${escapeHtml(shortProdSummary)}</code>`);
-      }
-      const prodCliBlock = formatRepoCliBlock(prodCmdRepos, 'prodCommand');
-      if (prodCliBlock) {
-        liveParts.push(prodCliBlock);
-      }
-      if (liveParts.filter(Boolean).length > 0) {
-        infoSections.push(liveParts.filter(Boolean).join('\n'));
-      }
-
       const stagingParts = [];
       if (stagingUrl) {
         stagingParts.push(this.formatTelegramLinkSection('🌐 Staging URL', stagingUrl));
@@ -5102,36 +5087,26 @@ export class BotController {
       if (stagingParts.filter(Boolean).length > 0) {
         infoSections.push(stagingParts.filter(Boolean).join('\n'));
       }
-    } else {
-      const hasExplicitProdUrl = Boolean(
-        String(
-          freshWs.prodLiveUrl ||
-          freshWs.prodUrl ||
-          freshWs.productionUrl ||
-          freshWs.productionLiveUrl ||
-          freshWs.prod_live_url ||
-          freshWs.liveProdUrl ||
-          ''
-        ).trim() ||
-          (Array.isArray(freshWs.repos) &&
-            freshWs.repos.some((r) =>
-              Boolean(
-                String(
-                  r?.prodLiveUrl ||
-                  r?.prodUrl ||
-                  r?.productionUrl ||
-                  r?.productionLiveUrl ||
-                  r?.prod_live_url ||
-                  r?.liveProdUrl ||
-                  ''
-                ).trim()
-              )
-            ))
-      );
-      const singleUrlTitle = hasExplicitProdUrl ? '🌐 Production URL' : '🌐 Staging URL';
+
       const liveParts = [];
       if (liveUrl) {
-        liveParts.push(this.formatTelegramLinkSection(singleUrlTitle, liveUrl));
+        liveParts.push(this.formatTelegramLinkSection('🌐 Production URL', liveUrl));
+      }
+      if (shortProdSummary) {
+        liveParts.push(`🏁 Prod (${prodJobs.length}): <code>${escapeHtml(shortProdSummary)}</code>`);
+      }
+      const prodCliBlock = formatRepoCliBlock(prodCmdRepos, 'prodCommand');
+      if (prodCliBlock) {
+        liveParts.push(prodCliBlock);
+      }
+      if (liveParts.filter(Boolean).length > 0) {
+        infoSections.push(liveParts.filter(Boolean).join('\n'));
+      }
+    } else {
+      const singleLiveUrls = [liveUrl, stagingUrl].filter(Boolean).join(', ');
+      const liveParts = [];
+      if (singleLiveUrls) {
+        liveParts.push(this.formatTelegramLinkSection('🌐 Live', singleLiveUrls));
       }
       if (shortJobsSummary) {
         liveParts.push(`🚀 Jenkins (${allJobs.length}): <code>${escapeHtml(shortJobsSummary)}</code>`);
@@ -5142,11 +5117,6 @@ export class BotController {
       }
       if (liveParts.filter(Boolean).length > 0) {
         infoSections.push(liveParts.filter(Boolean).join('\n'));
-      }
-
-      if (stagingUrl) {
-        const stgBlock = this.formatTelegramLinkSection('🌐 Staging URL', stagingUrl);
-        if (stgBlock) infoSections.push(stgBlock);
       }
     }
 
@@ -7604,7 +7574,7 @@ export class BotController {
       const deployHeading = hasProd
         ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
         : '✅ <b>Jenkins Deploy Succeeded!</b>';
-      const liveLinkTitle = '🌐 Staging URL';
+      const liveLinkTitle = hasProd ? '🌐 Staging URL' : '🌐 Live';
       const stagingUrl = this.resolveWorkspaceStagingLiveUrl(parallelLiveWs, st, targetTurn);
       const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
       const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
@@ -7624,7 +7594,7 @@ export class BotController {
     const deployHeading = hasProd
       ? '✅ <b>Staging Jenkins Deploy Succeeded!</b>'
       : '✅ <b>Jenkins Deploy Succeeded!</b>';
-    const liveLinkTitle = '🌐 Staging URL';
+    const liveLinkTitle = hasProd ? '🌐 Staging URL' : '🌐 Live';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
@@ -7798,7 +7768,7 @@ export class BotController {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const liveWs = this.getWorkspace(ws.id) || ws;
     const hasProd = this.hasWorkspaceProdDeploy(liveWs);
-    const liveLinkTitle = '🌐 Staging URL';
+    const liveLinkTitle = hasProd ? '🌐 Staging URL' : '🌐 Live';
     const stagingUrl = this.resolveWorkspaceStagingLiveUrl(liveWs, st, targetTurn);
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';

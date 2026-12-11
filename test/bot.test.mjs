@@ -1370,10 +1370,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(REPLY_BTN_SWITCH_IDE, '🔀 Workspace');
     assert.match(
       selectMsg.text,
-      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
+      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
     );
+    assert.doesNotMatch(selectMsg.text, /Staging URL:/);
     assert.doesNotMatch(selectMsg.text, /Production URL:/);
-    assert.doesNotMatch(selectMsg.text, /Live:/);
     assert.doesNotMatch(selectMsg.text, /📁/);
     assert.doesNotMatch(selectMsg.text, /\bIDE\b/);
     assert.doesNotMatch(selectMsg.text, /Show Latest/i);
@@ -2527,14 +2527,29 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await controller.handleUpdate(makeCallback('ide:sel:portal'));
       assert.doesNotMatch(mockTg.lastSent().text, /🌐 Production URL:/);
       assert.doesNotMatch(mockTg.lastSent().text, /🌐 Staging URL:/);
-      assert.doesNotMatch(mockTg.lastSent().text, /Live:/);
+      assert.doesNotMatch(mockTg.lastSent().text, /🌐 Live:/);
+
+      // No deploy (just links) must show 🌐 Live: even if environmentMode was set to 'multi'
+      const portalWs = configStore.config.workspaces.find((w) => w.id === 'portal');
+      const prevPortalLiveUrl = portalWs.liveUrl;
+      const prevPortalEnv = portalWs.environmentMode;
+      portalWs.liveUrl = 'https://portal.example.com';
+      portalWs.environmentMode = 'multi';
+      await configStore.saveConfig();
+      await controller.handleUpdate(makeCallback('ide:sel:portal'));
+      assert.match(mockTg.lastSent().text, /🌐 Live:\n - https:\/\/portal\.example\.com/);
+      assert.doesNotMatch(mockTg.lastSent().text, /Staging URL:/);
+      assert.doesNotMatch(mockTg.lastSent().text, /Production URL:/);
+      portalWs.liveUrl = prevPortalLiveUrl;
+      portalWs.environmentMode = prevPortalEnv;
+      await configStore.saveConfig();
 
       await controller.handleUpdate(makeCallback('ide:sel:payments'));
       assert.match(
         mockTg.lastSent().text,
-        /🧠 AI Model:[^\n]+\n\n🌐 Production URL:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>\n\n🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>/
+        /🧠 AI Model:[^\n]+\n\n🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>\n\n🌐 Production URL:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>/
       );
-      assert.doesNotMatch(mockTg.lastSent().text, /Live:/);
+      assert.doesNotMatch(mockTg.lastSent().text, /🌐 Live:/);
       await controller.handleUpdate(makeCallback('chat:new:payments'));
 
       // Turn 1: Staging deploy -> Yes, deploy on prod!
@@ -3902,7 +3917,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     gateRepo.stagingCommand = `echo "staging: $(pwd)" > "${stagingMarker}"`;
     gateRepo.prodCommand = `echo "prod: $(pwd)" > "${prodMarker}"`;
 
-    // Verify Workspace Selected card shows CLI commands as last item in Production URL and Staging URL blocks
+    // Verify Workspace Selected card shows Staging URL block before Production URL block with CLI commands last in each
     const prevEnvMode = ws.environmentMode;
     const prevProdUrl = ws.prodLiveUrl;
     const prevProdJobs = ws.prodJenkinsJobs;
@@ -3913,21 +3928,22 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('ide:sel:payments'));
     assert.match(
       mockTg.lastSent().text,
-      /🌐 Production URL:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "prod:[\s\S]*?<\/code>\n\n🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>/
+      /🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>\n\n🌐 Production URL:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "prod:[\s\S]*?<\/code>/
     );
     ws.environmentMode = prevEnvMode;
     ws.prodLiveUrl = prevProdUrl;
     ws.prodJenkinsJobs = prevProdJobs;
 
-    // Also verify single-environment mode places stagingCommand at the end of the Staging URL block
+    // Also verify single-environment mode places stagingCommand at the end of the Live block
     const savedProdCmd = gateRepo.prodCommand;
     gateRepo.prodCommand = '';
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('ide:sel:payments'));
     assert.match(
       mockTg.lastSent().text,
-      /🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>/
+      /🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>/
     );
+    assert.doesNotMatch(mockTg.lastSent().text, /Staging URL:/);
     gateRepo.prodCommand = savedProdCmd;
 
     nextAgentBehavior = async () => {
@@ -5031,8 +5047,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       '🌐 Staging URL:\n - https://stg-api.domonkai.example.com\n - https://stg-web.domonkai.example.com'
     );
     assert.equal(
-      controller.formatTelegramLinkSection('🌐 Staging URL', 'https://landing.example.com'),
-      '🌐 Staging URL:\n - https://landing.example.com'
+      controller.formatTelegramLinkSection('🌐 Live', 'https://landing.example.com'),
+      '🌐 Live:\n - https://landing.example.com'
     );
     assert.equal(controller.formatTelegramLinkSection('🌐 Production URL', ''), '');
   });
