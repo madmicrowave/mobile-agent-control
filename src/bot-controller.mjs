@@ -472,7 +472,7 @@ export class BotController {
       });
       const output = (stdout + (stderr ? `\n${stderr}` : '')).trim();
       if (output) {
-        this.log('cli', `[${repo.name}] output:\n${output.slice(0, 1000)}`, wsLabel);
+        this.log('cli', `[${repo.name}] output:\n${output}`, wsLabel);
       }
       return { success: true, output, repoName: repo.name, command: trimmedCmd };
     } catch (err) {
@@ -487,6 +487,19 @@ export class BotController {
         command: trimmedCmd
       };
     }
+  }
+
+  formatExecutedCliCommandsHtml(executedCmds = []) {
+    if (!Array.isArray(executedCmds) || executedCmds.length === 0) return '';
+    const blocks = executedCmds.map((c) => {
+      const header = `• <b>${escapeHtml(c.repoName)}</b>: <code>${escapeHtml(c.command)}</code> ✅`;
+      const rawOutput = String(c.output ?? '').trim();
+      if (!rawOutput) {
+        return header;
+      }
+      return `${header}\n<pre><code>${escapeHtml(rawOutput)}</code></pre>`;
+    });
+    return `⚙️ <b>CLI Commands:</b>\n${blocks.join('\n\n')}`;
   }
 
   buildAllWorkspaceProdTargets(ws, sourceCommits = []) {
@@ -7352,7 +7365,7 @@ export class BotController {
       st.lastError = failedCmd.output || failedCmd.error;
       await this.configStore.saveState();
 
-      const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
+      const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
@@ -7361,7 +7374,7 @@ export class BotController {
           text:
             `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -7376,7 +7389,7 @@ export class BotController {
         text:
           `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>`,
+          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
           inline_keyboard: [
             [
@@ -7580,12 +7593,8 @@ export class BotController {
 
     let buildSummary = jenkinsSummary;
     if (executedCmds.length > 0) {
-      const cmdSummary = executedCmds
-        .map((c) => `• <b>${escapeHtml(c.repoName)}</b>: <code>${escapeHtml(c.command)}</code> ✅`)
-        .join('\n');
-      buildSummary = jenkinsSummary
-        ? `⚙️ <b>CLI Commands:</b>\n${cmdSummary}\n\n${jenkinsSummary}`
-        : `⚙️ <b>CLI Commands:</b>\n${cmdSummary}`;
+      const cmdBlock = this.formatExecutedCliCommandsHtml(executedCmds);
+      buildSummary = jenkinsSummary ? `${cmdBlock}\n\n${jenkinsSummary}` : cmdBlock;
     }
 
     const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
@@ -7758,7 +7767,7 @@ export class BotController {
       st.lastError = failedCmd.output || failedCmd.error;
       await this.configStore.saveState();
 
-      const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
+      const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
@@ -7767,7 +7776,7 @@ export class BotController {
           text:
             `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -7781,7 +7790,7 @@ export class BotController {
         text:
           `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>`,
+          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
           inline_keyboard: [
             [
@@ -7798,11 +7807,7 @@ export class BotController {
     }
 
     const targetTurn = st.deployingTurn || st.activeTurn;
-    const cmdSummary =
-      `⚙️ <b>CLI Commands:</b>\n` +
-      executedCmds
-        .map((c) => `• <b>${escapeHtml(c.repoName)}</b>: <code>${escapeHtml(c.command)}</code> ✅`)
-        .join('\n');
+    const cmdSummary = this.formatExecutedCliCommandsHtml(executedCmds);
 
     const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
@@ -8262,7 +8267,7 @@ export class BotController {
 
     if (failedCmd) {
       st.runningJenkins = null;
-      const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
+      const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
       st.lastError = failedCmd.output || failedCmd.error;
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
@@ -8273,7 +8278,7 @@ export class BotController {
           text:
             `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -8287,7 +8292,7 @@ export class BotController {
         text:
           `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
         replyMarkup: {
           inline_keyboard: [
@@ -8470,12 +8475,8 @@ export class BotController {
 
     let buildSummary = jenkinsSummary;
     if (executedCmds.length > 0) {
-      const cmdSummary = executedCmds
-        .map((c) => `• <b>${escapeHtml(c.repoName)}</b>: <code>${escapeHtml(c.command)}</code> ✅`)
-        .join('\n');
-      buildSummary = jenkinsSummary
-        ? `⚙️ <b>CLI Commands:</b>\n${cmdSummary}\n\n${jenkinsSummary}`
-        : `⚙️ <b>CLI Commands:</b>\n${cmdSummary}`;
+      const cmdBlock = this.formatExecutedCliCommandsHtml(executedCmds);
+      buildSummary = jenkinsSummary ? `${cmdBlock}\n\n${jenkinsSummary}` : cmdBlock;
     }
 
     if (targetTurn && targetTurn !== st.activeTurn) {
@@ -8568,7 +8569,7 @@ export class BotController {
     const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
     if (failedCmd) {
-      const logSnippet = truncateText(failedCmd.output || failedCmd.error || 'Command failed.', 2600);
+      const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
       st.lastError = failedCmd.output || failedCmd.error;
       await this.configStore.saveState();
 
@@ -8578,7 +8579,7 @@ export class BotController {
           text:
             `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -8589,7 +8590,7 @@ export class BotController {
         text:
           `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
         replyMarkup: {
           inline_keyboard: [
@@ -8608,11 +8609,7 @@ export class BotController {
     }
 
     const targetTurn = st.deployingTurn || st.activeTurn;
-    const cmdSummary =
-      `⚙️ <b>CLI Commands:</b>\n` +
-      executedCmds
-        .map((c) => `• <b>${escapeHtml(c.repoName)}</b>: <code>${escapeHtml(c.command)}</code> ✅`)
-        .join('\n');
+    const cmdSummary = this.formatExecutedCliCommandsHtml(executedCmds);
 
     if (targetTurn && targetTurn !== st.activeTurn) {
       this.#recordHistory(st, {

@@ -4043,8 +4043,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     backofficeRepo.jenkinsJobs = [];
     backofficeRepo.prodJenkinsJob = '';
     backofficeRepo.deployEnabled = true;
-    backofficeRepo.stagingCommand = `echo "stg-env-ready" > "${stgSyncFile}"`;
-    backofficeRepo.prodCommand = `echo "prod-env-ready" > "${prodSyncFile}"`;
+    backofficeRepo.stagingCommand = `printf "SYNC_STG_LINE_1\\nSYNC_STG_LINE_2 <ok>\\n" && echo "stg-env-ready" > "${stgSyncFile}"`;
+    backofficeRepo.prodCommand = `printf "SYNC_PROD_LINE_1\\nSYNC_PROD_LINE_2 <done>\\n" && echo "prod-env-ready" > "${prodSyncFile}"`;
     await configStore.saveConfig();
 
     const markerStateWhenJenkinsTriggered = [];
@@ -4096,6 +4096,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         true,
         'Staging CLI command must finish BEFORE Staging Jenkins job is triggered'
       );
+      assert.match(
+        mockTg.lastSent().text,
+        /<pre><code>SYNC_STG_LINE_1\nSYNC_STG_LINE_2 &lt;ok&gt;<\/code><\/pre>/,
+        'Staging deploy completion message must include full CLI command output in a code block'
+      );
       assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
 
       // Click `ok:prod:payments` -> must execute prodCommand FIRST, BEFORE Production Jenkins build triggers!
@@ -4114,6 +4119,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         markerStateWhenJenkinsTriggered[0].prodSyncedBeforeBuild,
         true,
         'Production CLI command must finish BEFORE Production Jenkins job is triggered'
+      );
+      assert.match(
+        mockTg.lastSent().text,
+        /<pre><code>SYNC_PROD_LINE_1\nSYNC_PROD_LINE_2 &lt;done&gt;<\/code><\/pre>/,
+        'Production deploy completion message must include full CLI command output in a code block'
       );
       assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
     } finally {
