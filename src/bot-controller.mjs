@@ -426,8 +426,9 @@ export class BotController {
   }
 
   hasWorkspaceProdDeploy(ws) {
+    if (!ws || ws.ciProvider === 'none') return false;
     if (this.hasWorkspaceProdJenkins(ws)) return true;
-    if (Array.isArray(ws?.repos)) {
+    if (Array.isArray(ws.repos)) {
       return ws.repos.some((r) => r.deployEnabled !== false && Boolean(r.prodCommand && String(r.prodCommand).trim()));
     }
     return false;
@@ -5031,9 +5032,12 @@ export class BotController {
     const shortJobsSummary = allJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
     const prodJobs = this.getWorkspaceProdJenkinsJobs(freshWs);
     const shortProdSummary = prodJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
-    const enabledRepos = (Array.isArray(freshWs.repos) ? freshWs.repos : []).filter(
-      (r) => r.deployEnabled !== false
-    );
+    const enabledRepos =
+      freshWs.ciProvider === 'none'
+        ? []
+        : (Array.isArray(freshWs.repos) ? freshWs.repos : []).filter(
+            (r) => r.deployEnabled !== false
+          );
     const stagingCmdRepos = enabledRepos.filter((r) =>
       Boolean(r.stagingCommand && String(r.stagingCommand).trim())
     );

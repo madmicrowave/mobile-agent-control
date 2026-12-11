@@ -3971,14 +3971,15 @@ private struct WorkspaceEditorFormView: View {
                                     Divider()
                                         .padding(.vertical, 2)
 
-                                    // Line under Branch: Job Dropdowns & Inline Staging / Production URLs
+                                    // Line under Branch: Job Dropdowns & Inline Live / Staging / Production URLs
                                     if draft.ciProvider == "jenkins" {
+                                        let isMultiJenkins = draft.environmentMode == "multi" || !draft.prodJenkinsJobs.isEmpty || !repo.prodJenkinsJobs.isEmpty
                                         VStack(alignment: .leading, spacing: 10) {
-                                            // Staging Jobs Column (Full Width)
+                                            // Staging / Single-Level Jobs Column (Full Width)
                                             VStack(alignment: .leading, spacing: 4) {
                                                 HStack(alignment: .center, spacing: 8) {
                                                     HStack(spacing: 4) {
-                                                        Text("Staging Jobs")
+                                                        Text(isMultiJenkins ? "Staging Jobs" : "Jenkins Jobs")
                                                             .font(.system(size: 11, weight: .medium))
                                                             .foregroundColor(.secondary)
                                                             .lineLimit(1)
@@ -3993,12 +3994,12 @@ private struct WorkspaceEditorFormView: View {
                                                     }
                                                     Spacer(minLength: 8)
                                                     repoInlineUrlField(
-                                                        label: "Staging URL:",
-                                                        placeholder: "https://staging.example.com",
+                                                        label: isMultiJenkins ? "Staging URL:" : "Live:",
+                                                        placeholder: isMultiJenkins ? "https://staging.example.com" : "https://example.com",
                                                         text: $repo.liveUrl
                                                     )
                                                 }
-                                                if let status = MACValidationUtils.validateUrl(repo.liveUrl, label: "Staging URL") {
+                                                if let status = MACValidationUtils.validateUrl(repo.liveUrl, label: isMultiJenkins ? "Staging URL" : "Live URL") {
                                                     MACValidationMessage(status: status)
                                                 }
 
@@ -4180,18 +4181,19 @@ private struct WorkspaceEditorFormView: View {
                                             }
                                         }
                                     } else if draft.ciProvider == "github" {
+                                        let isMultiGithub = draft.environmentMode == "multi"
                                         VStack(alignment: .leading, spacing: 8) {
                                             VStack(alignment: .leading, spacing: 4) {
                                                 HStack(alignment: .center, spacing: 8) {
-                                                    Text("Staging Job")
+                                                    Text(isMultiGithub ? "Staging Job" : "Deploy Job")
                                                         .font(.system(size: 11, weight: .medium))
                                                         .foregroundColor(.secondary)
                                                         .lineLimit(1)
                                                         .fixedSize(horizontal: true, vertical: false)
                                                     Spacer(minLength: 8)
                                                     repoInlineUrlField(
-                                                        label: "Staging URL:",
-                                                        placeholder: "https://staging.example.com",
+                                                        label: isMultiGithub ? "Staging URL:" : "Live:",
+                                                        placeholder: isMultiGithub ? "https://staging.example.com" : "https://example.com",
                                                         text: $repo.liveUrl
                                                     )
                                                 }
@@ -4227,18 +4229,19 @@ private struct WorkspaceEditorFormView: View {
                                             }
                                         }
                                     } else if draft.ciProvider == "google" {
+                                        let isMultiGoogle = draft.environmentMode == "multi"
                                         VStack(alignment: .leading, spacing: 8) {
                                             VStack(alignment: .leading, spacing: 4) {
                                                 HStack(alignment: .center, spacing: 8) {
-                                                    Text("Staging Job")
+                                                    Text(isMultiGoogle ? "Staging Job" : "Deploy Job")
                                                         .font(.system(size: 11, weight: .medium))
                                                         .foregroundColor(.secondary)
                                                         .lineLimit(1)
                                                         .fixedSize(horizontal: true, vertical: false)
                                                     Spacer(minLength: 8)
                                                     repoInlineUrlField(
-                                                        label: "Staging URL:",
-                                                        placeholder: "https://staging.example.com",
+                                                        label: isMultiGoogle ? "Staging URL:" : "Live:",
+                                                        placeholder: isMultiGoogle ? "https://staging.example.com" : "https://example.com",
                                                         text: $repo.liveUrl
                                                     )
                                                 }
@@ -4276,32 +4279,20 @@ private struct WorkspaceEditorFormView: View {
                                     } else {
                                         VStack(alignment: .leading, spacing: 6) {
                                             HStack(alignment: .center, spacing: 8) {
-                                                Text("Staging")
+                                                Text("Links")
                                                     .font(.system(size: 11, weight: .medium))
                                                     .foregroundColor(.secondary)
                                                     .lineLimit(1)
                                                     .fixedSize(horizontal: true, vertical: false)
                                                 Spacer(minLength: 8)
                                                 repoInlineUrlField(
-                                                    label: "Staging URL:",
-                                                    placeholder: "https://staging.example.com",
+                                                    label: "Live:",
+                                                    placeholder: "https://example.com",
                                                     text: $repo.liveUrl
                                                 )
                                             }
-                                            if draft.environmentMode == "multi" {
-                                                HStack(alignment: .center, spacing: 8) {
-                                                    Text("Production")
-                                                        .font(.system(size: 11, weight: .medium))
-                                                        .foregroundColor(.secondary)
-                                                        .lineLimit(1)
-                                                        .fixedSize(horizontal: true, vertical: false)
-                                                    Spacer(minLength: 8)
-                                                    repoInlineUrlField(
-                                                        label: "Production URL:",
-                                                        placeholder: "https://example.com",
-                                                        text: $repo.prodLiveUrl
-                                                    )
-                                                }
+                                            if let status = MACValidationUtils.validateUrl(repo.liveUrl, label: "Live URL") {
+                                                MACValidationMessage(status: status)
                                             }
                                         }
                                     }
