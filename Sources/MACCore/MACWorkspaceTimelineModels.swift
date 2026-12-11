@@ -471,19 +471,31 @@ public enum MACWorkspaceTimelineReader {
                 ]
                 return (phase, "Push Failed", actions)
             }
+            let commitRepoNames = Set(commits.map { $0.repoName.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            let matchedRepos = workspace.repos.filter { commitRepoNames.contains($0.name) && $0.deployEnabled }
+            let isLocalCmdChoice = !matchedRepos.isEmpty
+                && matchedRepos.allSatisfy { $0.jenkinsJob.isEmpty && $0.jenkinsJobs.filter { !$0.isEmpty }.isEmpty }
+                && matchedRepos.contains { !$0.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let localCmdNames = matchedRepos
+                .filter { !$0.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .map(\.name)
+            let localCmdTitle = localCmdNames.count == 1
+                ? "Run local \(localCmdNames[0]) command?"
+                : "Run local \(localCmdNames.joined(separator: ", ")) commands?"
+
             var actions: [MACTimelineTurnAction] = [
                 MACTimelineTurnAction(
                     kind: .jenkinsYes,
-                    title: "Run Jenkins",
+                    title: isLocalCmdChoice ? "Run Command" : "Run Jenkins",
                     systemImage: "play.circle.fill",
                     style: .primary,
-                    helpText: "Trigger Jenkins / staging deployment"
+                    helpText: isLocalCmdChoice ? "Run local repository command" : "Trigger Jenkins / staging deployment"
                 )
             ]
             if hasMultipleJobs {
                 actions.append(MACTimelineTurnAction(
                     kind: .jenkinsAll,
-                    title: "Run All",
+                    title: isLocalCmdChoice ? "Cmd + All Jobs" : "Run All",
                     systemImage: "bolt.circle.fill",
                     style: .secondary,
                     helpText: "Trigger all workspace Jenkins jobs"
@@ -494,9 +506,9 @@ public enum MACWorkspaceTimelineReader {
                 title: "Cancel",
                 systemImage: "forward.end.fill",
                 style: .secondary,
-                helpText: "Skip Jenkins deployment"
+                helpText: isLocalCmdChoice ? "Skip local command" : "Skip Jenkins deployment"
             ))
-            return (phase, "Awaiting Jenkins", actions)
+            return (phase, isLocalCmdChoice ? localCmdTitle : "Awaiting Jenkins", actions)
 
         case "AWAITING_REVERT_JENKINS_CHOICE":
             var actions: [MACTimelineTurnAction] = [
@@ -527,9 +539,35 @@ public enum MACWorkspaceTimelineReader {
             return (phase, "Rollback Jenkins?", actions)
 
         case "RUNNING_JENKINS", "RUNNING_REVERT_JENKINS":
+            if let rj = wsObj["runningJenkins"] as? [String: Any],
+               (rj["isLocalCommandOnly"] as? Bool == true || (rj["currentStep"] as? String) == "local_command") {
+                let names = (rj["commandRepoNames"] as? [String] ?? []).filter { !$0.isEmpty }
+                let label: String
+                if names.count == 1 {
+                    label = "Running local \(names[0]) command..."
+                } else if names.count > 1 {
+                    label = "Running local \(names.joined(separator: ", ")) commands..."
+                } else {
+                    label = "Running local command..."
+                }
+                return (phase, label, [])
+            }
             return (phase, "Deploying...", [])
 
         case "RUNNING_PROD_JENKINS":
+            if let rj = wsObj["runningJenkins"] as? [String: Any],
+               (rj["isLocalCommandOnly"] as? Bool == true || (rj["currentStep"] as? String) == "local_command") {
+                let names = (rj["commandRepoNames"] as? [String] ?? []).filter { !$0.isEmpty }
+                let label: String
+                if names.count == 1 {
+                    label = "Running local \(names[0]) command..."
+                } else if names.count > 1 {
+                    label = "Running local \(names.joined(separator: ", ")) commands..."
+                } else {
+                    label = "Running local command..."
+                }
+                return (phase, label, [])
+            }
             return (phase, "Deploying Prod...", [])
 
         case "AWAITING_OK_OR_REVERT":

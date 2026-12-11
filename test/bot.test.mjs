@@ -3923,7 +3923,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     gateRepo.stagingCommand = `echo "staging: $(pwd)" > "${stagingMarker}"`;
     gateRepo.prodCommand = `echo "prod: $(pwd)" > "${prodMarker}"`;
 
-    // Verify Workspace Selected card shows Staging URL block before Production URL block with CLI commands last in each
+    try {
+      // Verify Workspace Selected card shows Staging URL block before Production URL block with CLI commands last in each
     const prevEnvMode = ws.environmentMode;
     const prevProdUrl = ws.prodLiveUrl;
     const prevProdJobs = ws.prodJenkinsJobs;
@@ -3991,17 +3992,22 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('ok:prod:payments'));
     await controller.waitForBackgroundTasks();
 
-    // Production command should have executed inside repo folder
-    const prodContent = await fsp.readFile(prodMarker, 'utf8');
-    assert.ok(prodContent.includes(gateRepo.path));
-    assert.ok(mockTg.sentMessages.some((m) => /Production.*Deploy Succeeded!/i.test(m.text)));
-    assert.ok(mockTg.sentMessages.some((m) => /CLI Commands:/.test(m.text)));
-
-    // Cleanup markers and commands
-    await fsp.rm(stagingMarker, { force: true });
-    await fsp.rm(prodMarker, { force: true });
-    gateRepo.stagingCommand = '';
-    gateRepo.prodCommand = '';
+      // Production command should have executed inside repo folder
+      const prodContent = await fsp.readFile(prodMarker, 'utf8');
+      assert.ok(prodContent.includes(gateRepo.path));
+      assert.ok(
+        mockTg.sentMessages.some((m) =>
+          /Production (local payments_gate command finished|.*Deploy Succeeded)!/i.test(m.text)
+        )
+      );
+      assert.ok(mockTg.sentMessages.some((m) => /CLI Commands:/.test(m.text)));
+    } finally {
+      // Cleanup markers and commands
+      await fsp.rm(stagingMarker, { force: true });
+      await fsp.rm(prodMarker, { force: true });
+      gateRepo.stagingCommand = '';
+      gateRepo.prodCommand = '';
+    }
   });
 
   it('executes CLI commands from a noOrigin repo with no Jenkins jobs strictly BEFORE workspace Jenkins jobs in both Staging and Production', async () => {
@@ -4078,7 +4084,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       // Must NOT say "No Jenkins job is mapped" — must prompt to run staging command (with option to also run workspace Jenkins jobs!)
       assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
       const jnkPrompt = mockTg.lastSent();
-      assert.match(jnkPrompt.text, /Run staging deploy command\?/);
+      assert.match(jnkPrompt.text, /Run local payments_backoffice command\?/);
       const jnkCbs = jnkPrompt.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
       assert.ok(jnkCbs.includes('jnk:yes:payments'));
       assert.ok(jnkCbs.includes('jnk:all:payments'), 'Expected option to run CLI command + all workspace Jenkins jobs');
@@ -4146,6 +4152,121 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await configStore.saveConfig();
       await configStore.saveState();
       await fsp.rm(markerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('names local repository command execution without calling it Jenkins and runs in the repository root folder', async () => {
+    const st = configStore.getWorkspaceState('payments');
+    st.phase = 'IDLE';
+    st.messageQueue = [];
+    st.activeTurn = null;
+    st.accumulatedCommits = [];
+    st.runningJenkins = null;
+    await configStore.saveState();
+
+    const ws = configStore.config.workspaces.find((w) => w.id === 'payments');
+    const jenkinsLocalRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-local-jenkins-repo-'));
+    const realJenkinsRoot = await fsp.realpath(jenkinsLocalRoot);
+    await runGit(realJenkinsRoot, ['init', '-b', 'master']);
+    await runGit(realJenkinsRoot, ['config', 'user.name', 'Test']);
+    await runGit(realJenkinsRoot, ['config', 'user.email', 'test@example.com']);
+    const nestedDir = path.join(realJenkinsRoot, 'application-configuration', 'HS2');
+    await fsp.mkdir(nestedDir, { recursive: true });
+    await fsp.writeFile(path.join(realJenkinsRoot, 'deploy.sh'), '#!/usr/bin/env bash\npwd\n', { mode: 0o755 });
+    await fsp.writeFile(path.join(nestedDir, 'app.env'), 'A=1\n');
+    await runGit(realJenkinsRoot, ['add', '.']);
+    await runGit(realJenkinsRoot, ['commit', '-m', 'init local jenkins repo']);
+
+    const localJenkinsRepo = {
+      name: 'jenkins',
+      path: realJenkinsRoot,
+      branch: 'master',
+      noOrigin: true,
+      deployEnabled: true,
+      jenkinsJob: '',
+      jenkinsJobs: [],
+      prodJenkinsJob: '',
+      stagingCommand: 'bash deploy.sh',
+      prodCommand: ''
+    };
+    ws.repos.push(localJenkinsRepo);
+    await configStore.saveConfig();
+
+    try {
+      // Verify resolveRepoRootPath resolves subfolder back to repository root folder
+      const resolvedFromSubdir = await controller.resolveRepoRootPath(
+        { name: 'jenkins', path: nestedDir },
+        ws
+      );
+      assert.equal(await fsp.realpath(resolvedFromSubdir), realJenkinsRoot);
+
+      await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      await controller.handleUpdate(makeCallback('chat:new:payments'));
+
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(nestedDir, 'app.env'), 'A=2\n');
+        return { conversationId: 'conv-local-jenkins-cmd', response: 'Updated app.env' };
+      };
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('Update app.env in jenkins repo'));
+      await controller.waitForBackgroundTasks();
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
+      assert.match(mockTg.lastSent().text, /⚙️ <b>Run local jenkins command\?<\/b>/);
+
+      // Pause command execution briefly so we can verify in-progress workspace status wording
+      const origExec = controller.executeRepoCliCommand.bind(controller);
+      let releaseCmd;
+      const gatePromise = new Promise((resolve) => {
+        releaseCmd = resolve;
+      });
+      controller.executeRepoCliCommand = async (repo, command, opts) => {
+        await gatePromise;
+        return origExec(repo, command, opts);
+      };
+
+      try {
+        mockTg.clearSent();
+        await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+
+        // Progress message must say "Running local jenkins command…"
+        assert.ok(
+          mockTg.sentMessages.some((m) => /⚙️ <b>Running local jenkins command…<\/b>/.test(m.text)),
+          'Start message must say Running local jenkins command…'
+        );
+
+        // Selecting workspace while running must NOT say "Jenkins deployment is currently running"
+        mockTg.clearSent();
+        await controller.handleUpdate(makeCallback('ide:sel:payments'));
+        const statusMsg = mockTg.lastSent().text;
+        assert.match(statusMsg, /⏳ Running local <b>jenkins<\/b> command for <b>/);
+        assert.doesNotMatch(statusMsg, /Jenkins deployment is currently running/);
+      } finally {
+        controller.executeRepoCliCommand = origExec;
+        releaseCmd();
+      }
+
+      await controller.waitForBackgroundTasks();
+
+      // Command must have executed in realJenkinsRoot (`bash deploy.sh` works and outputs realJenkinsRoot)
+      const doneTexts = mockTg.sentMessages.map((m) => m.text).join('\n');
+      assert.match(doneTexts, /✅ <b>Local jenkins command finished!<\/b>/);
+      assert.ok(
+        doneTexts.includes(`<pre><code>${realJenkinsRoot}</code></pre>`),
+        `Expected pwd output in <pre><code> to equal repo root ${realJenkinsRoot}, got:\n${doneTexts}`
+      );
+    } finally {
+      ws.repos = ws.repos.filter((r) => r !== localJenkinsRepo);
+      st.phase = 'IDLE';
+      st.activeTurn = null;
+      st.accumulatedCommits = [];
+      st.runningJenkins = null;
+      await configStore.saveConfig();
+      await configStore.saveState();
+      await fsp.rm(realJenkinsRoot, { recursive: true, force: true });
     }
   });
 

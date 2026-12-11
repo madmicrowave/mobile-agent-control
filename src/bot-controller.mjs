@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -458,15 +459,128 @@ export class BotController {
     return matched.length > 0 ? matched : (repos.length === 1 ? repos : []);
   }
 
-  async executeRepoCliCommand(repo, command, { env = 'staging', wsLabel = '' } = {}) {
+  formatLocalRepoCommandPhrase(repoNames = []) {
+    const names = (Array.isArray(repoNames) ? repoNames : [])
+      .map((n) => String(n || '').trim())
+      .filter(Boolean);
+    if (names.length === 1) {
+      return `local ${names[0]} command`;
+    }
+    if (names.length > 1) {
+      return `local ${names.join(', ')} commands`;
+    }
+    return 'local command';
+  }
+
+  formatLocalRepoCommandPhraseHtml(repoNames = []) {
+    const names = (Array.isArray(repoNames) ? repoNames : [])
+      .map((n) => String(n || '').trim())
+      .filter(Boolean);
+    if (names.length === 1) {
+      return `local <b>${escapeHtml(names[0])}</b> command`;
+    }
+    if (names.length > 1) {
+      return `local <b>${escapeHtml(names.join(', '))}</b> commands`;
+    }
+    return 'local command';
+  }
+
+  isRunningLocalCommandState(st) {
+    const rj = st?.runningJenkins;
+    if (!rj) return false;
+    return Boolean(rj.isLocalCommandOnly || rj.currentStep === 'local_command');
+  }
+
+  getRunningLocalCommandRepoNames(st, ws = null) {
+    const rj = st?.runningJenkins;
+    if (Array.isArray(rj?.commandRepoNames) && rj.commandRepoNames.length > 0) {
+      return rj.commandRepoNames;
+    }
+    if (ws) {
+      const deployed = this.resolveDeployedRepos(ws, st, {
+        isAfterRevert: Boolean(rj?.isAfterRevert)
+      });
+      const field = rj?.type === 'prod' ? 'prodCommand' : 'stagingCommand';
+      return deployed
+        .filter((r) => Boolean(r[field] && String(r[field]).trim()))
+        .map((r) => r.name)
+        .filter(Boolean);
+    }
+    return [];
+  }
+
+  async resolveRepoRootPath(repo, ws = null) {
+    const liveRepo =
+      ws && Array.isArray(ws.repos) && repo?.name
+        ? ws.repos.find((r) => r.name === repo.name)
+        : null;
+    const rawPath = String(repo?.path || liveRepo?.path || '').trim();
+    const wsRoot = ws?.path ? path.resolve(expandUserPath(String(ws.path).trim())) : '';
+
+    let candidate = '';
+    if (rawPath) {
+      const expanded = expandUserPath(rawPath);
+      candidate = path.isAbsolute(expanded)
+        ? path.resolve(expanded)
+        : path.resolve(wsRoot || process.cwd(), expanded);
+    } else if (wsRoot && repo?.name) {
+      const subDir = path.join(wsRoot, String(repo.name).trim());
+      candidate = fs.existsSync(subDir) ? subDir : wsRoot;
+    } else {
+      candidate = wsRoot || process.cwd();
+    }
+
+    if (fs.existsSync(candidate) && !fs.existsSync(path.join(candidate, '.git'))) {
+      try {
+        const { stdout } = await runGit(candidate, ['rev-parse', '--show-toplevel'], {
+          timeoutMs: 5_000
+        });
+        const topLevel = String(stdout || '').trim();
+        if (
+          topLevel &&
+          fs.existsSync(topLevel) &&
+          (!wsRoot || topLevel.startsWith(wsRoot) || !candidate.startsWith(wsRoot))
+        ) {
+          return path.resolve(topLevel);
+        }
+      } catch {
+        // Not inside a git repository — keep resolved directory
+      }
+    }
+
+    return candidate;
+  }
+
+  async executeRepoCliCommand(repo, command, { env = 'staging', wsLabel = '', ws = null } = {}) {
     if (!command || !command.trim()) return { success: true, skipped: true, repoName: repo?.name };
     const trimmedCmd = command.trim();
-    const repoPath = repo?.path ? expandUserPath(repo.path) : process.cwd();
-    this.log('stage', `Executing ${env} CLI command in ${repo.name}: ${trimmedCmd}`);
-    this.log('cli', `[${repo.name}] (${env}) $ ${trimmedCmd}`, wsLabel);
+    const repoPath = await this.resolveRepoRootPath(repo, ws);
+    const extraPaths = [
+      '/opt/homebrew/bin',
+      '/opt/homebrew/sbin',
+      '/usr/local/bin',
+      '/usr/local/sbin',
+      path.join(os.homedir(), '.local', 'bin')
+    ];
+    const mergedPath = [
+      ...new Set([
+        ...extraPaths,
+        ...String(process.env.PATH || '/usr/bin:/bin')
+          .split(path.delimiter)
+          .filter(Boolean)
+      ])
+    ].join(path.delimiter);
+
+    this.log('stage', `Running local ${repo.name} command (${env}) in ${repoPath}: ${trimmedCmd}`);
+    this.log('cli', `[${repo.name}] (${env}) (${repoPath}) $ ${trimmedCmd}`, wsLabel);
     try {
       const { stdout, stderr } = await execFileAsync('/bin/bash', ['-c', trimmedCmd], {
         cwd: repoPath,
+        env: {
+          ...process.env,
+          PWD: repoPath,
+          PATH: mergedPath
+        },
         timeout: 300_000,
         maxBuffer: 10 * 1024 * 1024
       });
@@ -474,16 +588,17 @@ export class BotController {
       if (output) {
         this.log('cli', `[${repo.name}] output:\n${output}`, wsLabel);
       }
-      return { success: true, output, repoName: repo.name, command: trimmedCmd };
+      return { success: true, output, repoName: repo.name, repoPath, command: trimmedCmd };
     } catch (err) {
       const errOutput = ((err.stdout || '') + '\n' + (err.stderr || '') + '\n' + (err.message || '')).trim();
-      this.log('cli', `[${repo.name}] command failed: ${err.message}`, wsLabel);
-      this.log('stage', `CLI command failed in ${repo.name}: ${err.message}`);
+      this.log('cli', `[${repo.name}] command failed in ${repoPath}: ${err.message}`, wsLabel);
+      this.log('stage', `Local ${repo.name} command failed: ${err.message}`);
       return {
         success: false,
         error: err.message,
         output: errOutput,
         repoName: repo.name,
+        repoPath,
         command: trimmedCmd
       };
     }
@@ -1315,9 +1430,12 @@ export class BotController {
           st.phase === 'RUNNING_REVERT_JENKINS' ||
           st.runningJenkins
         ) {
+          const runningText = this.isRunningLocalCommandState(st)
+            ? `⏳ Running ${this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))} for <b>${escapeHtml(wsLabel)}</b>.`
+            : `⏳ Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`;
           await this.telegram.sendMessage({
             chatId,
-            text: `⏳ Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`
+            text: runningText
           });
         } else {
           await this.sendCurrentWorkspaceGatePrompt(
@@ -1601,11 +1719,17 @@ export class BotController {
           await this.sendCurrentWorkspaceGatePrompt(chatId, ws);
         }
       } else if (isJenkinsRunning && !this.#isParallelTurnActive(ws.id, st)) {
+        const isLocalCmd = this.isRunningLocalCommandState(st);
+        const localPhraseHtml = isLocalCmd
+          ? this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))
+          : '';
         sentCandidatePrompt = await this.telegram.sendMessage({
           chatId,
-          text:
-            `⏳ Jenkins deployment is currently running in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
-            `You can queue this message to run with AI in parallel with Jenkins:`,
+          text: isLocalCmd
+            ? `⏳ Running ${localPhraseHtml} in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
+              `You can queue this message to run with AI in parallel:`
+            : `⏳ Jenkins deployment is currently running in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
+              `You can queue this message to run with AI in parallel with Jenkins:`,
           replyMarkup: {
             inline_keyboard: [
               [
@@ -1937,7 +2061,11 @@ export class BotController {
     }
   }
 
-  #buildQueuedExecutionNotice(wsLabel, nextItem, { reason = 'skipping_jenkins', chatId = null, waitingCount = null } = {}) {
+  #buildQueuedExecutionNotice(
+    wsLabel,
+    nextItem,
+    { reason = 'skipping_jenkins', chatId = null, waitingCount = null, localCommandPhrase = '' } = {}
+  ) {
     const queueNum = nextItem.queueNumber || 1;
     const waitingSuffix = typeof waitingCount === 'number' && waitingCount > 0
       ? `/${waitingCount} waiting`
@@ -1964,7 +2092,9 @@ export class BotController {
     } else if (reason === 'confirmed') {
       reasonHeader = `⏭️ <i>Executing queued message (${queueTag}) next…</i>`;
     } else if (reason === 'parallel_jenkins') {
-      reasonHeader = `🚀 <b>Triggered Antigravity agent in parallel with Jenkins deployment (${queueTag})…</b>`;
+      reasonHeader = localCommandPhrase
+        ? `🚀 <b>Triggered Antigravity agent in parallel while running ${escapeHtml(localCommandPhrase)} (${queueTag})…</b>`
+        : `🚀 <b>Triggered Antigravity agent in parallel with Jenkins deployment (${queueTag})…</b>`;
     } else if (reason === 'app_startup') {
       reasonHeader = `▶️ <i>App started — automatically executing queued message (${queueTag})…</i>`;
     } else if (reason === 'previous_failed') {
@@ -2564,10 +2694,14 @@ export class BotController {
       await this.telegram.clearInlineButtons(nextItem.chatId || chatId, nextItem.queueMessageId).catch(() => {});
     }
     const waitingCount = Array.isArray(st.messageQueue) ? st.messageQueue.length : 0;
+    const localCommandPhrase = this.isRunningLocalCommandState(st)
+      ? this.formatLocalRepoCommandPhrase(this.getRunningLocalCommandRepoNames(st, ws))
+      : '';
     const notice = this.#buildQueuedExecutionNotice(wsLabel, nextItem, {
       reason,
       chatId,
-      waitingCount
+      waitingCount,
+      localCommandPhrase
     });
 
     const isJenkinsCurrentlyRunning = Boolean(
@@ -3775,6 +3909,10 @@ export class BotController {
           const waitingCount = Array.isArray(st.messageQueue) ? st.messageQueue.length : 0;
           const waitingSuffix = typeof waitingCount === 'number' && waitingCount > 0 ? `/${waitingCount} waiting` : '';
           const queueTag = `#${queuePos}${waitingSuffix}`;
+          const isLocalCmd = this.isRunningLocalCommandState(st);
+          const localPhrase = isLocalCmd
+            ? this.formatLocalRepoCommandPhrase(this.getRunningLocalCommandRepoNames(st, ws))
+            : '';
 
           await this.telegram.editMessageText({
             chatId,
@@ -3782,12 +3920,18 @@ export class BotController {
             text:
               `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
               `<i>"${escapeHtml(preview)}"</i>\n\n` +
-              `🚀 <b>Triggered Antigravity agent in parallel with Jenkins deployment.</b>`,
+              (isLocalCmd
+                ? `🚀 <b>Triggered Antigravity agent in parallel while running ${escapeHtml(localPhrase)}.</b>`
+                : `🚀 <b>Triggered Antigravity agent in parallel with Jenkins deployment.</b>`),
             replyMarkup: {
               inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
             }
           });
-          this.log('agent', `Message queued for workspace "${wsLabel}" (${queueTag}) running in parallel with Jenkins: ${preview}`, wsLabel);
+          this.log(
+            'agent',
+            `Message queued for workspace "${wsLabel}" (${queueTag}) running in parallel with ${isLocalCmd ? localPhrase : 'Jenkins'}: ${preview}`,
+            wsLabel
+          );
 
           st.pendingPhotos = candidate.photos || [];
           await this.startAgentTurn(chatId, ws, candidate.text || '', {
@@ -6836,13 +6980,29 @@ export class BotController {
     if (st.runningJenkins) {
       st.phase = 'AWAITING_JENKINS_CHOICE';
       await this.configStore.saveState();
+      const isLocalCmd = this.isRunningLocalCommandState(st);
+      const localPhrase = isLocalCmd
+        ? this.formatLocalRepoCommandPhrase(this.getRunningLocalCommandRepoNames(st, ws))
+        : '';
       const sentPendingJnk = await this.telegram.sendMessage({
         chatId,
-        text: `⏳ <b>Previous Jenkins deployment is still running in background.</b>\n\nYour new commits were pushed. You can deploy when ready:`,
+        text: isLocalCmd
+          ? `⏳ <b>Previous ${escapeHtml(localPhrase)} is still running in background.</b>\n\nYour new commits are ready. You can run when ready:`
+          : `⏳ <b>Previous Jenkins deployment is still running in background.</b>\n\nYour new commits were pushed. You can deploy when ready:`,
         replyMarkup: {
           inline_keyboard: [
-            [{ text: '🚀 Run Jenkins Deploy', callback_data: `jnk:yes:${ws.id}` }],
-            [{ text: '⏹ Skip Jenkins', callback_data: `jnk:no:${ws.id}` }]
+            [
+              {
+                text: isLocalCmd ? '🚀 Run Command' : '🚀 Run Jenkins Deploy',
+                callback_data: `jnk:yes:${ws.id}`
+              }
+            ],
+            [
+              {
+                text: isLocalCmd ? '⏹ Skip Command' : '⏹ Skip Jenkins',
+                callback_data: `jnk:no:${ws.id}`
+              }
+            ]
           ]
         }
       });
@@ -7042,12 +7202,13 @@ export class BotController {
         ]);
       }
     } else if (stagingCmdRepos.length > 0) {
+      const localPhrase = this.formatLocalRepoCommandPhrase(stagingCmdRepos.map((r) => r.name));
       const cmdsDesc = stagingCmdRepos
         .map((r) => `• <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(r.stagingCommand.trim())}</code>`)
         .join('\n');
       bodyText = isAfterRevert
-        ? `🚀 <b>Run staging deploy command to redeploy after revert?</b>\n\n${cmdsDesc}`
-        : `🚀 <b>Run staging deploy command?</b>\n\n${cmdsDesc}`;
+        ? `⚙️ <b>Run ${escapeHtml(localPhrase)} after revert?</b>\n\n${cmdsDesc}`
+        : `⚙️ <b>Run ${escapeHtml(localPhrase)}?</b>\n\n${cmdsDesc}`;
       keyboard.push([
         { text: '🚀 Yes, Run Command', callback_data: `${prefix}:yes:${ws.id}` },
         { text: '⏭ No', callback_data: `${prefix}:no:${ws.id}` }
@@ -7190,17 +7351,25 @@ export class BotController {
         Boolean(r.stagingCommand && String(r.stagingCommand).trim())
       );
       if (stagingCmdRepos.length > 0) {
+        const repoNames = stagingCmdRepos.map((r) => r.name);
+        const localPhrase = this.formatLocalRepoCommandPhrase(repoNames);
         st.phase = isAfterRevert ? 'RUNNING_REVERT_JENKINS' : 'RUNNING_JENKINS';
         st.runningJenkins = {
           type: isAfterRevert ? 'revert' : 'staging',
           phase: st.phase,
           deployTargets: [],
+          isLocalCommandOnly: true,
+          currentStep: 'local_command',
+          commandRepoNames: repoNames,
           isAfterRevert,
           progressMsgId: null,
           chatId,
           startedAt: this.nowProvider().toISOString()
         };
         st.lastError = null;
+        if (st.activeTurn) {
+          st.activeTurn.lastFailedCliCommand = null;
+        }
         await this.configStore.saveState();
 
         const cmdNames = stagingCmdRepos
@@ -7209,7 +7378,7 @@ export class BotController {
         const progressMsg = await this.telegram.sendMessage({
           chatId,
           text:
-            `🚀 <b>Triggered Staging command(s)…</b>\n\n` +
+            `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
             `<b>${escapeHtml(wsLabel)}</b>\n\n` +
             `<code>${escapeHtml(cmdNames)}</code>`
         });
@@ -7235,7 +7404,7 @@ export class BotController {
             await this.configStore.saveState();
             await this.telegram.sendMessage({
               chatId,
-              text: `❌ Staging Command unexpected error: ${escapeHtml(err.message)}`
+              text: `❌ Error running ${escapeHtml(localPhrase)}: ${escapeHtml(err.message)}`
             });
           })
         );
@@ -7265,27 +7434,49 @@ export class BotController {
       st.activeTurn.deployedTargets = deployTargets;
     }
 
+    const preJenkinsCmdRepos = this.resolveDeployedRepos(ws, st, {
+      isAfterRevert,
+      mode: 'matched'
+    }).filter((r) => Boolean(r.stagingCommand && String(r.stagingCommand).trim()));
+
     st.phase = isAfterRevert ? 'RUNNING_REVERT_JENKINS' : 'RUNNING_JENKINS';
     st.runningJenkins = {
       type: isAfterRevert ? 'revert' : 'staging',
       phase: st.phase,
       deployTargets,
+      isLocalCommandOnly: false,
+      currentStep: preJenkinsCmdRepos.length > 0 ? 'local_command' : 'jenkins',
+      commandRepoNames: preJenkinsCmdRepos.map((r) => r.name),
       isAfterRevert,
       progressMsgId: null,
       chatId,
       startedAt: this.nowProvider().toISOString()
     };
     st.lastError = null;
+    if (st.activeTurn) {
+      st.activeTurn.lastFailedCliCommand = null;
+    }
     await this.configStore.saveState();
 
     const isMulti = deployTargets.length > 1;
     const jobNames = deployTargets.map((d) => `${d.jenkinsJob} (${d.branch})`).join(', ');
+    const preCmdPhrase =
+      preJenkinsCmdRepos.length > 0
+        ? this.formatLocalRepoCommandPhrase(preJenkinsCmdRepos.map((r) => r.name))
+        : '';
+    const preCmdLines = preJenkinsCmdRepos
+      .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
+      .join('\n');
     const progressMsg = await this.telegram.sendMessage({
       chatId,
       text:
-        `🚀 <b>Triggered ${isMulti ? `${deployTargets.length} ` : ''}Jenkins deploy${isMulti ? 's in parallel' : ''}…</b>\n\n` +
-        `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-        `<code>${escapeHtml(jobNames)}</code>`
+        preJenkinsCmdRepos.length > 0
+          ? `⚙️ <b>Running ${escapeHtml(preCmdPhrase)}…</b>\n\n` +
+            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+            `<code>${escapeHtml(preCmdLines)}</code>`
+          : `🚀 <b>Triggered ${isMulti ? `${deployTargets.length} ` : ''}Jenkins deploy${isMulti ? 's in parallel' : ''}…</b>\n\n` +
+            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+            `<code>${escapeHtml(jobNames)}</code>`
     });
 
     if (st.runningJenkins) {
@@ -7332,26 +7523,33 @@ export class BotController {
     const executedCmds = [];
     let failedCmd = null;
 
-    if (stagingCmdRepos.length > 0 && progressMsgId) {
-      const cmdLines = stagingCmdRepos
-        .map((r) => `• ${r.name}: ${r.stagingCommand.trim()}`)
-        .join('\n');
-      await this.telegram
-        .editMessageText({
-          chatId,
-          messageId: progressMsgId,
-          text:
-            `⚙️ <b>Running Staging CLI command(s) before Jenkins…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(cmdLines)}</code>`
-        })
-        .catch(() => {});
+    if (stagingCmdRepos.length > 0) {
+      if (st.runningJenkins) {
+        st.runningJenkins.currentStep = 'local_command';
+        st.runningJenkins.commandRepoNames = stagingCmdRepos.map((r) => r.name);
+      }
+      if (progressMsgId) {
+        const localPhrase = this.formatLocalRepoCommandPhrase(stagingCmdRepos.map((r) => r.name));
+        const cmdLines = stagingCmdRepos
+          .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
+          .join('\n');
+        await this.telegram
+          .editMessageText({
+            chatId,
+            messageId: progressMsgId,
+            text:
+              `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
+              `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+              `<code>${escapeHtml(cmdLines)}</code>`
+          })
+          .catch(() => {});
+      }
     }
 
     for (const r of stagingCmdRepos) {
       const cmd = r.stagingCommand?.trim();
       if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'staging', wsLabel });
+        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'staging', wsLabel, ws });
         executedCmds.push(cmdRes);
         if (!cmdRes.success && !failedCmd) {
           failedCmd = cmdRes;
@@ -7363,6 +7561,10 @@ export class BotController {
     if (failedCmd) {
       st.runningJenkins = null;
       st.lastError = failedCmd.output || failedCmd.error;
+      const targetTurnOnFail = st.deployingTurn || st.activeTurn;
+      if (targetTurnOnFail) {
+        targetTurnOnFail.lastFailedCliCommand = { ...failedCmd, env: 'staging', isAfterRevert };
+      }
       await this.configStore.saveState();
 
       const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
@@ -7372,7 +7574,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -7387,7 +7589,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
@@ -7406,6 +7608,9 @@ export class BotController {
     }
 
     // ── STEP 2: Trigger & wait for Jenkins builds ────────────────────────────
+    if (st.runningJenkins) {
+      st.runningJenkins.currentStep = 'jenkins';
+    }
     const jenkins = this.jenkinsFactory(this.configStore.config.jenkins);
 
     const jobStatusMap = new Map();
@@ -7748,11 +7953,14 @@ export class BotController {
     const wsLabel = this.getWorkspaceLabel(ws);
     const executedCmds = [];
     let failedCmd = null;
+    const repoNames = stagingCmdRepos.map((r) => r.name);
+    const localPhrase = this.formatLocalRepoCommandPhrase(repoNames);
+    const capLocalPhrase = localPhrase.charAt(0).toUpperCase() + localPhrase.slice(1);
 
     for (const r of stagingCmdRepos) {
       const cmd = r.stagingCommand?.trim();
       if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'staging', wsLabel });
+        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'staging', wsLabel, ws });
         executedCmds.push(cmdRes);
         if (!cmdRes.success && !failedCmd) {
           failedCmd = cmdRes;
@@ -7765,6 +7973,10 @@ export class BotController {
 
     if (failedCmd) {
       st.lastError = failedCmd.output || failedCmd.error;
+      const targetTurnOnFail = st.deployingTurn || st.activeTurn;
+      if (targetTurnOnFail) {
+        targetTurnOnFail.lastFailedCliCommand = { ...failedCmd, env: 'staging', isAfterRevert };
+      }
       await this.configStore.saveState();
 
       const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
@@ -7774,7 +7986,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -7788,7 +8000,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Staging CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
@@ -7807,7 +8019,11 @@ export class BotController {
     }
 
     const targetTurn = st.deployingTurn || st.activeTurn;
+    if (targetTurn) {
+      targetTurn.lastFailedCliCommand = null;
+    }
     const cmdSummary = this.formatExecutedCliCommandsHtml(executedCmds);
+    const doneHeading = `✅ <b>${escapeHtml(capLocalPhrase)} finished!</b>`;
 
     const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
@@ -7838,7 +8054,7 @@ export class BotController {
       await this.telegram.sendMessage({
         chatId,
         text:
-          `✅ <b>Rollback Staging Command Succeeded!</b>\n\n${cmdSummary}\n\n` +
+          `✅ <b>Rollback ${escapeHtml(localPhrase)} finished!</b>\n\n${cmdSummary}\n\n` +
           (isParallelAgentActive
             ? `🤖 <i>Antigravity agent is still running in parallel with your next request…</i>`
             : `<b>${escapeHtml(wsLabel)}</b> is restored and ready for your next message!`),
@@ -7877,7 +8093,7 @@ export class BotController {
       await this.telegram.sendMessage({
         chatId,
         text:
-          `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}\n\n` +
+          `${doneHeading}\n\n${cmdSummary}${liveLinkLine}\n\n` +
           `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
       });
       return;
@@ -7905,7 +8121,7 @@ export class BotController {
 
       await this.telegram.sendMessage({
         chatId,
-        text: `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}`
+        text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
       });
       await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
       return;
@@ -7919,13 +8135,13 @@ export class BotController {
       if (hasProd) {
         await this.telegram.sendMessage({
           chatId,
-          text: `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}`
+          text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
         });
         await this.handleOkDeployProd(chatId, liveWs.id);
         return;
       }
       await this.#autoCompleteConfirmedTurn(chatId, liveWs, st, {
-        summaryHtml: `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}`
+        summaryHtml: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
       });
       return;
     }
@@ -7933,7 +8149,7 @@ export class BotController {
     await this.sendIsItOkayPrompt(
       chatId,
       liveWs,
-      `✅ <b>Staging Command Succeeded!</b>\n\n${cmdSummary}${liveLinkLine}`
+      `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
     );
   }
 
@@ -8123,24 +8339,32 @@ export class BotController {
     }
 
     if (prodTargets.length === 0 && prodCmdRepos.length > 0) {
+      const repoNames = prodCmdRepos.map((r) => r.name);
+      const localPhrase = this.formatLocalRepoCommandPhrase(repoNames);
       st.phase = 'RUNNING_PROD_JENKINS';
       st.runningJenkins = {
         type: 'prod',
         phase: 'RUNNING_PROD_JENKINS',
         deployTargets: [],
+        isLocalCommandOnly: true,
+        currentStep: 'local_command',
+        commandRepoNames: repoNames,
         isAfterRevert: false,
         progressMsgId: null,
         chatId,
         startedAt: this.nowProvider().toISOString()
       };
       st.lastError = null;
+      if (st.activeTurn) {
+        st.activeTurn.lastFailedCliCommand = null;
+      }
       await this.configStore.saveState();
 
       const cmdNames = prodCmdRepos.map((r) => `${r.name}: ${r.prodCommand.trim()}`).join(', ');
       const progressMsg = await this.telegram.sendMessage({
         chatId,
         text:
-          `🚀 <b>Triggered Production Command(s)…</b>\n\n` +
+          `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
           `<b>${escapeHtml(wsLabel)}</b>\n\n` +
           `<code>${escapeHtml(cmdNames)}</code>`
       });
@@ -8159,7 +8383,7 @@ export class BotController {
           await this.configStore.saveState();
           await this.telegram.sendMessage({
             chatId,
-            text: `❌ Production Command unexpected error: ${escapeHtml(err.message)}`
+            text: `❌ Error running ${escapeHtml(localPhrase)}: ${escapeHtml(err.message)}`
           });
         })
       );
@@ -8171,6 +8395,7 @@ export class BotController {
 
     if (st.activeTurn) {
       st.activeTurn.prodDeployedTargets = prodTargets;
+      st.activeTurn.lastFailedCliCommand = null;
     }
 
     st.phase = 'RUNNING_PROD_JENKINS';
@@ -8178,6 +8403,9 @@ export class BotController {
       type: 'prod',
       phase: 'RUNNING_PROD_JENKINS',
       deployTargets: prodTargets,
+      isLocalCommandOnly: false,
+      currentStep: prodCmdRepos.length > 0 ? 'local_command' : 'jenkins',
+      commandRepoNames: prodCmdRepos.map((r) => r.name),
       isAfterRevert: false,
       progressMsgId: null,
       chatId,
@@ -8188,12 +8416,21 @@ export class BotController {
 
     const isMultiProd = prodTargets.length > 1;
     const jobNames = prodTargets.map((d) => `${d.jenkinsJob} (${d.branch})`).join(', ');
+    const preProdPhrase =
+      prodCmdRepos.length > 0
+        ? this.formatLocalRepoCommandPhrase(prodCmdRepos.map((r) => r.name))
+        : '';
+    const preProdLines = prodCmdRepos.map((r) => `${r.name}: ${r.prodCommand.trim()}`).join('\n');
     const progressMsg = await this.telegram.sendMessage({
       chatId,
       text:
-        `🚀 <b>Triggered ${isMultiProd ? `${prodTargets.length} ` : ''}Production Jenkins deploy${isMultiProd ? 's in parallel' : ''}…</b>\n\n` +
-        `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-        `<code>${escapeHtml(jobNames)}</code>`
+        prodCmdRepos.length > 0
+          ? `⚙️ <b>Running ${escapeHtml(preProdPhrase)}…</b>\n\n` +
+            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+            `<code>${escapeHtml(preProdLines)}</code>`
+          : `🚀 <b>Triggered ${isMultiProd ? `${prodTargets.length} ` : ''}Production Jenkins deploy${isMultiProd ? 's in parallel' : ''}…</b>\n\n` +
+            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+            `<code>${escapeHtml(jobNames)}</code>`
     });
 
     if (st.runningJenkins) {
@@ -8237,26 +8474,33 @@ export class BotController {
     const executedCmds = [];
     let failedCmd = null;
 
-    if (prodCmdRepos.length > 0 && progressMsgId) {
-      const cmdLines = prodCmdRepos
-        .map((r) => `• ${r.name}: ${r.prodCommand.trim()}`)
-        .join('\n');
-      await this.telegram
-        .editMessageText({
-          chatId,
-          messageId: progressMsgId,
-          text:
-            `⚙️ <b>Running Production CLI command(s) before Production Jenkins…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(cmdLines)}</code>`
-        })
-        .catch(() => {});
+    if (prodCmdRepos.length > 0) {
+      if (st.runningJenkins) {
+        st.runningJenkins.currentStep = 'local_command';
+        st.runningJenkins.commandRepoNames = prodCmdRepos.map((r) => r.name);
+      }
+      if (progressMsgId) {
+        const localPhrase = this.formatLocalRepoCommandPhrase(prodCmdRepos.map((r) => r.name));
+        const cmdLines = prodCmdRepos
+          .map((r) => `${r.name}: ${r.prodCommand.trim()}`)
+          .join('\n');
+        await this.telegram
+          .editMessageText({
+            chatId,
+            messageId: progressMsgId,
+            text:
+              `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
+              `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+              `<code>${escapeHtml(cmdLines)}</code>`
+          })
+          .catch(() => {});
+      }
     }
 
     for (const r of prodCmdRepos) {
       const cmd = r.prodCommand?.trim();
       if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'prod', wsLabel });
+        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'prod', wsLabel, ws });
         executedCmds.push(cmdRes);
         if (!cmdRes.success && !failedCmd) {
           failedCmd = cmdRes;
@@ -8269,6 +8513,10 @@ export class BotController {
       st.runningJenkins = null;
       const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
       st.lastError = failedCmd.output || failedCmd.error;
+      const targetTurnOnFail = st.deployingTurn || st.activeTurn;
+      if (targetTurnOnFail) {
+        targetTurnOnFail.lastFailedCliCommand = { ...failedCmd, env: 'prod', isAfterRevert: false };
+      }
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
@@ -8276,7 +8524,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -8290,7 +8538,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
@@ -8311,6 +8559,9 @@ export class BotController {
     }
 
     // ── STEP 2: Trigger & wait for Production Jenkins builds ─────────────────
+    if (st.runningJenkins) {
+      st.runningJenkins.currentStep = 'jenkins';
+    }
     const jenkins = this.jenkinsFactory(this.configStore.config.jenkins);
 
     const jobStatusMap = new Map();
@@ -8551,11 +8802,13 @@ export class BotController {
     const wsLabel = this.getWorkspaceLabel(ws);
     const executedCmds = [];
     let failedCmd = null;
+    const repoNames = prodCmdRepos.map((r) => r.name);
+    const localPhrase = this.formatLocalRepoCommandPhrase(repoNames);
 
     for (const r of prodCmdRepos) {
       const cmd = r.prodCommand?.trim();
       if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'prod', wsLabel });
+        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'prod', wsLabel, ws });
         executedCmds.push(cmdRes);
         if (!cmdRes.success && !failedCmd) {
           failedCmd = cmdRes;
@@ -8571,13 +8824,17 @@ export class BotController {
     if (failedCmd) {
       const fullErrorOutput = String(failedCmd.output || failedCmd.error || 'Command failed.').trim();
       st.lastError = failedCmd.output || failedCmd.error;
+      const targetTurnOnFail = st.deployingTurn || st.activeTurn;
+      if (targetTurnOnFail) {
+        targetTurnOnFail.lastFailedCliCommand = { ...failedCmd, env: 'prod', isAfterRevert: false };
+      }
       await this.configStore.saveState();
 
       if (isParallelAgentActive) {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -8588,7 +8845,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production CLI Command Failed in ${escapeHtml(failedCmd.repoName)}:</b>\n` +
+          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
@@ -8609,6 +8866,9 @@ export class BotController {
     }
 
     const targetTurn = st.deployingTurn || st.activeTurn;
+    if (targetTurn) {
+      targetTurn.lastFailedCliCommand = null;
+    }
     const cmdSummary = this.formatExecutedCliCommandsHtml(executedCmds);
 
     if (targetTurn && targetTurn !== st.activeTurn) {
@@ -8636,7 +8896,7 @@ export class BotController {
       await this.telegram.sendMessage({
         chatId,
         text:
-          `✅ <b>Production Deploy Succeeded!</b>\n\n${cmdSummary}${prodLiveLinkLine}\n\n` +
+          `✅ <b>Production ${escapeHtml(localPhrase)} finished!</b>\n\n${cmdSummary}${prodLiveLinkLine}\n\n` +
           `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
       });
       return;
@@ -8666,7 +8926,7 @@ export class BotController {
     await this.telegram.sendMessage({
       chatId,
       text:
-        `✅ <b>Production Deploy Succeeded!</b>\n\n` +
+        `✅ <b>Production ${escapeHtml(localPhrase)} finished!</b>\n\n` +
         `<b>${escapeHtml(wsLabel)}</b>\n\n` +
         `${cmdSummary}${prodLiveLinkLine}\n\n` +
         `Ready for your next message!`,
@@ -8920,20 +9180,61 @@ export class BotController {
         break;
       }
       case 'RUNNING_JENKINS':
-      case 'RUNNING_REVERT_JENKINS':
+      case 'RUNNING_REVERT_JENKINS': {
+        const isLocalCmd = this.isRunningLocalCommandState(st);
+        const text = isLocalCmd
+          ? `${prefix}⏳ Running ${this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))} for <b>${escapeHtml(wsLabel)}</b>.`
+          : `${prefix}⏳ Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`;
         await this.telegram.sendMessage({
           chatId,
-          text: `${prefix}⏳ Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`
+          text
         });
         break;
-      case 'RUNNING_PROD_JENKINS':
+      }
+      case 'RUNNING_PROD_JENKINS': {
+        const isLocalCmd = this.isRunningLocalCommandState(st);
+        const text = isLocalCmd
+          ? `${prefix}⏳ Running ${this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))} for <b>${escapeHtml(wsLabel)}</b>.`
+          : `${prefix}⏳ Production Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`;
         await this.telegram.sendMessage({
           chatId,
-          text: `${prefix}⏳ Production Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`
+          text
         });
         break;
+      }
       case 'AWAITING_OK_OR_REVERT':
-        if (st.lastError && (!st.activeTurn?.prodBuilds || st.activeTurn.prodBuilds.length === 0)) {
+        if (st.activeTurn?.lastFailedCliCommand && st.lastError) {
+          const fc = st.activeTurn.lastFailedCliCommand;
+          const fullErrorOutput = String(fc.output || st.lastError || 'Command failed.').trim();
+          const isProdFail = fc.env === 'prod';
+          const sent = await this.telegram.sendMessage({
+            chatId,
+            text:
+              `${prefix}❌ <b>${isProdFail ? 'Production local' : 'Local'} ${escapeHtml(fc.repoName || '')} command failed:</b>\n` +
+              `<code>${escapeHtml(fc.command || '')}</code>\n\n` +
+              `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>` +
+              (isProdFail ? `\n\n<b>Retry production deploy, skip prod, or revert commit?</b>` : ''),
+            replyMarkup: {
+              inline_keyboard: isProdFail
+                ? [
+                    [{ text: '🔄 Retry Prod Deploy', callback_data: `ok:prod:${ws.id}` }],
+                    [
+                      { text: '✅ Yes (skip prod deploy)', callback_data: `ok:yes:${ws.id}` },
+                      { text: '↩️ Revert', callback_data: `ok:rev:${ws.id}` }
+                    ]
+                  ]
+                : [
+                    [
+                      { text: '🔄 Retry Command', callback_data: `jnk:yes:${ws.id}` },
+                      { text: '⏹ Finish Without Deploy', callback_data: `jnk:no:${ws.id}` }
+                    ]
+                  ]
+            }
+          });
+          if (sent?.message_id) {
+            this.registerWorkspacePromptMessage(ws.id, chatId, sent.message_id);
+          }
+        } else if (st.lastError && (!st.activeTurn?.prodBuilds || st.activeTurn.prodBuilds.length === 0)) {
           await this.sendJenkinsFailurePrompt(chatId, ws, st.activeTurn?.lastFailedBuild || {
             jobName: st.activeTurn?.lastFailedJob || '',
             buildNumber: st.activeTurn?.lastFailedBuildNumber,
