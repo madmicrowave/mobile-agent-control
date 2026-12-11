@@ -5340,4 +5340,122 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     st.phase = 'IDLE';
     await configStore.saveState();
   });
+
+  it('holds uploaded documents/files with a single Remove File button, waits for task message (including photos), and combines them into one agy run', async () => {
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+    const st = configStore.getWorkspaceState('payments');
+    st.phase = 'IDLE';
+    st.pendingPhotos = [];
+    await configStore.saveState();
+
+    const capturedRuns = [];
+    nextAgentBehavior = async (opts) => {
+      capturedRuns.push({
+        prompt: opts.prompt,
+        imagePaths: [...(opts.imagePaths || [])]
+      });
+      return {
+        conversationId: 'conv-doc-combined-1',
+        response: 'Processed attached .doc file and screenshot together.'
+      };
+    };
+
+    // 1) Auto-sent document upload (no caption) -> must NOT start agy, shows 1/5 + "up to 4 more" + single "🗑 Remove File" button
+    mockTg.clearSent();
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        document: {
+          file_id: 'doc_resume_1',
+          file_name: 'My RESUME.doc',
+          mime_type: 'application/msword'
+        }
+      })
+    );
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(capturedRuns.length, 0, 'Uploading a document without task text must NOT execute agy');
+    assert.equal(st.pendingPhotos.length, 1);
+    const docCard1 = mockTg.lastSent();
+    assert.match(docCard1.text, /📎 <b>File attached \(1\/5\):<\/b> <code>My RESUME\.doc<\/code>/);
+    assert.match(docCard1.text, /up to <b>4<\/b> more files or photos/i);
+    assert.match(docCard1.text, /send your task message explaining what to do/i);
+    assert.equal(docCard1.reply_markup?.inline_keyboard?.length, 1);
+    assert.equal(docCard1.reply_markup.inline_keyboard[0].length, 1, 'Must have only ONE button on file message');
+    assert.equal(docCard1.reply_markup.inline_keyboard[0][0].text, '🗑 Remove File');
+    assert.match(docCard1.reply_markup.inline_keyboard[0][0].callback_data, /^file:rm:payments:f_/);
+
+    // 2) Upload a 2nd document and test clicking "🗑 Remove File" removes only that 2nd file
+    mockTg.clearSent();
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        document: {
+          file_id: 'doc_extra_2',
+          file_name: 'Draft.pdf',
+          mime_type: 'application/pdf'
+        }
+      })
+    );
+    const docCard2 = mockTg.lastSent();
+    assert.match(docCard2.text, /File attached \(2\/5\).*Draft\.pdf/);
+    assert.match(docCard2.text, /up to <b>3<\/b> more files or photos/i);
+    const rmBtn2 = docCard2.reply_markup.inline_keyboard[0][0];
+    assert.equal(rmBtn2.text, '🗑 Remove File');
+
+    await controller.handleUpdate(makeCallback(rmBtn2.callback_data, docCard2.message_id));
+    assert.equal(st.pendingPhotos.length, 1, 'Only the clicked file should be removed');
+    assert.equal(st.pendingPhotos[0].originalName, 'My RESUME.doc');
+    assert.match(mockTg.lastSentOrEdited().text, /Removed attached file.*Draft\.pdf.*1\/5 still attached/);
+
+    // 3) Second message has a screenshot photo + task caption -> combines My RESUME.doc + photo + task text!
+    mockTg.clearSent();
+    mockTg.clearedMarkupMessages.length = 0;
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        caption: 'Fix central directory zip error when parsing this .doc resume',
+        photo: [{ file_id: 'err_screenshot_1', width: 1200, height: 800 }]
+      })
+    );
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(capturedRuns.length, 1, 'agy must execute once task message arrives');
+    assert.equal(capturedRuns[0].prompt, 'Fix central directory zip error when parsing this .doc resume');
+    assert.equal(capturedRuns[0].imagePaths.length, 2, 'Must combine .doc file and screenshot photo');
+    assert.match(capturedRuns[0].imagePaths[0], /\.doc$/);
+    assert.match(capturedRuns[0].imagePaths[1], /\.jpg$/);
+    assert.ok(
+      mockTg.clearedMarkupMessages.some((m) => m.message_id === docCard1.message_id),
+      'Remove File button on first file card must be cleared once execution starts'
+    );
+
+    // 4) Also verify: document -> captionless photo -> separate text message combines all 3 cleanly!
+    mockTg.clearSent();
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        document: {
+          file_id: 'doc_spec_3',
+          file_name: 'Spec.docx',
+          mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        }
+      })
+    );
+    await controller.handleUpdate(
+      makeUserMsg(undefined, {
+        photo: [{ file_id: 'ui_mockup_3', width: 1200, height: 800 }]
+      })
+    );
+    assert.equal(capturedRuns.length, 1, 'Captionless photo after document must still wait for task text');
+    const holdPhotoCard = mockTg.lastSent();
+    assert.equal(holdPhotoCard.reply_markup.inline_keyboard.flat().length, 1);
+    assert.equal(holdPhotoCard.reply_markup.inline_keyboard[0][0].text, '🗑 Remove File');
+
+    await controller.handleUpdate(makeUserMsg('Implement spec with this UI mockup'));
+    await controller.waitForBackgroundTasks();
+
+    assert.equal(capturedRuns.length, 2);
+    assert.equal(capturedRuns[1].prompt, 'Implement spec with this UI mockup');
+    assert.equal(capturedRuns[1].imagePaths.length, 2);
+    assert.match(capturedRuns[1].imagePaths[0], /\.docx$/);
+    assert.match(capturedRuns[1].imagePaths[1], /\.jpg$/);
+  });
 });

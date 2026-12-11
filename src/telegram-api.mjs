@@ -690,7 +690,7 @@ export class TelegramApi {
 
     const cleanPrefExt =
       preferredExt && /^\.[a-z0-9]{1,10}$/i.test(preferredExt) ? preferredExt.toLowerCase() : '';
-    const ext = path.extname(fileInfo.file_path) || cleanPrefExt || '.jpg';
+    const ext = cleanPrefExt || path.extname(fileInfo.file_path) || '.jpg';
     const finalPath = destPath.endsWith(ext) ? destPath : `${destPath}${ext}`;
     await fsp.mkdir(path.dirname(finalPath), { recursive: true, mode: 0o700 });
     await fsp.writeFile(finalPath, res.buffer, { mode: 0o600 });

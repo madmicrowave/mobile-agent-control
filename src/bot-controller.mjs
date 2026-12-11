@@ -1317,6 +1317,8 @@ export class BotController {
             incomingAttachment.preferredExt
           );
           savedPhoto = {
+            id: `f_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+            kind: incomingAttachment.kind || 'photo',
             path: savedPath,
             fileName: path.basename(savedPath),
             originalName:
@@ -1324,7 +1326,9 @@ export class BotController {
               incomingAttachment.displayName !== 'photo.jpg' &&
               incomingAttachment.displayName !== 'file'
                 ? incomingAttachment.displayName
-                : path.basename(savedPath)
+                : path.basename(savedPath),
+            chatId,
+            noticeMessageId: null
           };
         } catch (dlErr) {
           await this.telegram.sendMessage({
@@ -1361,32 +1365,133 @@ export class BotController {
       const nowMs = this.nowProvider().getTime();
       let mergedPhotos = savedPhoto ? [savedPhoto] : [];
 
-      // Coalesce captionless photo(s) followed shortly by prompt text (or additional captionless photos)
-      if (!msg.media_group_id) {
-        const recentPhotoOnlyCandidate = this.#findRecentPendingCandidate(st, ws.id, (cVal) => {
-          if (String(cVal.chatId) !== String(chatId)) return false;
-          if (cVal.text || !Array.isArray(cVal.photos) || cVal.photos.length === 0) return false;
-          const ageMs = nowMs - new Date(cVal.createdAt || 0).getTime();
-          return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 120_000;
-        });
+      // Coalesce captionless files/photos followed by more files/photos or the task message
+      const recentAttachmentOnlyCandidate = this.#findRecentPendingCandidate(st, ws.id, (cVal) => {
+        if (String(cVal.chatId) !== String(chatId)) return false;
+        if (msg.media_group_id && !cVal.awaitingTaskText) return false;
+        if (cVal.text || !Array.isArray(cVal.photos) || cVal.photos.length === 0) return false;
+        const ageMs = nowMs - new Date(cVal.createdAt || 0).getTime();
+        const ttlMs = cVal.awaitingTaskText ? 15 * 60_000 : 120_000;
+        return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= ttlMs;
+      });
 
-        if (recentPhotoOnlyCandidate) {
-          if (savedPhoto && !promptText && recentPhotoOnlyCandidate.photos.length < MAX_FILES_PER_TURN) {
-            recentPhotoOnlyCandidate.photos.push(savedPhoto);
-            recentPhotoOnlyCandidate.createdAt = this.nowProvider().toISOString();
-            this.#savePendingQueueCandidate(st, recentPhotoOnlyCandidate);
-            await this.configStore.saveState();
+      // When a document/file is auto-sent without caption (or while a document is waiting for its task message),
+      // hold up to MAX_FILES_PER_TURN files/photos with a single "Remove File" button until the task message arrives!
+      const isDocumentWaitingForTask =
+        !promptText &&
+        Boolean(
+          incomingAttachment?.kind === 'document' || recentAttachmentOnlyCandidate?.awaitingTaskText
+        );
+
+      if (isDocumentWaitingForTask) {
+        const targetCandidate =
+          recentAttachmentOnlyCandidate || {
+            id: `q_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+            wsId: ws.id,
+            chatId,
+            userMessageId: msg.message_id || null,
+            promptMessageId: null,
+            noticeMessageIds: [],
+            awaitingTaskText: true,
+            text: '',
+            photos: [],
+            mediaGroupId: msg.media_group_id || null,
+            user: senderName,
+            createdAt: this.nowProvider().toISOString()
+          };
+        targetCandidate.awaitingTaskText = true;
+        if (msg.media_group_id) {
+          targetCandidate.mediaGroupId = msg.media_group_id;
+        }
+        targetCandidate.createdAt = this.nowProvider().toISOString();
+
+        if (savedPhoto) {
+          if (targetCandidate.photos.length >= MAX_FILES_PER_TURN) {
+            await fsp.rm(savedPhoto.path, { force: true }).catch(() => {});
+            await this.telegram.sendMessage({
+              chatId,
+              text:
+                `⚠️ <b>Maximum ${MAX_FILES_PER_TURN} files or photos allowed at once</b> (${targetCandidate.photos.length}/${MAX_FILES_PER_TURN} already attached for <b>${escapeHtml(wsLabel)}</b>).\n\n` +
+                `Send your task message explaining what to do, or remove an attached file first.`
+            });
             return;
           }
-          if (!savedPhoto && promptText) {
-            mergedPhotos = [...recentPhotoOnlyCandidate.photos];
-            if (recentPhotoOnlyCandidate.promptMessageId) {
-              await this.telegram
-                .clearInlineButtons(chatId, recentPhotoOnlyCandidate.promptMessageId)
-                .catch(() => {});
-            }
-            this.#deletePendingQueueCandidate(st, recentPhotoOnlyCandidate.id);
+          targetCandidate.photos.push(savedPhoto);
+        }
+
+        this.#savePendingQueueCandidate(st, targetCandidate);
+        await this.configStore.saveState();
+
+        const count = targetCandidate.photos.length;
+        const remaining = MAX_FILES_PER_TURN - count;
+        const isDoc = savedPhoto?.kind === 'document';
+        const displayFileName = savedPhoto?.originalName || savedPhoto?.fileName || 'file';
+        const headerLine = isDoc
+          ? `📎 <b>File attached (${count}/${MAX_FILES_PER_TURN}):</b> <code>${escapeHtml(displayFileName)}</code> for <b>${escapeHtml(wsLabel)}</b>.`
+          : `🖼 <b>Photo attached (${count}/${MAX_FILES_PER_TURN})</b> for <b>${escapeHtml(wsLabel)}</b>.`;
+        const moreHint =
+          remaining > 0
+            ? `You can attach up to <b>${remaining}</b> more ${remaining === 1 ? 'file or photo' : 'files or photos'}, and send your task message explaining what to do:`
+            : `Maximum ${MAX_FILES_PER_TURN} files/photos attached. Now send your task message explaining what to do:`;
+
+        const sentHoldNotice = await this.telegram.sendMessage({
+          chatId,
+          text: `${headerLine}\n\n${moreHint}`,
+          replyMarkup: savedPhoto
+            ? {
+                inline_keyboard: [
+                  [
+                    {
+                      text: '🗑 Remove File',
+                      callback_data: `file:qrm:${ws.id}:${targetCandidate.id}:${savedPhoto.id}`
+                    }
+                  ]
+                ]
+              }
+            : undefined,
+          replyToMessageId: msg.message_id || undefined
+        });
+        if (sentHoldNotice?.message_id) {
+          if (savedPhoto) savedPhoto.noticeMessageId = sentHoldNotice.message_id;
+          targetCandidate.noticeMessageIds = [
+            ...(Array.isArray(targetCandidate.noticeMessageIds) ? targetCandidate.noticeMessageIds : []),
+            sentHoldNotice.message_id
+          ];
+          this.#savePendingQueueCandidate(st, targetCandidate);
+          await this.configStore.saveState();
+        }
+        return;
+      }
+
+      if (recentAttachmentOnlyCandidate) {
+        if (savedPhoto && !promptText && recentAttachmentOnlyCandidate.photos.length < MAX_FILES_PER_TURN) {
+          recentAttachmentOnlyCandidate.photos.push(savedPhoto);
+          recentAttachmentOnlyCandidate.createdAt = this.nowProvider().toISOString();
+          this.#savePendingQueueCandidate(st, recentAttachmentOnlyCandidate);
+          await this.configStore.saveState();
+          return;
+        }
+        if (promptText) {
+          const combinedFromHold = [...recentAttachmentOnlyCandidate.photos];
+          if (savedPhoto && combinedFromHold.length < MAX_FILES_PER_TURN) {
+            combinedFromHold.push(savedPhoto);
+          } else if (savedPhoto) {
+            await fsp.rm(savedPhoto.path, { force: true }).catch(() => {});
           }
+          mergedPhotos = combinedFromHold;
+          const noticeIdsToClear = new Set([
+            ...(recentAttachmentOnlyCandidate.promptMessageId
+              ? [recentAttachmentOnlyCandidate.promptMessageId]
+              : []),
+            ...(Array.isArray(recentAttachmentOnlyCandidate.noticeMessageIds)
+              ? recentAttachmentOnlyCandidate.noticeMessageIds
+              : []),
+            ...recentAttachmentOnlyCandidate.photos.map((p) => p?.noticeMessageId).filter(Boolean)
+          ]);
+          for (const nId of noticeIdsToClear) {
+            await this.telegram.clearInlineButtons(chatId, nId).catch(() => {});
+          }
+          this.#deletePendingQueueCandidate(st, recentAttachmentOnlyCandidate.id);
         }
       }
 
@@ -1547,12 +1652,32 @@ export class BotController {
     }
 
     if (incomingAttachment) {
+      const isDocumentUpload = incomingAttachment.kind === 'document';
+      const hasExistingDocument = Array.isArray(st.pendingPhotos)
+        ? st.pendingPhotos.some((p) => p?.kind === 'document')
+        : false;
+
       if (st.pendingPhotos.length >= MAX_FILES_PER_TURN) {
         if (text) {
           await this.startAgentTurn(chatId, ws, text, {
             extraNotice: `⚠️ Max ${MAX_FILES_PER_TURN} files allowed at once — kept the ${MAX_FILES_PER_TURN} already-attached files and skipped 1 extra file.`,
             replyToMessageId: msg.message_id || null,
             user: senderName
+          });
+          return;
+        }
+        if (isDocumentUpload || hasExistingDocument) {
+          await this.telegram.sendMessage({
+            chatId,
+            text:
+              `⚠️ <b>Maximum ${MAX_FILES_PER_TURN} files or photos allowed at once</b> (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN} already attached for <b>${escapeHtml(wsLabel)}</b>).\n\n` +
+              `Send your task message explaining what to do to process these ${MAX_FILES_PER_TURN} attached items, or remove a file first:`,
+            replyMarkup: {
+              inline_keyboard: [
+                [{ text: '🗑 Remove File', callback_data: `file:rm:${ws.id}:last` }]
+              ]
+            },
+            replyToMessageId: msg.message_id || undefined
           });
           return;
         }
@@ -1593,7 +1718,9 @@ export class BotController {
       }
 
       const baseName = path.basename(savedPath);
-      st.pendingPhotos.push({
+      const savedItem = {
+        id: `f_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+        kind: incomingAttachment.kind || 'photo',
         path: savedPath,
         fileName: baseName,
         originalName:
@@ -1601,11 +1728,14 @@ export class BotController {
           incomingAttachment.displayName !== 'photo.jpg' &&
           incomingAttachment.displayName !== 'file'
             ? incomingAttachment.displayName
-            : baseName
-      });
+            : baseName,
+        chatId,
+        noticeMessageId: null
+      };
+      st.pendingPhotos.push(savedItem);
       await this.configStore.saveState();
 
-      // Single file WITH caption -> execute immediately as one single message!
+      // Attachment WITH task caption/text -> combine all pending files/photos + text and execute!
       if (text) {
         await this.startAgentTurn(chatId, ws, text, {
           replyToMessageId: msg.message_id || null,
@@ -1614,8 +1744,36 @@ export class BotController {
         return;
       }
 
-      // Single file WITHOUT caption -> hold up to MAX_FILES_PER_TURN (5) files for prompt
+      // Single file/photo WITHOUT caption -> hold up to MAX_FILES_PER_TURN (5) files/photos for task prompt
       const remaining = MAX_FILES_PER_TURN - st.pendingPhotos.length;
+
+      if (isDocumentUpload || hasExistingDocument) {
+        const displayFileName = savedItem.originalName || savedItem.fileName;
+        const headerLine = isDocumentUpload
+          ? `📎 <b>File attached (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN}):</b> <code>${escapeHtml(displayFileName)}</code> for <b>${escapeHtml(wsLabel)}</b>.`
+          : `🖼 <b>Photo attached (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN})</b> for <b>${escapeHtml(wsLabel)}</b>.`;
+        const moreHint =
+          remaining > 0
+            ? `You can attach up to <b>${remaining}</b> more ${remaining === 1 ? 'file or photo' : 'files or photos'}, and send your task message explaining what to do:`
+            : `Maximum ${MAX_FILES_PER_TURN} files/photos attached. Now send your task message explaining what to do:`;
+
+        const sentNotice = await this.telegram.sendMessage({
+          chatId,
+          text: `${headerLine}\n\n${moreHint}`,
+          replyMarkup: {
+            inline_keyboard: [
+              [{ text: '🗑 Remove File', callback_data: `file:rm:${ws.id}:${savedItem.id}` }]
+            ]
+          },
+          replyToMessageId: msg.message_id || undefined
+        });
+        if (sentNotice?.message_id) {
+          savedItem.noticeMessageId = sentNotice.message_id;
+          await this.configStore.saveState();
+        }
+        return;
+      }
+
       await this.telegram.sendMessage({
         chatId,
         text:
@@ -1653,6 +1811,8 @@ export class BotController {
     );
     const baseName = path.basename(savedPath);
     return {
+      id: `f_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+      kind: incomingAttachment.kind || 'photo',
       path: savedPath,
       fileName: baseName,
       originalName:
@@ -1668,6 +1828,7 @@ export class BotController {
     if (Array.isArray(msg.photo) && msg.photo.length > 0) {
       // Highest resolution photo is last in Telegram's photo array
       return {
+        kind: 'photo',
         fileId: msg.photo[msg.photo.length - 1].file_id,
         preferredExt: '.jpg',
         displayName: 'photo.jpg'
@@ -1678,6 +1839,7 @@ export class BotController {
       const ext = rawName ? path.extname(rawName) : '';
       const isImg = typeof msg.document.mime_type === 'string' && msg.document.mime_type.startsWith('image/');
       return {
+        kind: 'document',
         fileId: msg.document.file_id,
         preferredExt: ext || (isImg ? '.png' : ''),
         displayName: rawName || 'file'
@@ -2740,6 +2902,8 @@ export class BotController {
           if ((st.pendingPhotos?.length || 0) + batch.files.length < MAX_FILES_PER_TURN) {
             const baseName = path.basename(savedPath);
             batch.files.push({
+              id: `f_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+              kind: incomingAttachment.kind || 'photo',
               path: savedPath,
               fileName: baseName,
               originalName:
@@ -2747,7 +2911,9 @@ export class BotController {
                 incomingAttachment.displayName !== 'photo.jpg' &&
                 incomingAttachment.displayName !== 'file'
                   ? incomingAttachment.displayName
-                  : baseName
+                  : baseName,
+              chatId,
+              noticeMessageId: null
             });
           } else {
             batch.skippedCount += 1;
@@ -2817,6 +2983,43 @@ export class BotController {
 
       if (st.pendingPhotos.length > 0) {
         const remaining = MAX_FILES_PER_TURN - st.pendingPhotos.length;
+        const hasPendingDoc = st.pendingPhotos.some((p) => p?.kind === 'document');
+        if (hasPendingDoc) {
+          const addedNames = batch.files
+            .map((f) => f.originalName || f.fileName)
+            .filter(Boolean);
+          const namesSnippet =
+            addedNames.length > 0
+              ? `: <code>${escapeHtml(addedNames.join(', '))}</code>`
+              : '';
+          const moreHint =
+            remaining > 0
+              ? `You can attach up to <b>${remaining}</b> more ${remaining === 1 ? 'file or photo' : 'files or photos'}, and send your task message explaining what to do:`
+              : `Maximum ${MAX_FILES_PER_TURN} files/photos attached. Now send your task message explaining what to do:`;
+          const rmCallback =
+            batch.files.length === 1 && batch.files[0]?.id
+              ? `file:rm:${ws.id}:${batch.files[0].id}`
+              : `file:rmbatch:${ws.id}`;
+          const sentBatchNotice = await this.telegram.sendMessage({
+            chatId: batch.chatId,
+            text:
+              `📎 <b>File attached (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN})</b>${namesSnippet} for <b>${escapeHtml(this.getWorkspaceLabel(ws))}</b>.` +
+              (extraNotice ? `\n\n${escapeHtml(extraNotice)}` : '') +
+              `\n\n${moreHint}`,
+            replyMarkup: {
+              inline_keyboard: [[{ text: '🗑 Remove File', callback_data: rmCallback }]]
+            },
+            replyToMessageId: batch.lastMessageId || undefined
+          });
+          if (sentBatchNotice?.message_id) {
+            for (const f of batch.files) {
+              if (f) f.noticeMessageId = sentBatchNotice.message_id;
+            }
+            await this.configStore.saveState();
+          }
+          return;
+        }
+
         await this.telegram.sendMessage({
           chatId: batch.chatId,
           text:
@@ -3327,10 +3530,10 @@ export class BotController {
         const wsId = data.slice('photo:run:'.length);
         const ws = this.getWorkspace(wsId);
         if (ws) {
-          const senderName = query.from
-            ? query.from.username
-              ? `@${query.from.username}`
-              : [query.from.first_name, query.from.last_name].filter(Boolean).join(' ') || String(query.from.id)
+          const senderName = cb.from
+            ? cb.from.username
+              ? `@${cb.from.username}`
+              : [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || String(cb.from.id)
             : '';
           await this.#flushInputBatch(wsId);
           await this.telegram.clearInlineButtons(chatId, messageId);
@@ -3348,13 +3551,139 @@ export class BotController {
         const wsId = data.slice('photo:clr:'.length);
         this.#cancelInputBatch(wsId);
         const st = this.configStore.getWorkspaceState(wsId);
+        const toRemove = [...(st.pendingPhotos || [])];
         st.pendingPhotos = [];
         await this.configStore.saveState();
+        for (const item of toRemove) {
+          if (item?.path) await fsp.rm(item.path, { force: true }).catch(() => {});
+          if (item?.noticeMessageId && Number(item.noticeMessageId) !== Number(messageId)) {
+            await this.telegram.clearInlineButtons(item.chatId || chatId, item.noticeMessageId).catch(() => {});
+          }
+        }
         await this.telegram.clearInlineButtons(chatId, messageId);
         await this.telegram.sendMessage({
           chatId,
           text: '🗑 Cleared attached file(s)/photo(s).'
         });
+        return;
+      }
+
+      if (data.startsWith('file:rm:')) {
+        const parts = data.split(':');
+        const wsId = parts[2];
+        const fileItemId = parts[3];
+        this.#cancelInputBatch(wsId);
+        const st = this.configStore.getWorkspaceState(wsId);
+        st.pendingPhotos = Array.isArray(st.pendingPhotos) ? st.pendingPhotos : [];
+
+        const idx =
+          fileItemId === 'last'
+            ? st.pendingPhotos.length - 1
+            : st.pendingPhotos.findIndex((p) => p && p.id === fileItemId);
+
+        if (idx === -1 || idx < 0) {
+          await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          return;
+        }
+
+        const [removed] = st.pendingPhotos.splice(idx, 1);
+        await this.configStore.saveState();
+        if (removed?.path) {
+          await fsp.rm(removed.path, { force: true }).catch(() => {});
+        }
+        const removedLabel = removed?.originalName || removed?.fileName || 'file';
+        const remainingCount = st.pendingPhotos.length;
+        if (chatId && messageId) {
+          await this.telegram
+            .editMessageText({
+              chatId,
+              messageId,
+              text:
+                `🗑 Removed attached file <code>${escapeHtml(removedLabel)}</code>` +
+                (remainingCount > 0
+                  ? ` (${remainingCount}/${MAX_FILES_PER_TURN} still attached).`
+                  : '.'),
+              replyMarkup: { inline_keyboard: [] }
+            })
+            .catch(async () => {
+              await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+            });
+        }
+        return;
+      }
+
+      if (data.startsWith('file:rmbatch:')) {
+        const wsId = data.slice('file:rmbatch:'.length);
+        this.#cancelInputBatch(wsId);
+        const st = this.configStore.getWorkspaceState(wsId);
+        const toRemove = [...(st.pendingPhotos || [])];
+        st.pendingPhotos = [];
+        await this.configStore.saveState();
+        for (const item of toRemove) {
+          if (item?.path) await fsp.rm(item.path, { force: true }).catch(() => {});
+          if (item?.noticeMessageId && Number(item.noticeMessageId) !== Number(messageId)) {
+            await this.telegram.clearInlineButtons(item.chatId || chatId, item.noticeMessageId).catch(() => {});
+          }
+        }
+        if (chatId && messageId) {
+          await this.telegram
+            .editMessageText({
+              chatId,
+              messageId,
+              text: '🗑 Removed attached file(s).',
+              replyMarkup: { inline_keyboard: [] }
+            })
+            .catch(async () => {
+              await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+            });
+        }
+        return;
+      }
+
+      if (data.startsWith('file:qrm:')) {
+        const parts = data.split(':');
+        const wsId = parts[2];
+        const candidateId = parts[3];
+        const fileItemId = parts[4];
+        const st = this.configStore.getWorkspaceState(wsId);
+        const candidate = this.#getPendingQueueCandidate(st, candidateId);
+        if (!candidate || !Array.isArray(candidate.photos)) {
+          await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          return;
+        }
+        const idx = candidate.photos.findIndex((p) => p && p.id === fileItemId);
+        if (idx === -1) {
+          await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          return;
+        }
+        const [removed] = candidate.photos.splice(idx, 1);
+        if (removed?.path) {
+          await fsp.rm(removed.path, { force: true }).catch(() => {});
+        }
+        if (candidate.photos.length === 0 && !candidate.text) {
+          this.#deletePendingQueueCandidate(st, candidateId);
+        } else {
+          this.#savePendingQueueCandidate(st, candidate);
+        }
+        await this.configStore.saveState();
+        const removedLabel = removed?.originalName || removed?.fileName || 'file';
+        const remainingCount = candidate.photos.length;
+        if (chatId && messageId) {
+          await this.telegram
+            .editMessageText({
+              chatId,
+              messageId,
+              text:
+                `🗑 Removed attached file <code>${escapeHtml(removedLabel)}</code>` +
+                (remainingCount > 0
+                  ? ` (${remainingCount}/${MAX_FILES_PER_TURN} still attached).`
+                  : '.'),
+              replyMarkup: { inline_keyboard: [] }
+            })
+            .catch(async () => {
+              await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+            });
+        }
         return;
       }
 
@@ -5127,6 +5456,13 @@ export class BotController {
     }
 
     await this.#clearLastFailedRetryButton(st, chatId);
+    for (const item of allQueuedFiles) {
+      if (item?.noticeMessageId) {
+        await this.telegram
+          .clearInlineButtons(item.chatId || chatId, item.noticeMessageId)
+          .catch(() => {});
+      }
+    }
 
     if (!isAddFix || !st.baselineSnapshots) {
       const baselineSnapshots = await snapshotWorkspaceRepos(ws.repos || []);
