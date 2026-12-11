@@ -1,8 +1,6 @@
-<div align="center">
+# Mobile Agent Control (`mac.app` / AI MAC) — Native macOS App for Telegram AI Coding
 
-<img src="./assets/banner.png" alt="Mobile Agent Control (mac.app / AI MAC) — Open-Source Native macOS Application to Control AI Coding Workspaces, Git &amp; Jenkins CI/CD via Telegram" width="100%" />
-
-# Mobile Agent Control (`mac.app` / <small>AI</small> MAC) — Native macOS App for Telegram AI Coding
+![Mobile Agent Control (mac.app / AI MAC) — Open-Source Native macOS Application to Control AI Coding Workspaces, Git & Jenkins CI/CD via Telegram](./assets/banner.png)
 
 **Control your local Mac coding agents (Gemini, Claude, DeepSeek, Codex, Ollama) remotely from your phone via Telegram — inspect diffs, approve commits, and trigger CI/CD deploys with zero port forwarding.**
 
@@ -13,13 +11,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
 [![Powered by DOMONK Factory](https://img.shields.io/badge/Powered%20by-DOMONK%20Factory-7c3aed)](https://domonk.com)
 
-[**Download `mac.app`**](https://github.com/madmicrowave/mobile-agent-control/releases/latest) • [**Quickstart**](#-3-step-quickstart-under-1-minute) • [**App Screenshots**](#native-macos-application-preview) • [**AI Engines & Providers**](#supported-ai-models--dual-engine-architecture) • [**2-Minute Setup**](#easy-2-minute-setup-100-gui--no-cli-needed) • [**Telegram Workflow**](#controlling-workspaces-via-telegram) • [**FAQ**](#frequently-asked-questions-faq)
-
-</div>
+[**Download `mac.app`**](https://github.com/madmicrowave/mobile-agent-control/releases/latest) • [**Quickstart**](#3-step-quickstart-under-1-minute) • [**App Screenshots**](#native-macos-application-preview) • [**AI Engines & Providers**](#supported-ai-models--dual-engine-architecture) • [**2-Minute Setup**](#easy-2-minute-setup-100-gui-no-cli-needed) • [**Telegram Workflow**](#controlling-workspaces-via-telegram) • [**FAQ**](#frequently-asked-questions-faq)
 
 ---
 
-### ⚡️ 3-Step Quickstart (Under 1 Minute)
+## 3-Step Quickstart (Under 1 Minute)
 
 ```bash
 # 1. Clone & launch the native macOS menu bar app (mac.app)
@@ -45,6 +41,7 @@ git clone https://github.com/madmicrowave/mobile-agent-control.git && cd mobile-
 Send instructions or attach UI screenshots from your phone while away from your desk. The local AI agent executes prompts on your Mac inside your selected workspace/project, modifies files, runs tests, presents formatted summaries with git diffs, and automatically triggers deployment pipelines (Jenkins, GitHub, Google Cloud Build) to Staging and Production — perfect for doing real coding work, fixing bugs, and deploying changes on the go without sitting at your desk.
 
 You can code, debug, review git diffs, commit, push, and deploy to Jenkins, GitHub, or Google Cloud Build from anywhere using your choice of frontier AI models:
+
 - **Google Gemini**: Gemini 3.8 Flash, Gemini 4 Argon, Gemini 4 Carbon (low, medium, high effort levels)
 - **Anthropic Claude**: Claude Opus 5.5, Claude Sonnet 5.5, Claude 3.7 Sonnet, Claude 3.5 Sonnet
 - **DeepSeek**: DeepSeek V3 (`deepseek-chat`), DeepSeek R1 (`deepseek-reasoner`)
@@ -53,6 +50,7 @@ You can code, debug, review git diffs, commit, push, and deploy to Jenkins, GitH
 - **Personal Local AI Models (100% Offline & Private)**: Ollama (`llama3.3`, `qwen2.5-coder:32b`, `deepseek-r1:32b`, `mistral`, `codellama`), LM Studio, vLLM, LocalAI, Jan, or OpenRouter
 
 Whether you are away from your desk, commuting, or testing a mobile build on your phone, you can:
+
 1. **Switch between any local Mac Workspace** in one tap (`🔀 Workspace`) — each with its own AI model, effort level, active chat, and Git repositories.
 2. **Continue your live Desktop chat** (`Same Chat •`) or start a **`🆕 New Chat`** — sending text prompts and up to **5 UI screenshots** at once.
 3. **Iterate with "Add Fix" in the Same Process**: Review changed files (`M` / `A` / `D`), tap **`Add Fix`** to supply follow-up instructions without committing or resetting state, or tap **`✅ Yes`** to commit & push.
@@ -108,7 +106,9 @@ Mobile Agent Control natively supports connecting to any local OpenAI-compatible
 | **OpenRouter** | `https://openrouter.ai/api/v1` | Enter your OpenRouter API key |
 
 #### Autonomous Tool-Calling Agent Loop
+
 When you select **Direct API** with your personal local endpoint, `mac.app`'s built-in engine executes an **autonomous tool-calling loop** directly on your Mac:
+
 - **`read_file`**: Reads target files and inspects surrounding code.
 - **`list_dir`**: Explores directory trees and workspace structure.
 - **`write_file`**: Creates new files or overwrites existing files.
@@ -123,42 +123,37 @@ The local model reasons, inspects files, applies changes, and returns a formatte
 
 `mac.app` is compiled natively with Apple `AppKit`, `SwiftUI`, `Combine`, and `IOKit` — zero Electron bloat and zero third-party npm dependencies.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./assets/macos-general-tab.png" alt="mac.app General Tab — AI Engines, Telegram &amp; CI/CD Deployment Settings" width="100%" />
-      <br />
-      <sub><b>Tab 1: General</b> — Unified <b>1. AI Engines &amp; Models</b> (AGY CLI, Cloud Code, Codex CLI, Direct API, Aider CLI), <b>2. Telegram</b> (token &amp; 1-click verify), <b>3. CI/CD Deployment</b> (Jenkins, GitHub, Google Cloud with 1-click tests), Login Item toggle &amp; live sleep-prevention indicator.</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./assets/macos-workspaces-tab.png" alt="mac.app Workspaces Tab — Inline + Workspace Creation, AI Models, Multi-CI/CD &amp; Git Repos" width="100%" />
-      <br />
-      <sub><b>Tab 2: Workspaces</b> — Click <b><code>+</code></b> to add Workspaces inline, scan single or multi-repo folders, pick AI models (Gemini, Claude, DeepSeek, OpenAI, Qwen, Local), and choose Git-only checkbox or Staging → Prod CI/CD (Jenkins, GitHub, Google Cloud).</sub>
-    </td>
-  </tr>
-</table>
+![mac.app General Tab — AI Engines, Telegram & CI/CD Deployment Settings](./assets/macos-general-tab.png)
 
-<img src="./assets/settings-tabs-preview.svg" alt="mac.app 4 Tabs Overview — General, Workspaces, Tutorial &amp; Logbook" width="100%" />
+**Tab 1: General** — Unified **1. AI Engines & Models** (AGY CLI, Cloud Code, Codex CLI, Direct API, Aider CLI), **2. Telegram** (token & 1-click verify), **3. CI/CD Deployment** (Jenkins, GitHub, Google Cloud with 1-click tests), Login Item toggle & live sleep-prevention indicator.
+
+![mac.app Workspaces Tab — Inline + Workspace Creation, AI Models, Multi-CI/CD & Git Repos](./assets/macos-workspaces-tab.png)
+
+**Tab 2: Workspaces** — Click **`+`** to add Workspaces inline, scan single or multi-repo folders, pick AI models (Gemini, Claude, DeepSeek, OpenAI, Qwen, Local), and choose Git-only checkbox or Staging → Prod CI/CD (Jenkins, GitHub, Google Cloud).
+
+![mac.app 4 Tabs Overview — General, Workspaces, Tutorial & Logbook](./assets/settings-tabs-preview.svg)
 
 ---
 
-## Easy 2-Minute Setup (100% GUI — No CLI Needed)
+## Easy 2-Minute Setup (100% GUI, No CLI Needed)
 
 ### 1. Download or Build `mac.app`
 
 - **Option A — Download Prebuilt macOS App (Fastest)**:
   Download **`mac-macOS.zip`** from [**GitHub Releases**](https://github.com/madmicrowave/mobile-agent-control/releases/latest), unzip it, drag **`mac.app`** into `/Applications`, and double-click **`mac.app`**.
 - **Option B — Build from Source in One Command**:
+
   ```bash
   git clone https://github.com/madmicrowave/mobile-agent-control.git
   cd mobile-agent-control
   npm start
   ```
+  
   `npm start` compiles **`mac.app`** natively with `swiftc` and opens **Open App**.
 
 ### 2. Configure `General` & `Workspaces` Inside `mac.app`
 
-1. **Click `<small>AI</small> MAC` in Menu Bar → `Open App`** *(shows `mac.app` in your bottom Dock while open)*:
+1. **Click `AI MAC` in Menu Bar → `Open App`** *(shows `mac.app` in your bottom Dock while open)*:
    - In the **`General`** tab (organized into 3 clear cards):
      - **1. AI Engines & Models**:
        - *Default Model & Effort*: Choose your default model family (e.g. `Gemini 3.8 Flash`, `Claude 3.7 Sonnet`, `DeepSeek V3`, `Qwen 2.5 Coder`) and effort level (`low`, `medium`, `high`).
@@ -172,7 +167,7 @@ The local model reasons, inspects files, applies changes, and returns a formatte
    - Enter a **Workspace Label** (e.g. `FRONTEND`, `BACKEND API`), click **Browse...** to pick your project folder, and click **Re-Scan**.
    - Select the Workspace's **AI Execution Engine** (**AGY CLI** [default], **Cloud Code**, **Codex CLI**, **Direct API**, or **Aider CLI**) and **AI Model & Effort Level** (e.g. `Gemini 4 Carbon (high)`, `DeepSeek V3`, `Claude 3.7 Sonnet`, `OpenAI GPT-4o`, `Qwen 2.5 Coder`, or Local models).
    - Choose **Git-only** or **CI/CD Deployment** (**Jenkins**, **GitHub**, or **Google Cloud**) and Environment Mode (**Single** or **Multi: Staging → Production**), then click **Save** (or **Create** for a new Workspace).
-3. **Click `<small>AI</small> MAC` → `Start...`**:
+3. **Click `AI MAC` → `Start...`**:
    - Set a fresh **session password** for this run (kept strictly in RAM, never written to disk).
    - Open your Telegram bot, send `/start`, and reply once with the session password (auto-deleted from chat). You are ready to code remotely!
 
@@ -180,15 +175,15 @@ The local model reasons, inspects files, applies changes, and returns a formatte
 
 ## macOS Menu Bar Controls & 4 App Tabs
 
-Clicking the **`<small>AI</small> MAC`** menu bar icon provides instant lifecycle control:
+Clicking the **`AI MAC`** menu bar icon provides instant lifecycle control:
 
 | Menu Bar Item | What It Does |
 | :--- | :--- |
-| **`Open App`** | Opens the 4-tab `mac.app` window (**General**, **Workspaces**, **Tutorial**, **Logbook**), brings it to the front, and displays **`mac.app` in the bottom macOS Dock**. Clicking **`✕`** closes the window cleanly back to the menu bar (removing the Dock icon) while keeping `<small>AI</small> MAC` running in the background. |
+| **`Open App`** | Opens the 4-tab `mac.app` window (**General**, **Workspaces**, **Tutorial**, **Logbook**), brings it to the front, and displays **`mac.app` in the bottom macOS Dock**. Clicking **`✕`** closes the window cleanly back to the menu bar (removing the Dock icon) while keeping `AI MAC` running in the background. |
 | **`Start...`** | Prompts for a fresh RAM-only session password, starts outbound Telegram long-polling, and **prevents your Mac from sleeping** (`IOKit` + `caffeinate`). |
 | **`Restart...`** | Prompts for a new session password, restarts the bot process, and requires Telegram sessions to re-authenticate. |
 | **`Stop`** | Stops the Telegram bot immediately and releases the macOS sleep assertion so your Mac sleeps normally again. |
-| **`Launch at Startup`** | Manages `~/Library/LaunchAgents/com.domonk.mac.plist` so `<small>AI</small> MAC` starts automatically whenever you log in to macOS. |
+| **`Launch at Startup`** | Manages `~/Library/LaunchAgents/com.domonk.mac.plist` so `AI MAC` starts automatically whenever you log in to macOS. |
 | **`About`** | Opens the native **DOMONK Factory** About panel with a clickable link to [https://domonk.com](https://domonk.com). |
 | **`Quit AI MAC`** | Stops the bot, removes all sleep prevention assertions, and terminates `mac.app` completely (`⌘Q`). |
 
@@ -202,9 +197,7 @@ Clicking the **`<small>AI</small> MAC`** menu bar icon provides instant lifecycl
 3. **`📖 Tutorial`** — Interactive onboarding guide with 1-click deep links to `@BotFather` and `@userinfobot`, dual-engine CLI/API setup walkthrough, Workspace & CI/CD guides, and command cheat sheets.
 4. **`🖥 Logbook`** — Real-time multi-colored log stream with dedicated source badges (`[TG]`, `[AGENT]`, `[TOOL]`, `[CI/CD]`, `[GIT]`, `[AI MAC]`, `[ERR]`), animated active stage loaders (`ProgressView`), category filter pills (`All`, `Telegram`, `AI Agent`, `CI/CD`, `Git`, `Errors`), instant search, live auto-scroll, and 1-click Copy & Clear controls:
 
-<div align="center">
-  <img src="./assets/macos-live-logs-tab.png" alt="mac.app Logbook — Real-time Multi-Colored Telemetry &amp; Process Stage Loaders" width="85%" />
-</div>
+![mac.app Logbook — Real-time Multi-Colored Telemetry & Process Stage Loaders](./assets/macos-live-logs-tab.png)
 
 ---
 
@@ -264,7 +257,7 @@ Open Bot in Telegram (/start) -> Send Session Password (auto-deleted from chat)
 | Capability | Mobile Agent Control (`mac.app`) | SSH / Mobile Terminal | Cloud Agent Sandboxes |
 | :--- | :--- | :--- | :--- |
 | **Multi-Provider AI** | ✅ Gemini, Claude, DeepSeek, OpenAI, Qwen (CLI + Direct API) | ❌ Complex script setup | ⚠️ Vendor locked |
-| **macOS Experience** | ✅ Native SwiftUI menu bar (`<small>AI</small> MAC`) + Dock window | ❌ Manual SSH, `tmux` & `caffeinate` | ⚠️ Browser-only |
+| **macOS Experience** | ✅ Native SwiftUI menu bar (`AI MAC`) + Dock window | ❌ Manual SSH, `tmux` & `caffeinate` | ⚠️ Browser-only |
 | **Network Security** | ✅ Outbound Telegram HTTPS polling (zero open ports) | ❌ Requires VPN / Tailscale / port forward | ⚠️ Source code leaves your Mac |
 | **Real Local Workspaces** | ✅ Shares live Desktop chats, local monorepos & files | ✅ Local shell | ❌ Isolated remote container |
 | **Git & CI/CD Iteration**| ✅ "Add Fix", auto-revert & AI error recovery from phone | ❌ Clunky CLI typing | ⚠️ No local LAN Jenkins access |
@@ -287,65 +280,45 @@ Open Bot in Telegram (/start) -> Send Session Password (auto-deleted from chat)
 
 ## Frequently Asked Questions (FAQ)
 
-<details>
-<summary><b>Can I connect and use my own personal local AI models (Ollama, LM Studio, vLLM)?</b></summary>
-<br />
-Yes! In <b>General → AI Engines &amp; Models → Direct API</b>, select the <b>Custom / Local</b> subtab and enter your local endpoint (e.g. <code>http://localhost:11434/v1</code> for Ollama or <code>http://localhost:1234/v1</code> for LM Studio). Leave the API key blank. The runner executes an autonomous tool-calling agent loop (<code>read_file</code>, <code>write_file</code>, <code>edit_file</code>, <code>list_dir</code>, <code>run_command</code>) 100% locally on your Mac with zero code, prompts, or diffs sent to any cloud provider.
-</details>
+### Can I connect and use my own personal local AI models (Ollama, LM Studio, vLLM)?
 
-<details>
-<summary><b>How does the autonomous agent tool loop work with local models or Direct API?</b></summary>
-<br />
-When executing with Direct API (including personal local models), <code>mac.app</code> provides an OpenAI-compatible function-calling loop. The model can inspect directories, read specific files, apply diff-based edits, and run shell commands (like unit tests or builds). Once the model signals completion, <code>mac.app</code> gathers all git diffs across your repository, formats a clean summary, and presents changed files (<code>M</code> / <code>A</code> / <code>D</code>) to your phone via Telegram.
-</details>
+Yes! In **General → AI Engines & Models → Direct API**, select the **Custom / Local** subtab and enter your local endpoint (e.g. `http://localhost:11434/v1` for Ollama or `http://localhost:1234/v1` for LM Studio). Leave the API key blank. The runner executes an autonomous tool-calling agent loop (`read_file`, `write_file`, `edit_file`, `list_dir`, `run_command`) 100% locally on your Mac with zero code, prompts, or diffs sent to any cloud provider.
 
-<details>
-<summary><b>Can I use DeepSeek, OpenAI, or Claude without installing terminal tools?</b></summary>
-<br />
-Yes! With <b>Option 2: Direct API</b>, you just paste your API key (DeepSeek, OpenAI, Anthropic, or Qwen) into the <b>General</b> tab of <code>mac.app</code>. The app runs a native tool-calling agent that reads files, applies edits, and runs commands directly in your workspace without needing any external CLI tools installed.
-</details>
+### How does the autonomous agent tool loop work with local models or Direct API?
 
-<details>
-<summary><b>How does the "Add Fix" button work?</b></summary>
-<br />
-When the agent finishes an edit, Telegram presents the summary and asks <i>"Commit &amp; push these changes?"</i>. If you notice something missing or want to adjust the code before committing, tap <b>➕ Add Fix</b> and send your feedback. The agent receives your message in the same process, updates the code, and presents the new diff without losing state or creating extra commits.
-</details>
+When executing with Direct API (including personal local models), `mac.app` provides an OpenAI-compatible function-calling loop. The model can inspect directories, read specific files, apply diff-based edits, and run shell commands (like unit tests or builds). Once the model signals completion, `mac.app` gathers all git diffs across your repository, formats a clean summary, and presents changed files (`M` / `A` / `D`) to your phone via Telegram.
 
-<details>
-<summary><b>Can I use <code>mac.app</code> with GitHub / GitLab repositories without Jenkins?</b></summary>
-<br />
-Yes! Jenkins is 100% optional. When a Workspace has no Jenkins jobs configured, <code>mac.app</code> runs your AI coding prompt, shows all modified files across one or multiple Git repositories in that folder, and lets you commit &amp; push directly to <code>main</code>/<code>master</code> or a custom branch.
-</details>
+### Can I use DeepSeek, OpenAI, or Claude without installing terminal tools?
 
-<details>
-<summary><b>For GitHub CI/CD, do I need to define jobs or how does it work?</b></summary>
-<br />
-You do <b>not</b> need to configure individual jobs! Unlike Jenkins (where each build job is an explicit URL/path on your server), GitHub organizes builds into <b>Workflow Files</b> (e.g. <code>deploy.yml</code>, <code>ci.yml</code>, or <code>deploy-prod.yml</code>) defined inside your repository under <code>.github/workflows/</code>. In <code>mac.app</code>, you simply enter the workflow filename. When you trigger deployment from Telegram, <code>mac.app</code> invokes the GitHub REST API (<code>/actions/workflows/{workflow}/dispatches</code>), and GitHub automatically runs whichever jobs, steps, and matrices are defined inside that workflow YAML. <code>mac.app</code> then tracks the run and streams the real-time status and logs back to Telegram.
-</details>
+Yes! With **Option 2: Direct API**, you just paste your API key (DeepSeek, OpenAI, Anthropic, or Qwen) into the **General** tab of `mac.app`. The app runs a native tool-calling agent that reads files, applies edits, and runs commands directly in your workspace without needing any external CLI tools installed.
 
-<details>
-<summary><b>Do I need ngrok, Cloudflare Tunnel, Tailscale, or router port forwarding?</b></summary>
-<br />
-No. <code>mac.app</code> uses outbound HTTPS long-polling (<code>getUpdates</code>) to <code>api.telegram.org</code>. Your Mac never opens an inbound port, and you can control your Workspaces from anywhere over 5G/LTE or Wi-Fi.
-</details>
+### How does the "Add Fix" button work?
 
-<details>
-<summary><b>What happens when I click <code>Open App</code> vs closing the window with <code>✕</code>?</b></summary>
-<br />
-Clicking <b>Open App</b> in the <b><small>AI</small> MAC</b> menu bar icon opens the 4-tab window and temporarily places <b>mac.app</b> in your bottom macOS Dock so you can switch to it easily while working. Clicking the red <b>✕</b> close button hides the window and removes the Dock icon while keeping <b><small>AI</small> MAC</b> running in the menu bar.
-</details>
+When the agent finishes an edit, Telegram presents the summary and asks *"Commit & push these changes?"*. If you notice something missing or want to adjust the code before committing, tap **➕ Add Fix** and send your feedback. The agent receives your message in the same process, updates the code, and presents the new diff without losing state or creating extra commits.
 
-<details>
-<summary><b>Will my MacBook go to sleep while the bot is running?</b></summary>
-<br />
-No. Clicking <b>Start...</b> acquires a native macOS <code>PreventUserIdleSystemSleep</code> assertion (backed by <code>caffeinate</code>) so long AI turns and builds stay online. Clicking <b>Stop</b> or <b>Quit AI MAC</b> immediately restores normal sleep behavior.
-</details>
+### Can I use `mac.app` with GitHub / GitLab repositories without Jenkins?
 
-<details>
-<summary><b>Are my API keys and tokens stored securely?</b></summary>
-<br />
-Yes. All configuration stays strictly on your local Mac in <code>data/config.json</code> with <code>0600</code> owner-only POSIX permissions. Tokens and API keys are never sent to external servers other than the respective official API endpoints (Telegram, Anthropic, OpenAI, DeepSeek, Jenkins, GitHub, Google Cloud). Furthermore, session access requires a fresh RAM-only password set on every launch.
-</details>
+Yes! Jenkins is 100% optional. When a Workspace has no Jenkins jobs configured, `mac.app` runs your AI coding prompt, shows all modified files across one or multiple Git repositories in that folder, and lets you commit & push directly to `main`/`master` or a custom branch.
+
+### For GitHub CI/CD, do I need to define jobs or how does it work?
+
+You do **not** need to configure individual jobs! Unlike Jenkins (where each build job is an explicit URL/path on your server), GitHub organizes builds into **Workflow Files** (e.g. `deploy.yml`, `ci.yml`, or `deploy-prod.yml`) defined inside your repository under `.github/workflows/`. In `mac.app`, you simply enter the workflow filename. When you trigger deployment from Telegram, `mac.app` invokes the GitHub REST API (`/actions/workflows/{workflow}/dispatches`), and GitHub automatically runs whichever jobs, steps, and matrices are defined inside that workflow YAML. `mac.app` then tracks the run and streams the real-time status and logs back to Telegram.
+
+### Do I need ngrok, Cloudflare Tunnel, Tailscale, or router port forwarding?
+
+No. `mac.app` uses outbound HTTPS long-polling (`getUpdates`) to `api.telegram.org`. Your Mac never opens an inbound port, and you can control your Workspaces from anywhere over 5G/LTE or Wi-Fi.
+
+### What happens when I click `Open App` vs closing the window with `✕`?
+
+Clicking **Open App** in the **AI MAC** menu bar icon opens the 4-tab window and temporarily places **mac.app** in your bottom macOS Dock so you can switch to it easily while working. Clicking the red **✕** close button hides the window and removes the Dock icon while keeping **AI MAC** running in the menu bar.
+
+### Will my MacBook go to sleep while the bot is running?
+
+No. Clicking **Start...** acquires a native macOS `PreventUserIdleSystemSleep` assertion (backed by `caffeinate`) so long AI turns and builds stay online. Clicking **Stop** or **Quit AI MAC** immediately restores normal sleep behavior.
+
+### Are my API keys and tokens stored securely?
+
+Yes. All configuration stays strictly on your local Mac in `data/config.json` with `0600` owner-only POSIX permissions. Tokens and API keys are never sent to external servers other than the respective official API endpoints (Telegram, Anthropic, OpenAI, DeepSeek, Jenkins, GitHub, Google Cloud). Furthermore, session access requires a fresh RAM-only password set on every launch.
 
 ---
 
