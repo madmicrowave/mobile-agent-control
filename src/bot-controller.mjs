@@ -5041,10 +5041,7 @@ export class BotController {
         `Type your message or attach a photo (with or without caption):`,
       replyMarkup: {
         inline_keyboard: [
-          [
-            { text: '💬 Same Chat', callback_data: `chat:same:${ws.id}` },
-            { text: '🧠 AI Model', callback_data: `ide:cfg:${ws.id}` }
-          ]
+          [{ text: '🧠 AI Model', callback_data: `ide:cfg:${ws.id}` }]
         ]
       }
     });

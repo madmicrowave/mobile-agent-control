@@ -1432,6 +1432,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('chat:new:payments'));
     assert.match(mockTg.lastSent().text, /New Chat:[\s\S]*<b>Payments Platform<\/b>/);
     assert.equal(configStore.getWorkspaceState('payments').conversationId, null);
+    assert.deepEqual(mockTg.lastSent().reply_markup.inline_keyboard, [
+      [{ text: '🧠 AI Model', callback_data: 'ide:cfg:payments' }]
+    ]);
 
     // Tapping ✅ Same Chat switches back to continuing Same Chat without dumping history
     mockTg.clearSent();
