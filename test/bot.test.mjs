@@ -32,7 +32,9 @@ import {
   buildAgyArgs,
   isMissingTrajectoryError,
   isFatalAgentResponseError,
+  isInvalidModelSelectionError,
   isAgyTimeoutError,
+  runAgyTurn,
   normalizeAgyTimeout,
   normalizeAgentTimeoutMinutes,
   isAgyTimeoutDisabled,
@@ -460,7 +462,7 @@ describe('Unit Helpers & Interactive Setup Wizard', () => {
     );
   });
 
-  it('builds agy CLI arguments with attached photos, --add-dir, AI models (Gemini & Claude Opus 5.5), and 4 model levels (low/medium/high/xhigh)', () => {
+  it('builds agy CLI arguments with attached photos, --add-dir, AI models (Gemini & Claude Opus 5.5), and 4 model levels (low/medium/high/xhigh)', async () => {
     assert.deepEqual(VALID_MODEL_LEVELS, ['low', 'medium', 'high', 'xhigh']);
     assert.ok(GEMINI_MODEL_FAMILIES.some((f) => f.family === 'claude-opus-5-5'));
     assert.ok(GEMINI_MODEL_FAMILIES.some((f) => f.family === 'gemini-4-carbon'));
@@ -607,6 +609,47 @@ describe('Unit Helpers & Interactive Setup Wizard', () => {
     assert.ok(!defaultArgs.includes('--model'));
     assert.ok(defaultArgs.includes('--effort'));
     assert.ok(defaultArgs.includes('high'));
+
+    // Automatic fallback when agy rejects --model as unrecognized
+    assert.equal(
+      isInvalidModelSelectionError(
+        'error: invalid model selection (--model "gemini-4-carbon-medium" --effort ""): model gemini-4-carbon-medium is not recognized as a known model or custom model in settings'
+      ),
+      true
+    );
+    assert.equal(isInvalidModelSelectionError('normal network error'), false);
+
+    const mockAgyDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-mock-agy-'));
+    const mockAgyPath = path.join(mockAgyDir, 'agy');
+    await fsp.writeFile(
+      mockAgyPath,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--model')) {
+  console.error('error: invalid model selection (--model "gemini-4-carbon-medium" --effort ""): model gemini-4-carbon-medium is not recognized as a known model or custom model in settings');
+  console.log(JSON.stringify({ event: 'result', result: { status: 'ERROR', response: '' } }));
+  process.exit(1);
+}
+console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-fallback', status: 'SUCCESS', response: 'fallback ok' } }));
+`,
+      { mode: 0o755 }
+    );
+    try {
+      const logs = [];
+      const fallbackRes = await runAgyTurn({
+        agyBin: mockAgyPath,
+        workspacePath: mockAgyDir,
+        prompt: 'Test fallback',
+        model: 'gemini-4-carbon',
+        modelLevel: 'medium',
+        onLog: (line) => logs.push(line)
+      }).promise;
+      assert.equal(fallbackRes.response, 'fallback ok');
+      assert.equal(fallbackRes.conversationId, 'conv-fallback');
+      assert.ok(logs.some((l) => /retrying with agy default model/i.test(l)));
+    } finally {
+      await fsp.rm(mockAgyDir, { recursive: true, force: true });
+    }
 
     // Timeout normalization: defaults to 45m0s (45 min), min non-zero 5 min in settings, 0 = unlimited ('0s'), uncapped above 30m
     assert.equal(DEFAULT_AGENT_TIMEOUT_MINUTES, 45);

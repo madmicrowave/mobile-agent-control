@@ -433,6 +433,13 @@ export function isMissingTrajectoryError(error) {
   );
 }
 
+export function isInvalidModelSelectionError(error) {
+  const msg = String(error?.message || error || '');
+  return /invalid\s+model\s+selection|not\s+recognized\s+as\s+a\s+known\s+model|--effort\s+is\s+not\s+supported\s+for\s+model/i.test(
+    msg
+  );
+}
+
 /**
  * Returns true if a non-SUCCESS agent result text represents an unrecoverable system/API error
  * rather than legitimate assistant conversational text.
@@ -797,12 +804,26 @@ export function runAgyTurn({
   let child = null;
   let aborted = false;
 
+  const stripModelFlags = (cliArgs) => {
+    const out = [];
+    for (let i = 0; i < cliArgs.length; i++) {
+      if (cliArgs[i] === '--model' || cliArgs[i] === '--effort') {
+        i += 1;
+        continue;
+      }
+      out.push(cliArgs[i]);
+    }
+    return out;
+  };
+
   const promise = new Promise((resolve, reject) => {
-    child = spawn(agyBin, args, {
-      cwd: workspacePath,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
+    const launchAttempt = (attemptArgs, allowModelFallback) => {
+      if (aborted) return;
+      child = spawn(agyBin, attemptArgs, {
+        cwd: workspacePath,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
 
     child.stdin.end();
 
@@ -945,6 +966,26 @@ export function runAgyTurn({
         return;
       }
 
+      const hasModelSelectionFlag =
+        attemptArgs.includes('--model') || attemptArgs.includes('--effort');
+      const invalidModelError =
+        isInvalidModelSelectionError(stderrText) ||
+        isInvalidModelSelectionError(trimmedResponse) ||
+        isInvalidModelSelectionError(rawStdoutTail);
+
+      if (
+        allowModelFallback &&
+        hasModelSelectionFlag &&
+        invalidModelError &&
+        ((code !== 0 && !finalResult) || (finalResult?.status && finalResult.status !== 'SUCCESS'))
+      ) {
+        onLog(
+          `⚠️ agy rejected model selection (${model || 'configured'}); retrying with agy default model…`
+        );
+        launchAttempt(stripModelFlags(attemptArgs), false);
+        return;
+      }
+
       if (code !== 0 && !finalResult) {
         const detail = stderrText.trim() || `exit code ${code}`;
         reject(new Error(`agy exited with error: ${detail}`));
@@ -975,6 +1016,9 @@ export function runAgyTurn({
         });
       }
     });
+    };
+
+    launchAttempt(args, true);
   });
 
   function abort() {
