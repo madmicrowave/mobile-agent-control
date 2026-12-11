@@ -4042,6 +4042,77 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     }
   });
 
+  it('does not trigger or prompt Jenkins jobs for other repositories when only a repo without deploy/job is changed', async () => {
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+    mockTg.clearSent();
+
+    const ws = controller.getWorkspace('payments');
+    const backofficeRepo = ws.repos.find((r) => r.name === 'payments_backoffice');
+    const gateRepo = ws.repos.find((r) => r.name === 'payments_gate');
+    assert.ok(backofficeRepo);
+    assert.ok(gateRepo);
+
+    const prevBackofficeDeploy = backofficeRepo.deployEnabled;
+    const prevBackofficeJob = backofficeRepo.jenkinsJob;
+    const prevAutoApprove = ws.autoApproveCommits;
+
+    // Sibling repo (payments_gate) remains deployEnabled: true with its Jenkins job,
+    // while payments_backoffice has deployEnabled: false and no Jenkins job.
+    backofficeRepo.deployEnabled = false;
+    backofficeRepo.jenkinsJob = '';
+    ws.autoApproveCommits = false;
+
+    try {
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(backofficeRepo.path, 'isolated_repo_change.txt'), 'only backoffice\n');
+        return {
+          conversationId: 'conv-isolated-repo',
+          response: 'Updated backoffice only'
+        };
+      };
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('Change only payments_backoffice'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_COMMIT_CHOICE');
+      await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(mockJenkins.triggeredBuilds.length, 0, 'Must NOT trigger Jenkins jobs for sibling repos');
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
+      assert.ok(mockTg.sentMessages.some((m) => /No Jenkins job is mapped/i.test(m.text)));
+      assert.ok(!mockTg.sentMessages.some((m) => /payments\.example\.com-GATE/i.test(m.text)));
+
+      await controller.handleUpdate(makeCallback('ok:yes:payments'));
+      await controller.waitForBackgroundTasks();
+
+      // Also verify with autoApproveCommits: true
+      ws.autoApproveCommits = true;
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(backofficeRepo.path, 'isolated_repo_auto.txt'), 'auto approve backoffice\n');
+        return {
+          conversationId: 'conv-isolated-repo-auto',
+          response: 'Auto-approved backoffice only'
+        };
+      };
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('Auto-approve change only in payments_backoffice'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(mockJenkins.triggeredBuilds.length, 0, 'Auto-approve must NOT trigger Jenkins jobs for sibling repos');
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
+    } finally {
+      backofficeRepo.deployEnabled = prevBackofficeDeploy;
+      backofficeRepo.jenkinsJob = prevBackofficeJob;
+      ws.autoApproveCommits = prevAutoApprove;
+    }
+  });
+
   it('saves files in history next to each message', async () => {
     await controller.handleUpdate(makeCallback('ide:sel:payments'));
     await controller.handleUpdate(makeCallback('chat:new:payments'));

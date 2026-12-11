@@ -6261,7 +6261,6 @@ export class BotController {
         }
 
         const matchedTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
-        const allWsTargets = this.buildAllWorkspaceTargets(ws, allBatchCommits);
         const stagingCmdRepos = this.resolveDeployedRepos(ws, st).filter((r) =>
           Boolean(r.stagingCommand && String(r.stagingCommand).trim())
         );
@@ -6271,7 +6270,7 @@ export class BotController {
           text: `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)} for this message.</b>\n\nProceeding to Jenkins deploy for previous message(s)…`
         });
 
-        if (matchedTargets.length === 0 && allWsTargets.length === 0 && stagingCmdRepos.length === 0) {
+        if (matchedTargets.length === 0 && stagingCmdRepos.length === 0) {
           await this.configStore.reloadConfigIfChanged().catch(() => {});
           const liveWs = this.getWorkspace(ws.id) || ws;
           if (liveWs.autoApproveCommits) {
@@ -6293,7 +6292,7 @@ export class BotController {
         if (liveWs.autoApproveCommits && !st.runningJenkins) {
           await this.handleRunJenkinsChoice(chatId, liveWs.id, true, {
             isAfterRevert: false,
-            mode: matchedTargets.length > 0 ? 'matched' : 'all'
+            mode: 'matched'
           });
           return;
         }
@@ -6386,7 +6385,6 @@ export class BotController {
       });
 
       const matchedTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
-      const allWsTargets = this.buildAllWorkspaceTargets(ws, commits);
       const stagingCmdRepos = this.resolveDeployedRepos(ws, st).filter((r) =>
         Boolean(r.stagingCommand && String(r.stagingCommand).trim())
       );
@@ -6394,7 +6392,7 @@ export class BotController {
       await this.configStore.reloadConfigIfChanged().catch(() => {});
       const liveFixWs = this.getWorkspace(ws.id) || ws;
 
-      if (matchedTargets.length === 0 && allWsTargets.length === 0 && stagingCmdRepos.length === 0) {
+      if (matchedTargets.length === 0 && stagingCmdRepos.length === 0) {
         if (liveFixWs.autoApproveCommits) {
           await this.#autoCompleteConfirmedTurn(chatId, liveFixWs, st);
           return;
@@ -6412,7 +6410,7 @@ export class BotController {
       if (liveFixWs.autoApproveCommits && !st.runningJenkins) {
         await this.handleRunJenkinsChoice(chatId, liveFixWs.id, true, {
           isAfterRevert: false,
-          mode: matchedTargets.length > 0 ? 'matched' : 'all'
+          mode: 'matched'
         });
         return;
       }
@@ -6548,7 +6546,6 @@ export class BotController {
       }
 
       const matchedTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
-      const allWsTargets = this.buildAllWorkspaceTargets(ws, allBatchCommits);
 
       await this.telegram.sendMessage({
         chatId,
@@ -6561,7 +6558,7 @@ export class BotController {
         Boolean(r.stagingCommand && String(r.stagingCommand).trim())
       );
 
-      if (matchedTargets.length === 0 && allWsTargets.length === 0 && stagingCmdRepos.length === 0) {
+      if (matchedTargets.length === 0 && stagingCmdRepos.length === 0) {
         st.phase = 'AWAITING_OK_OR_REVERT';
         await this.configStore.saveState();
         await this.sendIsItOkayPrompt(
@@ -6811,12 +6808,11 @@ export class BotController {
       st.activeTurn.commits = allBatchCommits;
     }
     const matchedTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
-    const allWsTargets = this.buildAllWorkspaceTargets(ws, allBatchCommits);
     const stagingReposWithCmd = this.resolveDeployedRepos(ws, st).filter((r) =>
       Boolean(r.stagingCommand && String(r.stagingCommand).trim())
     );
 
-    if (matchedTargets.length === 0 && allWsTargets.length === 0 && stagingReposWithCmd.length === 0) {
+    if (matchedTargets.length === 0 && stagingReposWithCmd.length === 0) {
       if (ws.autoApproveCommits) {
         await this.#autoCompleteConfirmedTurn(chatId, ws, st);
         return;
@@ -6853,7 +6849,7 @@ export class BotController {
     if (ws.autoApproveCommits) {
       await this.handleRunJenkinsChoice(chatId, ws.id, true, {
         isAfterRevert: false,
-        mode: matchedTargets.length > 0 ? 'matched' : 'all'
+        mode: 'matched'
       });
       return;
     }
@@ -6885,12 +6881,11 @@ export class BotController {
       });
 
       const matchedTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
-      const allWsTargets = this.buildAllWorkspaceTargets(ws, commits);
       const stagingReposWithCmd = this.resolveDeployedRepos(ws, st).filter((r) =>
         Boolean(r.stagingCommand && String(r.stagingCommand).trim())
       );
 
-      if (matchedTargets.length > 0 || allWsTargets.length > 0 || stagingReposWithCmd.length > 0) {
+      if (matchedTargets.length > 0 || stagingReposWithCmd.length > 0) {
         st.phase = 'AWAITING_JENKINS_CHOICE';
         await this.configStore.saveState();
         await this.sendRunJenkinsPrompt(chatId, ws, matchedTargets, { isAfterRevert: false });
@@ -7038,43 +7033,6 @@ export class BotController {
           }
         ]);
       }
-    } else if (allWsTargets.length > 0) {
-      const allDesc = allWsTargets
-        .map(
-          (t) =>
-            `• <code>${escapeHtml(t.jenkinsJob)}</code> (VERSION=<code>${escapeHtml(t.branch)}</code>)`
-        )
-        .join('\n');
-
-      bodyText = isAfterRevert
-        ? `🚀 <b>Run ${envLabel} to redeploy ${escapeHtml(wsLabel)} after revert?</b>\n\n${allDesc}`
-        : `🚀 <b>Modified shared repository in ${escapeHtml(wsLabel)} — run ${envLabel} deploy?</b>\n\n${allDesc}`;
-
-      if (stagingCmdRepos.length > 0) {
-        const cmdsDesc = stagingCmdRepos
-          .map((r) => ` - <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(r.stagingCommand.trim())}</code>`)
-          .join('\n');
-        bodyText += `\n\n⚙️ <b>CLI Commands:</b>\n${cmdsDesc}`;
-      }
-
-      keyboard.push([
-        {
-          text: `🚀 Run All ${allWsTargets.length} ${hasProd ? 'Staging ' : ''}Jobs`,
-          callback_data: `${prefix}:all:${ws.id}`
-        },
-        { text: '⏭ No', callback_data: `${prefix}:no:${ws.id}` }
-      ]);
-
-      for (let i = 0; i < allWsTargets.length; i += 2) {
-        const row = [];
-        for (let j = i; j < Math.min(i + 2, allWsTargets.length); j++) {
-          row.push({
-            text: `▶️ ${shortJenkinsJobLabel(allWsTargets[j].jenkinsJob)}`,
-            callback_data: `${prefix}:one:${ws.id}:${j}`
-          });
-        }
-        keyboard.push(row);
-      }
     } else if (stagingCmdRepos.length > 0) {
       const cmdsDesc = stagingCmdRepos
         .map((r) => `• <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(r.stagingCommand.trim())}</code>`)
@@ -7086,6 +7044,8 @@ export class BotController {
         { text: '🚀 Yes, Run Command', callback_data: `${prefix}:yes:${ws.id}` },
         { text: '⏭ No', callback_data: `${prefix}:no:${ws.id}` }
       ]);
+    } else {
+      return null;
     }
 
     const sent = await this.telegram.sendMessage({
@@ -7190,9 +7150,6 @@ export class BotController {
       deployTargets = [allWsTargets[jobIndex]];
     } else {
       deployTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert });
-      if (deployTargets.length === 0) {
-        deployTargets = allWsTargets;
-      }
     }
 
     if (deployTargets.length === 0) {
@@ -7254,6 +7211,21 @@ export class BotController {
         }
         return;
       }
+
+      if (!isAfterRevert && ws.autoApproveCommits) {
+        await this.#autoCompleteConfirmedTurn(chatId, ws, st);
+        return;
+      }
+      st.phase = isAfterRevert ? 'IDLE' : 'AWAITING_OK_OR_REVERT';
+      await this.configStore.saveState();
+      if (!isAfterRevert) {
+        await this.sendIsItOkayPrompt(
+          chatId,
+          ws,
+          'ℹ️ No Jenkins job is mapped for the modified repository.'
+        );
+      }
+      return;
     }
 
     if (st.activeTurn && !isAfterRevert) {
@@ -8639,8 +8611,7 @@ export class BotController {
       });
 
       const matchedRevTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: true });
-      const allWsRevTargets = this.buildAllWorkspaceTargets(ws, reverted);
-      if (matchedRevTargets.length === 0 && allWsRevTargets.length === 0) {
+      if (matchedRevTargets.length === 0) {
         this.#recordHistory(st, {
           id: st.activeTurn.id,
           createdAt: st.activeTurn.createdAt,
