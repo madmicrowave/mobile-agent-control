@@ -289,6 +289,8 @@ public final class MACAppState: ObservableObject {
 
     public var onStateChanged: (() -> Void)?
     public var onRequestOpenSettings: ((MACSettingsTab) -> Void)?
+    public var onRemoteRestartAppRequested: (() -> Void)?
+    public var onRemoteUpdateAppRequested: ((String?) -> Void)?
 
     public var botProcessIdentifier: pid_t? {
         botProcess?.isRunning == true ? botProcess?.processIdentifier : nil
@@ -631,6 +633,7 @@ public final class MACAppState: ObservableObject {
         childEnv["HOME"] = homePath
         childEnv["PATH"] = mergedPath
         childEnv["MAC_DATA_DIR"] = configStore.dataDir.path
+        childEnv["MAC_MANAGED_BY_APP"] = "1"
         childEnv["GIT_TERMINAL_PROMPT"] = "0"
         if childEnv["SSH_AUTH_SOCK"] == nil, let sock = Self.queryLaunchctlEnv("SSH_AUTH_SOCK") {
             childEnv["SSH_AUTH_SOCK"] = sock
@@ -819,6 +822,7 @@ public final class MACAppState: ObservableObject {
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
+            if processRemoteControlLine(trimmed) { continue }
             // Strip raw password stars prompt noise
             if trimmed.contains("Enter session password for this bot run:") { continue }
             batch.append(rawLine)
@@ -861,6 +865,31 @@ public final class MACAppState: ObservableObject {
 
         if !batch.isEmpty {
             appendLogs(batch)
+        }
+    }
+
+    @discardableResult
+    public func processRemoteControlLine(_ trimmedLine: String) -> Bool {
+        let prefix = "__MAC_CONTROL__:"
+        guard trimmedLine.hasPrefix(prefix) else { return false }
+        let jsonPart = String(trimmedLine.dropFirst(prefix.count))
+        guard let data = jsonPart.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let action = dict["action"] as? String
+        else { return false }
+
+        let chatId = dict["chatId"] as? String
+        switch action {
+        case "restart_app":
+            appendLog("[MAC] 🔄 Restart requested from Telegram.")
+            onRemoteRestartAppRequested?()
+            return true
+        case "update_app":
+            appendLog("[MAC] ⬆️ Update check requested from Telegram.")
+            onRemoteUpdateAppRequested?(chatId)
+            return true
+        default:
+            return false
         }
     }
 

@@ -36,6 +36,8 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
     private let passwordProvider: @MainActor (Bool) -> String?
     private let appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)?
+    private var pendingRemoteUpdateChatId: String?
+    private var notifiedRemoteUpdateDownloadVersion: String?
 
     public init(
         appState: MACAppState,
@@ -70,17 +72,36 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             self?.openUpdateWindow()
         }
         self.appUpdater.onStateChanged = { [weak self] newState in
-            self?.appState.appUpdateState = newState
+            guard let self else { return }
+            self.appState.appUpdateState = newState
+            self.notifyRemoteUpdateProgressIfNeeded(newState)
         }
         self.appState.onCheckForUpdatesRequested = { [weak self] in
             self?.appUpdater.checkForUpdatesInline()
         }
+        self.appState.onRemoteRestartAppRequested = { [weak self] in
+            self?.handleRemoteRestartRequested()
+        }
+        self.appState.onRemoteUpdateAppRequested = { [weak self] chatId in
+            self?.handleRemoteUpdateRequested(chatId: chatId)
+        }
         self.appUpdater.onBeforeRelaunchTerminate = { [weak self] in
-            self?.appState.stopBotForAppTermination()
-            self?.settingsWindow?.orderOut(nil)
-            self?.aboutWindow?.orderOut(nil)
-            self?.updateWindow?.orderOut(nil)
-            self?.removeStatusItem()
+            guard let self else { return }
+            let dataDir = self.appState.configStore.dataDir
+            let shouldStart = self.appState.status.isRunningOrStarting || self.appState.hasSavedAutoStartSession
+            let relaunchState = MACAppRelaunchState(
+                wasWindowVisible: (self.settingsWindow?.isVisible == true),
+                selectedTab: self.appState.selectedTab.rawValue,
+                selectedWorkspaceId: self.appState.selectedWorkspaceId,
+                shouldStartBot: shouldStart,
+                preserveUnlockedSessions: true
+            )
+            _ = MACAppRelaunchManager.savePendingRelaunchState(relaunchState, dataDir: dataDir)
+            self.appState.stopBotForAppTermination()
+            self.settingsWindow?.orderOut(nil)
+            self.aboutWindow?.orderOut(nil)
+            self.updateWindow?.orderOut(nil)
+            self.removeStatusItem()
         }
 
         // Ensure Cmd+V, Cmd+C, Cmd+A work reliably across all text fields and selectable log consoles
@@ -555,6 +576,96 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
     @objc public func handleCheckForUpdatesClicked() {
         appUpdater.checkForUpdatesFromMenu(force: true)
+    }
+
+    public func handleRemoteRestartRequested() {
+        let dataDir = appState.configStore.dataDir
+        let wasWindowVisible = (settingsWindow?.isVisible == true)
+        let shouldStart = appState.status.isRunningOrStarting || appState.hasSavedAutoStartSession
+        let relaunchState = MACAppRelaunchState(
+            wasWindowVisible: wasWindowVisible,
+            selectedTab: appState.selectedTab.rawValue,
+            selectedWorkspaceId: appState.selectedWorkspaceId,
+            shouldStartBot: shouldStart,
+            preserveUnlockedSessions: true
+        )
+        _ = MACAppRelaunchManager.savePendingRelaunchState(relaunchState, dataDir: dataDir)
+
+        if let customRelaunch = appRelaunchHandler {
+            if relaunchState.shouldStartBot {
+                appState.stopBotForAppTermination()
+            } else {
+                appState.stopBot(silent: true, preserveAutoStart: false)
+            }
+            customRelaunch(relaunchState)
+            return
+        }
+
+        if isHeadlessTestMode {
+            if relaunchState.shouldStartBot {
+                appState.stopBotForAppTermination()
+            } else {
+                appState.stopBot(silent: true, preserveAutoStart: false)
+            }
+            _ = restoreRelaunchStateOrAutoStart()
+            return
+        }
+
+        rebootApplicationNow(relaunchState: relaunchState)
+    }
+
+    public func handleRemoteUpdateRequested(chatId: String?) {
+        let cleanChatId = chatId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingRemoteUpdateChatId = (cleanChatId?.isEmpty == false) ? cleanChatId : nil
+        notifiedRemoteUpdateDownloadVersion = nil
+        appUpdater.checkForUpdatesFromMenu(force: true)
+    }
+
+    private func notifyRemoteUpdateProgressIfNeeded(_ state: MACAppUpdateState) {
+        guard let chatId = pendingRemoteUpdateChatId else { return }
+        switch state {
+        case .upToDate(let version, _, _):
+            pendingRemoteUpdateChatId = nil
+            notifiedRemoteUpdateDownloadVersion = nil
+            sendTelegramStatusMessage(
+                chatId: chatId,
+                text: "✅ AI MAC is already up to date (v\(version))."
+            )
+        case .downloading(let version, _):
+            guard notifiedRemoteUpdateDownloadVersion != version else { return }
+            notifiedRemoteUpdateDownloadVersion = version
+            sendTelegramStatusMessage(
+                chatId: chatId,
+                text: "⬇️ Downloading AI MAC v\(version)... mac.app will install and restart automatically."
+            )
+        case .installing:
+            pendingRemoteUpdateChatId = nil
+            notifiedRemoteUpdateDownloadVersion = nil
+        case .error(let message):
+            pendingRemoteUpdateChatId = nil
+            notifiedRemoteUpdateDownloadVersion = nil
+            sendTelegramStatusMessage(
+                chatId: chatId,
+                text: "❌ AI MAC update failed: \(message)"
+            )
+        case .idle, .checking:
+            break
+        }
+    }
+
+    private func sendTelegramStatusMessage(chatId: String, text: String) {
+        guard !isHeadlessTestMode else { return }
+        let token = appState.config.telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty,
+              let url = URL(string: "https://api.telegram.org/bot\(token)/sendMessage")
+        else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = ["chat_id": chatId, "text": text]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        URLSession.shared.dataTask(with: req).resume()
     }
 
     @objc public func handleAboutClicked() {

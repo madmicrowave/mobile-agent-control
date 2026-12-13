@@ -5967,4 +5967,52 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await configStore.saveConfig();
     }
   });
+
+  it('handles Telegram messages to restart and update mac.app without triggering agent runs', async () => {
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+    const st = configStore.getWorkspaceState('payments');
+    st.phase = 'IDLE';
+    await configStore.saveState();
+
+    const controlEvents = [];
+    const prevHook = controller.onMacControlAction;
+    controller.onMacControlAction = (evt) => {
+      controlEvents.push(evt);
+    };
+
+    let agentCalled = 0;
+    nextAgentBehavior = async () => {
+      agentCalled += 1;
+      return { conversationId: 'conv-mac-ctl', response: 'Agent ran.' };
+    };
+
+    try {
+      await controller.handleUpdate(makeUserMsg('restart mac.app'));
+      assert.match(mockTg.lastSent().text, /Restarting AI MAC/);
+
+      await controller.handleUpdate(makeUserMsg('/restart'));
+      await controller.handleUpdate(makeUserMsg('update mac.app'));
+      assert.match(mockTg.lastSent().text, /Checking for AI MAC/);
+
+      await controller.handleUpdate(makeUserMsg('/update'));
+      assert.deepEqual(
+        controlEvents.map((e) => e.action),
+        ['restart_app', 'restart_app', 'update_app', 'update_app']
+      );
+      assert.equal(agentCalled, 0, 'Direct restart/update messages must not invoke AI agent');
+
+      // Standalone warning when neither onMacControlAction nor MAC_MANAGED_BY_APP=1 is set
+      controller.onMacControlAction = null;
+      await controller.handleUpdate(makeUserMsg('restart mac.app'));
+      assert.match(mockTg.lastSent().text, /running standalone/);
+
+      // Longer coding prompt mentioning restart mac.app still goes to AI agent
+      await controller.handleUpdate(makeUserMsg('Fix bug in SettingsView.swift and restart mac.app'));
+      await controller.waitForBackgroundTasks();
+      assert.equal(agentCalled, 1);
+    } finally {
+      controller.onMacControlAction = prevHook;
+    }
+  });
 });

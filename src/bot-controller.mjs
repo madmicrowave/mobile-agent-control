@@ -211,6 +211,26 @@ export function formatAgentErrorForTelegram(rawMessage) {
   return cleaned || raw;
 }
 
+export function parseMacAppControlIntent(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === '/restart' || lower === '/restart_app' || lower === '/restartmac') {
+    return 'restart_app';
+  }
+  if (lower === '/update' || lower === '/update_app' || lower === '/updatemac') {
+    return 'update_app';
+  }
+  const normalized = lower.replace(/[.!?]+$/g, '').replace(/\s+/g, ' ').trim();
+  if (/^(?:restart|reboot)\s+(?:mac\.?app|ai\s*mac|app)$/.test(normalized)) {
+    return 'restart_app';
+  }
+  if (/^(?:update\s+(?:mac\.?app|ai\s*mac|app)|check\s+(?:for\s+)?updates?)$/.test(normalized)) {
+    return 'update_app';
+  }
+  return null;
+}
+
 export class BotController {
   constructor({
     configStore,
@@ -220,7 +240,8 @@ export class BotController {
     gitPush = true,
     nowProvider = () => new Date(),
     inputCoalesceMs = 1000,
-    logger = null
+    logger = null,
+    onMacControlAction = null
   }) {
     this.configStore = configStore;
     this.telegram = telegram;
@@ -230,6 +251,7 @@ export class BotController {
     this.nowProvider = nowProvider;
     this.inputCoalesceMs = inputCoalesceMs;
     this.logger = logger;
+    this.onMacControlAction = onMacControlAction;
 
     /** @type {Map<string, { abortAgent?: () => void, abortJenkins?: AbortController }>} */
     this.runtime = new Map();
@@ -1257,6 +1279,47 @@ export class BotController {
         promptedUnixSec: Math.floor(Date.now() / 1000),
         ignoredMediaGroupIds: new Set()
       });
+      return;
+    }
+
+    const macControlAction = parseMacAppControlIntent(text);
+    if (macControlAction) {
+      const canControlApp =
+        typeof this.onMacControlAction === 'function' || process.env.MAC_MANAGED_BY_APP === '1';
+      if (!canControlApp) {
+        await this.telegram.sendMessage({
+          chatId,
+          text:
+            `⚠️ <b>Cannot ${macControlAction === 'restart_app' ? 'restart' : 'update'} <code>mac.app</code>:</b> ` +
+            `this bot instance is running standalone (not launched from <code>mac.app</code>).`
+        });
+        return;
+      }
+
+      if (macControlAction === 'restart_app') {
+        await this.telegram.sendMessage({
+          chatId,
+          text: `🔄 <b>Restarting AI MAC (<code>mac.app</code>)...</b>\n\nThe bot will be back online in a few seconds.`
+        });
+      } else {
+        await this.telegram.sendMessage({
+          chatId,
+          text: `⬆️ <b>Checking for AI MAC (<code>mac.app</code>) updates...</b>`
+        });
+      }
+
+      if (typeof this.onMacControlAction === 'function') {
+        await this.onMacControlAction({
+          action: macControlAction,
+          chatId: String(chatId),
+          userId: String(userId)
+        });
+      }
+      if (process.env.MAC_MANAGED_BY_APP === '1') {
+        process.stdout.write(
+          `__MAC_CONTROL__:${JSON.stringify({ action: macControlAction, chatId: String(chatId) })}\n`
+        );
+      }
       return;
     }
 

@@ -2841,5 +2841,36 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     expect(bar.aboutWindow != nil, "openAbout creates aboutWindow")
     bar.removeStatusItem()
 
+    // 5. Remote restart_app & update_app control lines from Telegram bot
+    var remoteRestarted = false
+    var capturedRelaunchState: MACAppRelaunchState?
+    let remoteBar = MACStatusBarController(
+        appState: appState,
+        isHeadlessTestMode: true,
+        appRelaunchHandler: { state in
+            remoteRestarted = true
+            capturedRelaunchState = state
+        }
+    )
+    var remoteUpdateChatId: String?
+    appState.onRemoteUpdateAppRequested = { chatId in
+        remoteUpdateChatId = chatId
+    }
+    expect(
+        appState.processRemoteControlLine(#"__MAC_CONTROL__:{"action":"restart_app","chatId":"999"}"#) == true,
+        "processRemoteControlLine handles restart_app"
+    )
+    expect(remoteRestarted && capturedRelaunchState?.preserveUnlockedSessions == true, "Remote restart preserves unlocked Telegram sessions")
+    expect(
+        appState.processRemoteControlLine(#"__MAC_CONTROL__:{"action":"update_app","chatId":"777"}"#) == true,
+        "processRemoteControlLine handles update_app"
+    )
+    expect(remoteUpdateChatId == "777", "Remote update passes chatId")
+    expect(
+        appState.processRemoteControlLine("normal log line") == false,
+        "Normal log lines are not treated as control commands"
+    )
+    remoteBar.removeStatusItem()
+
     print("✓ Auto-update (1h throttle, version parsing, menu item, update window & config) passed")
 }

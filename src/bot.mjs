@@ -38,6 +38,8 @@ export const BOT_COMMANDS = [
   { command: 'stop', description: 'Stop running agent and discard uncommitted edits' },
   { command: 'newchat', description: 'Start a fresh chat in active Workspace' },
   { command: 'settings', description: 'Change AI model & level per Workspace' },
+  { command: 'restart', description: 'Restart AI MAC (mac.app)' },
+  { command: 'update', description: 'Check for & install AI MAC updates' },
   { command: 'lock', description: 'Lock session immediately' }
 ];
 
