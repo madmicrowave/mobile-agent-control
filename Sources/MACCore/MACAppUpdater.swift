@@ -450,13 +450,16 @@ public struct MACUpdateView: View {
             statusBody
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
+            Divider()
+
             HStack {
                 Spacer()
                 footerButtons
+                Spacer()
             }
         }
         .padding(22)
-        .frame(width: 420, height: 320)
+        .frame(width: 420, height: 330)
     }
 
     @ViewBuilder

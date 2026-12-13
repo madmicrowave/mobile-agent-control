@@ -5,6 +5,8 @@ import SwiftUI
 public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDelegate {
     public static let domonkFactoryURL = URL(string: "https://domonk.com")!
     public static let domonkFactoryName = "DOMONK Factory"
+    public static let daiProjectURL = URL(string: "https://ai.domonk.com")!
+    public static let apexCvProjectURL = URL(string: "https://apexcv.io")!
     public static let githubRepoURL = URL(
         string: "https://github.com/madmicrowave/mobile-agent-control"
     )!
@@ -641,8 +643,11 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             let hosting = NSHostingController(rootView: view)
             let win = NSWindow(contentViewController: hosting)
             win.title = "AI MAC — Software Update"
-            win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 420, height: 320))
+            win.styleMask = [.titled]
+            win.standardWindowButton(.closeButton)?.isHidden = true
+            win.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            win.standardWindowButton(.zoomButton)?.isHidden = true
+            win.setContentSize(NSSize(width: 420, height: 330))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -665,6 +670,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         NSApp.activate(ignoringOtherApps: true)
         updateWindow?.orderFrontRegardless()
         updateWindow?.makeKeyAndOrderFront(nil)
+        updateWindow?.makeFirstResponder(nil)
     }
 
     public func openAbout() {
@@ -676,18 +682,30 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
                 onOpenWebsite: {
                     NSWorkspace.shared.open(Self.domonkFactoryURL)
                 },
+                onOpenDaiProject: {
+                    NSWorkspace.shared.open(Self.daiProjectURL)
+                },
+                onOpenApexCvProject: {
+                    NSWorkspace.shared.open(Self.apexCvProjectURL)
+                },
                 onOpenGitHub: {
                     NSWorkspace.shared.open(Self.githubRepoURL)
                 },
                 onOpenTermsPolicy: {
                     NSWorkspace.shared.open(Self.termsPolicyURL)
+                },
+                onClose: { [weak self] in
+                    self?.aboutWindow?.orderOut(nil)
                 }
             )
             let hosting = NSHostingController(rootView: aboutView)
             let win = NSWindow(contentViewController: hosting)
             win.title = "About MAC — \(Self.domonkFactoryName)"
-            win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 420, height: 370))
+            win.styleMask = [.titled]
+            win.standardWindowButton(.closeButton)?.isHidden = true
+            win.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            win.standardWindowButton(.zoomButton)?.isHidden = true
+            win.setContentSize(NSSize(width: 440, height: 470))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -710,6 +728,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         NSApp.activate(ignoringOtherApps: true)
         aboutWindow?.orderFrontRegardless()
         aboutWindow?.makeKeyAndOrderFront(nil)
+        aboutWindow?.makeFirstResponder(nil)
     }
 
     public func removeStatusItem() {
@@ -825,8 +844,11 @@ private struct MACAboutView: View {
     let appIcon: NSImage?
     let version: String
     let onOpenWebsite: () -> Void
+    let onOpenDaiProject: () -> Void
+    let onOpenApexCvProject: () -> Void
     let onOpenGitHub: () -> Void
     let onOpenTermsPolicy: () -> Void
+    let onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 14) {
@@ -873,6 +895,7 @@ private struct MACAboutView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
                     .fixedSize()
+                    .focusEffectDisabled()
 
                     Button {
                         onOpenTermsPolicy()
@@ -888,14 +911,20 @@ private struct MACAboutView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
                     .fixedSize()
+                    .focusEffectDisabled()
                 }
             }
 
             Divider()
 
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 Text("DOMONK Factory")
                     .font(.system(size: 14, weight: .bold))
+
+                Text("IT & AI software studio building custom apps, automation, and developer tools. Visit our website or support us by checking out our other AI projects:")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
 
                 Button {
                     onOpenWebsite()
@@ -911,9 +940,55 @@ private struct MACAboutView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
                 .fixedSize()
+                .focusEffectDisabled()
+
+                HStack(spacing: 8) {
+                    Button {
+                        onOpenDaiProject()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                            Text(verbatim: "ai.domonk.com (DAI)")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .focusEffectDisabled()
+
+                    Button {
+                        onOpenApexCvProject()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.richtext")
+                            Text(verbatim: "apexcv.io")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .focusEffectDisabled()
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Close") {
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+                Spacer()
             }
         }
         .padding(22)
-        .frame(width: 420, height: 370)
+        .frame(width: 440, height: 470)
     }
 }
