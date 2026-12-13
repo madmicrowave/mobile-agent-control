@@ -2788,6 +2788,19 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     burstNow = burstNow.addingTimeInterval(1801) // > 1 hour later: unblocked
     expect(burstUpdater.recordManualCheckAttempt() == true, "Manual check unblocks after 1 hour")
 
+    // 2c. Updating to a new version resets manual throttle counters & block immediately
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Click 2 before block")
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Click 3 before block")
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Click 4 before block")
+    expect(burstUpdater.recordManualCheckAttempt() == false, "Click 5 triggers 1-hour block again")
+    let updatedAppUpdater = MACAppUpdater(
+        currentVersion: "3.3.5",
+        userDefaults: defaults,
+        nowProvider: { burstNow },
+        isHeadlessTestMode: false
+    )
+    expect(updatedAppUpdater.recordManualCheckAttempt() == true, "New app version resets manual throttle counters immediately")
+
     // 3. MACConfig.autoUpdateEnabled and preventSleepWhileRunning default to true and round-trip false
     let defaultCfg = MACConfig()
     expect(defaultCfg.autoUpdateEnabled == true, "autoUpdateEnabled defaults to true")

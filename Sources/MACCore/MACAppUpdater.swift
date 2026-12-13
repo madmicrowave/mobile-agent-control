@@ -45,6 +45,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
     public static let manualBlockDurationSeconds: TimeInterval = 3600
     public static let manualClickTimestampsKey = "MACManualUpdateClickTimestamps"
     public static let manualBlockedUntilKey = "MACManualUpdateBlockedUntilTimestamp"
+    public static let lastKnownVersionKey = "MACLastKnownAppVersion"
 
     @Published public private(set) var state: MACAppUpdateState = .idle {
         didSet { onStateChanged?(state) }
@@ -89,6 +90,12 @@ public final class MACAppUpdater: NSObject, ObservableObject {
             self.lastCheckedAt = nil
         }
         super.init()
+
+        let previousVersion = userDefaults.string(forKey: Self.lastKnownVersionKey)
+        if previousVersion != self.currentVersion {
+            resetManualCheckThrottle()
+            userDefaults.set(self.currentVersion, forKey: Self.lastKnownVersionKey)
+        }
     }
 
     // MARK: - Version & Release Parsing
@@ -179,6 +186,11 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         startUpdateCheck(isBackgroundLaunch: true, force: false)
     }
 
+    public func resetManualCheckThrottle() {
+        userDefaults.removeObject(forKey: Self.manualClickTimestampsKey)
+        userDefaults.removeObject(forKey: Self.manualBlockedUntilKey)
+    }
+
     public func recordManualCheckAttempt(now: Date? = nil) -> Bool {
         let currentNow = now ?? nowProvider()
         let nowTs = currentNow.timeIntervalSince1970
@@ -252,6 +264,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
                 if let release,
                    Self.compareVersions(release.version, self.currentVersion) == .orderedDescending
                 {
+                    self.resetManualCheckThrottle()
                     self.onShowUpdateWindow?()
                     try await self.downloadAndInstall(release: release)
                 } else {
