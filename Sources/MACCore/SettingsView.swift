@@ -770,6 +770,7 @@ private final class GeneralTabVM: ObservableObject {
         bindAutoSaveField($timeoutMinutes, box: .cicd)
         bindAutoSaveField($agentTimeoutMinutes, box: .general)
         bindAutoSaveField($autoUpdateEnabled, box: .general)
+        bindAutoSaveField($preventSleepWhileRunning, box: .general)
         bindAutoSaveField($githubDraft, box: .cicd)
         bindAutoSaveField($googleCloudDraft, box: .cicd)
         bindAutoSaveField($botToken, box: .telegram)
@@ -818,6 +819,7 @@ private final class GeneralTabVM: ObservableObject {
     @Published var agentTimeoutMinutes: Int = MACPathUtils.defaultAgentTimeoutMinutes
     @Published var agentTimeoutText: String = "\(MACPathUtils.defaultAgentTimeoutMinutes)"
     @Published var autoUpdateEnabled: Bool = true
+    @Published var preventSleepWhileRunning: Bool = true
     @Published var isTestingJenkins: Bool = false
 
     func handleAgentTimeoutTextChanged(_ rawText: String) {
@@ -1548,26 +1550,41 @@ private struct GeneralTabView: View {
             onDismissNotice: { appState.generalSectionNotice = nil }
         ) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 16) {
-                    Toggle(
-                        "Start application automatically at macOS startup (Autostart)",
-                        isOn: Binding(
-                            get: { appState.launchAtLogin },
-                            set: {
-                                appState.toggleLaunchAtLogin($0)
-                                vm.pulseBoxSave(.general)
-                            }
-                        )
+                Toggle(
+                    "Start application automatically at macOS startup (Autostart)",
+                    isOn: Binding(
+                        get: { appState.launchAtLogin },
+                        set: {
+                            appState.toggleLaunchAtLogin($0)
+                            vm.pulseBoxSave(.general)
+                        }
                     )
+                )
 
-                    Spacer()
+                Divider()
+
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(
+                            "Prevent Mac from sleeping while bot is running",
+                            isOn: $vm.preventSleepWhileRunning
+                        )
+                        Text("When unchecked, macOS can sleep according to your Mac Energy settings when no workers are running.")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 6) {
                         Image(systemName: appState.isSleepPrevented ? "bolt.fill" : "powersleep")
                             .foregroundColor(appState.isSleepPrevented ? .green : .secondary)
-                        Text(appState.isSleepPrevented ? "Mac Sleep Prevented (Active)" : "Sleep Prevention Standby")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(appState.isSleepPrevented ? .primary : .secondary)
+                        Text(
+                            appState.isSleepPrevented
+                                ? "Mac Sleep Prevented (Active)"
+                                : (vm.preventSleepWhileRunning ? "Sleep Prevention Standby" : "Sleep Allowed")
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(appState.isSleepPrevented ? .primary : .secondary)
                     }
                     .fixedSize()
                 }
@@ -2319,6 +2336,7 @@ private struct GeneralTabView: View {
             vm.agentTimeoutMinutes = loadedAgentMins
             vm.agentTimeoutText = "\(loadedAgentMins)"
             vm.autoUpdateEnabled = appState.config.autoUpdateEnabled
+            vm.preventSleepWhileRunning = appState.config.preventSleepWhileRunning
             vm.githubDraft = appState.config.github
             vm.googleCloudDraft = appState.config.googleCloud
 
@@ -2373,6 +2391,8 @@ private struct GeneralTabView: View {
         appState.config.agentTimeoutMinutes = normAgentTimeoutMins
         appState.config.agentTimeout = MACPathUtils.agentTimeoutString(fromMinutes: normAgentTimeoutMins)
         appState.config.autoUpdateEnabled = vm.autoUpdateEnabled
+        appState.config.preventSleepWhileRunning = vm.preventSleepWhileRunning
+        appState.applySleepPreventionPolicy()
 
         var updatedGithub = vm.githubDraft
         updatedGithub.token = updatedGithub.token.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -711,7 +711,12 @@ public final class MACAppState: ObservableObject {
             }
             try? inPipe.fileHandleForWriting.close()
 
-            self.isSleepPrevented = self.sleepPreventer.acquire(forPid: proc.processIdentifier)
+            if config.preventSleepWhileRunning {
+                self.isSleepPrevented = self.sleepPreventer.acquire(forPid: proc.processIdentifier)
+            } else {
+                self.sleepPreventer.release()
+                self.isSleepPrevented = false
+            }
         } catch {
             cleanupPipes()
             sleepPreventer.release()
@@ -719,6 +724,20 @@ public final class MACAppState: ObservableObject {
             status = .error(error.localizedDescription)
             setGlobalAlert("Fatal application error starting bot: \(error.localizedDescription)", severity: .error)
             appendLog("[MAC] ❌ Failed to start bot: \(error.localizedDescription)")
+        }
+    }
+
+    public func applySleepPreventionPolicy() {
+        if config.preventSleepWhileRunning,
+           case .running = status,
+           let pid = botProcess?.processIdentifier
+        {
+            if !isSleepPrevented {
+                isSleepPrevented = sleepPreventer.acquire(forPid: pid)
+            }
+        } else {
+            sleepPreventer.release()
+            isSleepPrevented = false
         }
     }
 

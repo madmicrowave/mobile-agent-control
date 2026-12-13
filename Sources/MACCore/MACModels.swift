@@ -827,6 +827,7 @@ public struct MACConfig: Codable, Equatable {
     public var agentTimeout: String
     public var antigravityBrainDir: String
     public var autoUpdateEnabled: Bool
+    public var preventSleepWhileRunning: Bool
 
     public init(
         agyBin: String = MACPathUtils.defaultAgyBin(),
@@ -855,7 +856,8 @@ public struct MACConfig: Codable, Equatable {
         agentTimeoutMinutes: Int = MACPathUtils.defaultAgentTimeoutMinutes,
         agentTimeout: String? = nil,
         antigravityBrainDir: String = MACPathUtils.defaultBrainDir(),
-        autoUpdateEnabled: Bool = true
+        autoUpdateEnabled: Bool = true,
+        preventSleepWhileRunning: Bool = true
     ) {
         self.agyBin = agyBin
         self.aiderBin = aiderBin
@@ -889,6 +891,7 @@ public struct MACConfig: Codable, Equatable {
         }
         self.antigravityBrainDir = antigravityBrainDir
         self.autoUpdateEnabled = autoUpdateEnabled
+        self.preventSleepWhileRunning = preventSleepWhileRunning
     }
 
     enum CodingKeys: String, CodingKey {
@@ -896,7 +899,7 @@ public struct MACConfig: Codable, Equatable {
         case openaiApiKey, anthropicApiKey, deepseekApiKey, qwenApiKey, customApiBaseUrl, customApiKey
         case defaultModel, defaultModelLevel, skipPermissions, jenkins, github, googleCloud, workspaces
         case telegramBotToken, telegramApiBaseUrl, allowedUserIds, suspendedUsers, defaultHistoryCount
-        case agentTimeoutMinutes, agentTimeout, antigravityBrainDir, autoUpdateEnabled
+        case agentTimeoutMinutes, agentTimeout, antigravityBrainDir, autoUpdateEnabled, preventSleepWhileRunning
     }
 
     public init(from decoder: Decoder) throws {
@@ -966,6 +969,7 @@ public struct MACConfig: Codable, Equatable {
             self.antigravityBrainDir = decodedBrainDir
         }
         self.autoUpdateEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateEnabled) ?? true
+        self.preventSleepWhileRunning = try c.decodeIfPresent(Bool.self, forKey: .preventSleepWhileRunning) ?? true
     }
 }
 

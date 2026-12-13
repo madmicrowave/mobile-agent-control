@@ -2760,18 +2760,21 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     fakeNow = fakeNow.addingTimeInterval(1801) // > 1 hour total
     expect(updaterReopened.shouldPerformAutomaticCheck() == true, "Allows check after 1 hour has elapsed")
 
-    // 3. MACConfig.autoUpdateEnabled defaults to true and round-trips false
+    // 3. MACConfig.autoUpdateEnabled and preventSleepWhileRunning default to true and round-trip false
     let defaultCfg = MACConfig()
     expect(defaultCfg.autoUpdateEnabled == true, "autoUpdateEnabled defaults to true")
+    expect(defaultCfg.preventSleepWhileRunning == true, "preventSleepWhileRunning defaults to true")
 
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-autoupdate-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: tmpDir) }
     let store = MACConfigFileStore(dataDir: tmpDir)
     var customCfg = MACConfig()
     customCfg.autoUpdateEnabled = false
+    customCfg.preventSleepWhileRunning = false
     try store.save(customCfg)
     let reloadedCfg = store.load()
     expect(reloadedCfg.autoUpdateEnabled == false, "autoUpdateEnabled=false persists across save/load")
+    expect(reloadedCfg.preventSleepWhileRunning == false, "preventSleepWhileRunning=false persists across save/load")
 
     // 4. Menu bar has Check for Updates... right after Restart... and About has Terms & Policy
     let appState = MACAppState(dataDir: tmpDir)
