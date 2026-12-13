@@ -705,7 +705,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
-            win.setContentSize(NSSize(width: 440, height: 470))
+            win.setContentSize(NSSize(width: 440, height: 540))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -917,11 +917,11 @@ private struct MACAboutView: View {
 
             Divider()
 
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Text("DOMONK Factory")
                     .font(.system(size: 14, weight: .bold))
 
-                Text("IT & AI software studio building custom apps, automation, and developer tools. Visit our website or support us by checking out our other AI projects:")
+                Text("IT & software engineering studio offering custom solutions, AI automation, and IT consulting. Need help with a project? Visit our website:")
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -942,39 +942,65 @@ private struct MACAboutView: View {
                 .fixedSize()
                 .focusEffectDisabled()
 
-                HStack(spacing: 8) {
-                    Button {
-                        onOpenDaiProject()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                            Text(verbatim: "ai.domonk.com (DAI)")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .bold))
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .focusEffectDisabled()
+                Text("Support us by checking out our other AI projects:")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .padding(.top, 2)
 
-                    Button {
-                        onOpenApexCvProject()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.richtext")
-                            Text(verbatim: "apexcv.io")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .bold))
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("DAI")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("AI assistant & smart workspace")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
                         }
-                        .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                        Button {
+                            onOpenDaiProject()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                Text(verbatim: "ai.domonk.com")
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .focusEffectDisabled()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .focusEffectDisabled()
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("ApexCV")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("AI-powered CV & resume builder")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            onOpenApexCvProject()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.richtext")
+                                Text(verbatim: "apexcv.io")
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .focusEffectDisabled()
+                    }
                 }
+                .padding(.horizontal, 8)
             }
 
             Divider()
@@ -989,6 +1015,6 @@ private struct MACAboutView: View {
             }
         }
         .padding(22)
-        .frame(width: 440, height: 470)
+        .frame(width: 440, height: 540)
     }
 }
