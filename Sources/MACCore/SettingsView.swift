@@ -1565,7 +1565,7 @@ private struct GeneralTabView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(
-                        "Prevent MacBook from sleeping while bot is running",
+                        "Prevent macOS from sleep while AI MAC is running",
                         isOn: $vm.preventSleepWhileRunning
                     )
                     Text("When unchecked, macOS can sleep according to your Mac Energy settings when no workers are running.")
