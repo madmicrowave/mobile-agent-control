@@ -4056,7 +4056,7 @@ private struct WorkspaceEditorFormView: View {
                                         VStack(alignment: .leading, spacing: 10) {
                                             // Staging / Single-Level Jobs Column (Full Width)
                                             VStack(alignment: .leading, spacing: 4) {
-                                                HStack(alignment: .center, spacing: 8) {
+                                                HStack(alignment: .top, spacing: 8) {
                                                     HStack(spacing: 4) {
                                                         Text(isMultiJenkins ? "Staging Jobs" : "Jenkins Jobs")
                                                             .font(.system(size: 11, weight: .medium))
@@ -4071,15 +4071,14 @@ private struct WorkspaceEditorFormView: View {
                                                                 .fixedSize(horizontal: true, vertical: false)
                                                         }
                                                     }
+                                                    .padding(.top, 4)
                                                     Spacer(minLength: 8)
                                                     repoInlineUrlField(
                                                         label: isMultiJenkins ? "Staging URL:" : "Live:",
                                                         placeholder: isMultiJenkins ? "https://staging.example.com" : "https://example.com",
-                                                        text: $repo.liveUrl
+                                                        text: $repo.liveUrl,
+                                                        validationLabel: isMultiJenkins ? "Staging URL" : "Live URL"
                                                     )
-                                                }
-                                                if let status = MACValidationUtils.validateUrl(repo.liveUrl, label: isMultiJenkins ? "Staging URL" : "Live URL") {
-                                                    MACValidationMessage(status: status)
                                                 }
 
                                                 Menu {
@@ -4160,7 +4159,7 @@ private struct WorkspaceEditorFormView: View {
                                             // Production Jobs Column
                                             if draft.environmentMode == "multi" || !draft.prodJenkinsJobs.isEmpty || !repo.prodJenkinsJobs.isEmpty {
                                                 VStack(alignment: .leading, spacing: 4) {
-                                                    HStack(alignment: .center, spacing: 8) {
+                                                    HStack(alignment: .top, spacing: 8) {
                                                         HStack(spacing: 4) {
                                                             Text("Production Jobs")
                                                                 .font(.system(size: 11, weight: .medium))
@@ -4175,15 +4174,14 @@ private struct WorkspaceEditorFormView: View {
                                                                     .fixedSize(horizontal: true, vertical: false)
                                                             }
                                                         }
+                                                        .padding(.top, 4)
                                                         Spacer(minLength: 8)
                                                         repoInlineUrlField(
                                                             label: "Production URL:",
                                                             placeholder: "https://example.com",
-                                                            text: $repo.prodLiveUrl
+                                                            text: $repo.prodLiveUrl,
+                                                            validationLabel: "Production URL"
                                                         )
-                                                    }
-                                                    if let status = MACValidationUtils.validateUrl(repo.prodLiveUrl, label: "Production URL") {
-                                                        MACValidationMessage(status: status)
                                                     }
 
                                                     Menu {
@@ -4360,21 +4358,20 @@ private struct WorkspaceEditorFormView: View {
                                         }
                                     } else {
                                         VStack(alignment: .leading, spacing: 6) {
-                                            HStack(alignment: .center, spacing: 8) {
+                                            HStack(alignment: .top, spacing: 8) {
                                                 Text("Links")
                                                     .font(.system(size: 11, weight: .medium))
                                                     .foregroundColor(.secondary)
                                                     .lineLimit(1)
                                                     .fixedSize(horizontal: true, vertical: false)
+                                                    .padding(.top, 4)
                                                 Spacer(minLength: 8)
                                                 repoInlineUrlField(
                                                     label: "Live:",
                                                     placeholder: "https://example.com",
-                                                    text: $repo.liveUrl
+                                                    text: $repo.liveUrl,
+                                                    validationLabel: "Live URL"
                                                 )
-                                            }
-                                            if let status = MACValidationUtils.validateUrl(repo.liveUrl, label: "Live URL") {
-                                                MACValidationMessage(status: status)
                                             }
                                         }
                                     }
@@ -4596,19 +4593,27 @@ private struct WorkspaceEditorFormView: View {
     private func repoInlineUrlField(
         label: String,
         placeholder: String,
-        text: Binding<String>
+        text: Binding<String>,
+        validationLabel: String? = nil
     ) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .top, spacing: 6) {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-            TextField(text: text, prompt: Text(verbatim: placeholder)) {}
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11))
-                .controlSize(.small)
-                .frame(minWidth: 165, idealWidth: 225, maxWidth: 260)
+                .padding(.top, 4)
+            VStack(alignment: .leading, spacing: 3) {
+                TextField(text: text, prompt: Text(verbatim: placeholder)) {}
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                    .controlSize(.small)
+                    .frame(minWidth: 165, idealWidth: 225, maxWidth: 260)
+                if let validationLabel,
+                   let status = MACValidationUtils.validateUrl(text.wrappedValue, label: validationLabel) {
+                    MACValidationMessage(status: status)
+                }
+            }
         }
     }
 
