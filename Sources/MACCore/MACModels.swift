@@ -13,8 +13,9 @@ public struct MACModelOption: Identifiable, Equatable, Hashable, Codable {
         self.tieredLevels = tieredLevels
     }
 
-    public static let defaultAgyModelFamily: String = "gemini-4-hydrogen"
-    public static let defaultAgyModelId: String = "gemini-4-hydrogen-high"
+    public static let defaultAgyModelFamily: String = "gemini-pro-orchestrator"
+    public static let defaultAgyModelLevel: String = "medium"
+    public static let defaultAgyModelId: String = "gemini-pro-orchestrator"
 
     public static let allOptions: [MACModelOption] = [
         MACModelOption(id: "gemini-4-neon", label: "Gemini 4 Neon", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
@@ -175,13 +176,25 @@ public struct MACModelOption: Identifiable, Equatable, Hashable, Codable {
             }
         }
 
-        let fallbackOpt = allOptions.first(where: { $0.id == defaultAgyModelFamily }) ?? allOptions[0]
-        var effLevel = level.isEmpty ? "high" : level
-        if !fallbackOpt.tieredLevels.contains(effLevel) {
-            effLevel = "high"
-        }
         if trimmedModel.isEmpty {
-            return (fallbackOpt.id, effLevel, "\(fallbackOpt.id)-\(effLevel)", "\(fallbackOpt.label) (\(effLevel))")
+            let effLevel = level.isEmpty ? defaultAgyModelLevel : level
+            if isOrchestratorModel(defaultAgyModelFamily) {
+                let orchLevel = ["low", "medium", "high"].contains(effLevel) ? effLevel : defaultAgyModelLevel
+                return (
+                    defaultAgyModelFamily,
+                    orchLevel,
+                    orchestratorCliModelId(forLevel: orchLevel),
+                    "Orchestrator (\(orchLevel))"
+                )
+            }
+            return (defaultAgyModelFamily, effLevel, "\(defaultAgyModelFamily)-\(effLevel)", "\(defaultAgyModelFamily) (\(effLevel))")
+        }
+        let fallbackOpt = allOptions.first(where: { $0.id == defaultAgyModelFamily }) ?? allOptions[0]
+        var effLevel = level.isEmpty ? defaultAgyModelLevel : level
+        if !fallbackOpt.tieredLevels.contains(effLevel) {
+            effLevel = fallbackOpt.tieredLevels.contains(defaultAgyModelLevel)
+                ? defaultAgyModelLevel
+                : (fallbackOpt.tieredLevels.last ?? "high")
         }
         return (trimmedModel, effLevel, trimmedModel, "\(trimmedModel) (\(effLevel))")
     }
@@ -499,7 +512,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         liveUrl: String = "",
         prodLiveUrl: String = "",
         model: String = MACModelOption.defaultAgyModelId,
-        modelLevel: String = "high",
+        modelLevel: String = MACModelOption.defaultAgyModelLevel,
         engine: String = "agy",
         environmentMode: String = "single",
         ciProvider: String = "",
@@ -580,7 +593,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
             self.prodLiveUrl = ""
         }
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? MACModelOption.defaultAgyModelId
-        self.modelLevel = try c.decodeIfPresent(String.self, forKey: .modelLevel) ?? "high"
+        self.modelLevel = try c.decodeIfPresent(String.self, forKey: .modelLevel) ?? MACModelOption.defaultAgyModelLevel
         let decodedEngine = (try c.decodeIfPresent(String.self, forKey: .engine) ?? "agy").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.engine = decodedEngine.isEmpty || decodedEngine == "auto" ? "agy" : decodedEngine
         self.autoApproveCommits = try c.decodeIfPresent(Bool.self, forKey: .autoApproveCommits) ?? false
@@ -843,7 +856,7 @@ public struct MACConfig: Codable, Equatable {
         customApiBaseUrl: String = "",
         customApiKey: String = "",
         defaultModel: String = MACModelOption.defaultAgyModelId,
-        defaultModelLevel: String = "high",
+        defaultModelLevel: String = MACModelOption.defaultAgyModelLevel,
         agyModels: [MACModelOption] = [],
         skipPermissions: Bool = true,
         jenkins: MACJenkinsConfig = MACJenkinsConfig(),
@@ -940,7 +953,7 @@ public struct MACConfig: Codable, Equatable {
         self.customApiBaseUrl = try c.decodeIfPresent(String.self, forKey: .customApiBaseUrl) ?? ""
         self.customApiKey = try c.decodeIfPresent(String.self, forKey: .customApiKey) ?? ""
         self.defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? MACModelOption.defaultAgyModelId
-        self.defaultModelLevel = try c.decodeIfPresent(String.self, forKey: .defaultModelLevel) ?? "high"
+        self.defaultModelLevel = try c.decodeIfPresent(String.self, forKey: .defaultModelLevel) ?? MACModelOption.defaultAgyModelLevel
         self.agyModels = try c.decodeIfPresent([MACModelOption].self, forKey: .agyModels) ?? []
         self.skipPermissions = try c.decodeIfPresent(Bool.self, forKey: .skipPermissions) ?? true
         self.jenkins = try c.decodeIfPresent(MACJenkinsConfig.self, forKey: .jenkins) ?? MACJenkinsConfig()

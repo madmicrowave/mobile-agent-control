@@ -11,6 +11,8 @@ import {
   DEFAULT_AGY_TIMEOUT,
   DEFAULT_AGENT_TIMEOUT_MINUTES,
   DEFAULT_AGY_MODEL,
+  DEFAULT_AGY_MODEL_ID,
+  DEFAULT_AGY_MODEL_LEVEL,
   VALID_MODEL_LEVELS,
   modelFamiliesToCatalog
 } from './agy-runner.mjs';
@@ -422,7 +424,7 @@ export class ConfigStore {
       this.config.defaultModel = process.env.DEFAULT_AGENT_MODEL || DEFAULT_AGY_MODEL;
     }
     if (typeof this.config.defaultModelLevel !== 'string') {
-      this.config.defaultModelLevel = process.env.DEFAULT_AGENT_MODEL_LEVEL || '';
+      this.config.defaultModelLevel = process.env.DEFAULT_AGENT_MODEL_LEVEL || DEFAULT_AGY_MODEL_LEVEL;
     }
     if (this.config.defaultModelLevel) {
       const normDefaultLvl = this.config.defaultModelLevel.trim().toLowerCase();
@@ -667,8 +669,8 @@ export class ConfigStore {
           process.env.AGENT_TIMEOUT || ''
         ),
         agentTimeout: normalizeAgyTimeout(process.env.AGENT_TIMEOUT || DEFAULT_AGY_TIMEOUT),
-        defaultModel: process.env.DEFAULT_AGENT_MODEL || DEFAULT_AGY_MODEL,
-        defaultModelLevel: process.env.DEFAULT_AGENT_MODEL_LEVEL || 'high',
+        defaultModel: process.env.DEFAULT_AGENT_MODEL || DEFAULT_AGY_MODEL_ID,
+        defaultModelLevel: process.env.DEFAULT_AGENT_MODEL_LEVEL || DEFAULT_AGY_MODEL_LEVEL,
         agyModels: [],
         skipPermissions: true,
         jenkins: {

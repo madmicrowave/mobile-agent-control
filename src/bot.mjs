@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { loadProjectDotEnv } from './env-loader.mjs';
 import { ConfigStore } from './config.mjs';
-import { DEFAULT_AGY_MODEL } from './agy-runner.mjs';
+import { DEFAULT_AGY_MODEL_ID, DEFAULT_AGY_MODEL_LEVEL } from './agy-runner.mjs';
 import { SERVICE_LABEL } from './service.mjs';
 import { TelegramApi } from './telegram-api.mjs';
 import { BotController } from './bot-controller.mjs';
@@ -347,7 +347,7 @@ export async function executeConsoleCommand(
       (cfg.workspaces || [])
         .map(
           (w, idx) =>
-            `    ${idx + 1}) ${w.label || w.id} (${w.id}) — ${w.path} [${w.model || `${DEFAULT_AGY_MODEL}-high`}:${w.modelLevel || 'high'}] [CI: ${w.ciProvider || 'none'}]`
+            `    ${idx + 1}) ${w.label || w.id} (${w.id}) — ${w.path} [${w.model || DEFAULT_AGY_MODEL_ID}:${w.modelLevel || DEFAULT_AGY_MODEL_LEVEL}] [CI: ${w.ciProvider || 'none'}]`
         )
         .join('\n') || '    (none configured)';
     const jenkinsOk = Boolean(cfg.jenkins?.username && cfg.jenkins?.apiToken);

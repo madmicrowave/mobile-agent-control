@@ -25,6 +25,8 @@ import { JenkinsClient } from './jenkins-client.mjs';
 import {
   DEFAULT_AGENT_MODEL_FAMILIES,
   DEFAULT_AGY_MODEL,
+  DEFAULT_AGY_MODEL_ID,
+  DEFAULT_AGY_MODEL_LEVEL,
   GEMINI_MODEL_FAMILIES,
   VALID_MODEL_LEVELS,
   catalogToModelFamilies,
@@ -385,7 +387,7 @@ export class BotController {
     const customFamilies = this.getAvailableModelsForEngine(ws?.engine || cfg.agentEngine || 'agy');
     return resolveEffectiveModelAndLevel({
       model: ws?.model || cfg.defaultModel || DEFAULT_AGY_MODEL,
-      modelLevel: ws?.modelLevel || cfg.defaultModelLevel || 'high',
+      modelLevel: ws?.modelLevel || cfg.defaultModelLevel || DEFAULT_AGY_MODEL_LEVEL,
       customFamilies
     });
   }
@@ -4980,8 +4982,8 @@ export class BotController {
     const text =
       `🧠 <b>Select AI Engine — ${escapeHtml(wsLabel)}:</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
-      `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.modelId || `${DEFAULT_AGY_MODEL}-high`)}</code>\n` +
-      `• <b>Model Level:</b> <code>${escapeHtml(modelInfo.effort || 'high')}</code>\n\n` +
+      `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.modelId || DEFAULT_AGY_MODEL_ID)}</code>\n` +
+      `• <b>Model Level:</b> <code>${escapeHtml(modelInfo.effort || DEFAULT_AGY_MODEL_LEVEL)}</code>\n\n` +
       `<b>Step 1 of 2: Select AI Engine:</b>\n\n` +
       `Choose an engine for this workspace:`;
 
@@ -5083,8 +5085,8 @@ export class BotController {
     const text =
       `🧠 <b>Select AI Model & Level — ${escapeHtml(wsLabel)}:</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
-      `• <b>AI Model:</b> <code>${escapeHtml(updatedModelInfo.modelId || `${DEFAULT_AGY_MODEL}-high`)}</code>\n` +
-      `• <b>Model Level:</b> <code>${escapeHtml(updatedModelInfo.effort || 'high')}</code>\n\n` +
+      `• <b>AI Model:</b> <code>${escapeHtml(updatedModelInfo.modelId || DEFAULT_AGY_MODEL_ID)}</code>\n` +
+      `• <b>Model Level:</b> <code>${escapeHtml(updatedModelInfo.effort || DEFAULT_AGY_MODEL_LEVEL)}</code>\n\n` +
       `<b>Step 2 of 2: Select Model & Level:</b>\n\n` +
       `Choose a model and effort level for <b>${escapeHtml(engineLabel)}</b>:`;
 
@@ -5259,8 +5261,8 @@ export class BotController {
       chatId,
       text:
         `✅ <b>Updated AI model for ${escapeHtml(wsLabel)}:</b>\n\n` +
-        `• Model: <code>${escapeHtml(ws.model || `${DEFAULT_AGY_MODEL}-high`)}</code>\n` +
-        `• Level: <code>${escapeHtml(ws.modelLevel || 'high')}</code>`
+        `• Model: <code>${escapeHtml(ws.model || DEFAULT_AGY_MODEL_ID)}</code>\n` +
+        `• Level: <code>${escapeHtml(ws.modelLevel || DEFAULT_AGY_MODEL_LEVEL)}</code>`
     });
     await this.sendWorkspaceRepoInfo(chatId, ws.id);
   }
@@ -6074,8 +6076,8 @@ export class BotController {
         // Never pass global `--continue` when a workspace has no conversationId yet,
         // because `agy` CLI shares `default-cli-project` across workspaces.
         continueLatest: false,
-        model: effectiveModel.modelId || ws.model || `${DEFAULT_AGY_MODEL}-high`,
-        modelLevel: effectiveModel.effort || ws.modelLevel || 'high',
+        model: effectiveModel.modelId || ws.model || DEFAULT_AGY_MODEL_ID,
+        modelLevel: effectiveModel.effort || ws.modelLevel || DEFAULT_AGY_MODEL_LEVEL,
         skipPermissions: Boolean(this.configStore.config.skipPermissions),
         extraDirs: ws.extraDirs || [],
         timeout: ws.timeout || this.configStore.config.agentTimeout || DEFAULT_AGY_TIMEOUT,

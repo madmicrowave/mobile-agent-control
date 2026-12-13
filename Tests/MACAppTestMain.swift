@@ -243,8 +243,17 @@ private func testEngineModelFilteringAndEngineConfiguration() throws {
     expect(directApiModels.contains("gpt-oss-120b-medium"), "Direct API supports gpt-oss-120b-medium")
     expect(!directApiModels.contains("gemini-4-hydrogen"), "Direct API must not list gemini-4-hydrogen")
 
-    // Verify configStore persists agyModels catalog cleanly across save/load
+    // Verify App default model is Orchestrator with medium effort
     var cfg = MACConfig()
+    expect(cfg.defaultModel == "gemini-pro-orchestrator", "App default model must be gemini-pro-orchestrator")
+    expect(cfg.defaultModelLevel == "medium", "App default effort must be medium")
+    let (emptyDefFam, emptyDefLvl, emptyDefId, emptyDefLabel) = MACModelOption.normalizeFamilyAndLevel(rawModel: "", rawLevel: "")
+    expect(
+        emptyDefFam == "gemini-pro-orchestrator" && emptyDefLvl == "medium" && emptyDefId == "gemini-pro-orchestrator" && emptyDefLabel == "Orchestrator (medium)",
+        "Empty model/level fallback resolves to Orchestrator (medium)"
+    )
+
+    // Verify configStore persists agyModels catalog cleanly across save/load
     cfg.agyModels = [
         MACModelOption(id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
         MACModelOption(id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", tiered: true, tieredLevels: ["low", "medium", "high"])

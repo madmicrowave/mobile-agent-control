@@ -965,7 +965,7 @@ private final class GeneralTabVM: ObservableObject {
             }
         }
     }
-    @Published var defaultModelLevel: String = "high"
+    @Published var defaultModelLevel: String = MACModelOption.defaultAgyModelLevel
     @Published var autodetectedAgyModels: [MACModelOption] = []
     @Published var isAutodetectingModels: Bool = false
 
@@ -3279,7 +3279,7 @@ private struct WorkspacesTabView: View {
 @MainActor
 private final class WorkspaceEditorFormVM: ObservableObject {
     @Published var selectedModelFamily: String = MACModelOption.defaultAgyModelFamily
-    @Published var selectedModelLevel: String = "high"
+    @Published var selectedModelLevel: String = MACModelOption.defaultAgyModelLevel
     @Published var stagingJobInput: String = ""
     @Published var prodJobInput: String = ""
     @Published var extraDirInput: String = ""

@@ -15,6 +15,8 @@ import {
 } from './config.mjs';
 import {
   DEFAULT_AGY_MODEL,
+  DEFAULT_AGY_MODEL_ID,
+  DEFAULT_AGY_MODEL_LEVEL,
   GEMINI_MODEL_FAMILIES,
   VALID_MODEL_LEVELS,
   discoverAgyModelCatalog,
@@ -767,7 +769,7 @@ export async function runConfigureAiEnginesWizard({
   );
   const supportedLevels =
     selectedFam?.tieredLevels?.length > 0 ? selectedFam.tieredLevels : VALID_MODEL_LEVELS;
-  const curLevel = cfg.defaultModelLevel || 'high';
+  const curLevel = cfg.defaultModelLevel || DEFAULT_AGY_MODEL_LEVEL;
   const levelAns = (
     await ask(`${p(2, `Default Effort (${supportedLevels.join(' / ')})`)} [${curLevel}]: `)
   ).trim().toLowerCase();
@@ -777,7 +779,7 @@ export async function runConfigureAiEnginesWizard({
   if ((cfg.agentEngine || 'agy') === 'agy') {
     const resolvedDefault = resolveEffectiveModelAndLevel({
       model: cfg.defaultModel,
-      modelLevel: cfg.defaultModelLevel || 'high',
+      modelLevel: cfg.defaultModelLevel || DEFAULT_AGY_MODEL_LEVEL,
       customFamilies: agyFamilies
     });
     if (resolvedDefault.modelId) {
@@ -922,8 +924,8 @@ export async function runWorkspacesWizard({
     const allowedLevels =
       chosenFam?.tieredLevels?.length > 0 ? chosenFam.tieredLevels : VALID_MODEL_LEVELS;
 
-    const rawExistingLvl = String(existingWs?.modelLevel || cfg.defaultModelLevel || 'high').toLowerCase();
-    const fallbackLevel = allowedLevels.includes(rawExistingLvl) ? rawExistingLvl : 'high';
+    const rawExistingLvl = String(existingWs?.modelLevel || cfg.defaultModelLevel || DEFAULT_AGY_MODEL_LEVEL).toLowerCase();
+    const fallbackLevel = allowedLevels.includes(rawExistingLvl) ? rawExistingLvl : DEFAULT_AGY_MODEL_LEVEL;
     const rawLevelAns = await ask(
       `  Model level (${allowedLevels.join(' / ')}) [${fallbackLevel}]: `
     );
@@ -935,8 +937,8 @@ export async function runWorkspacesWizard({
       customFamilies: geminiFamilies
     });
     return {
-      wsModel: resolvedAgent.modelId || selectedModelInput || `${DEFAULT_AGY_MODEL}-high`,
-      wsModelLevel: resolvedAgent.effort || selectedLevelInput || 'high',
+      wsModel: resolvedAgent.modelId || selectedModelInput || DEFAULT_AGY_MODEL_ID,
+      wsModelLevel: resolvedAgent.effort || selectedLevelInput || DEFAULT_AGY_MODEL_LEVEL,
       resolvedAgent
     };
   }
@@ -960,7 +962,7 @@ export async function runWorkspacesWizard({
         const envBadge = ws.environmentMode === 'multi' ? `multi (${prodCount} prod)` : 'single';
         const resolvedModel = resolveEffectiveModelAndLevel({
           model: ws.model || cfg.defaultModel || DEFAULT_AGY_MODEL,
-          modelLevel: ws.modelLevel || cfg.defaultModelLevel || 'high',
+          modelLevel: ws.modelLevel || cfg.defaultModelLevel || DEFAULT_AGY_MODEL_LEVEL,
           customFamilies: geminiFamilies
         });
         log(

@@ -8,7 +8,9 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const VALID_MODEL_LEVELS = ['low', 'medium', 'high', 'xhigh'];
-export const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_AGY_MODEL = 'gemini-pro-orchestrator';
+export const DEFAULT_AGY_MODEL_ID = 'gemini-pro-orchestrator';
+export const DEFAULT_AGY_MODEL_LEVEL = 'medium';
 
 export const GEMINI_MODEL_FAMILIES = [
   {
