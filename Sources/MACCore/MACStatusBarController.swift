@@ -708,7 +708,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
-            win.setContentSize(NSSize(width: 460, height: 575))
+            win.setContentSize(NSSize(width: 460, height: 595))
             win.level = .normal
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -1019,8 +1019,12 @@ private struct MACAboutView: View {
                 .keyboardShortcut(.cancelAction)
                 Spacer()
             }
+
+            Text("© \(Calendar.current.component(.year, from: Date())) DOMONK Factory. All rights reserved.")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
         }
         .padding(22)
-        .frame(width: 460, height: 575)
+        .frame(width: 460, height: 595)
     }
 }
