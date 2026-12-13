@@ -41,7 +41,9 @@ public final class MACAppUpdater: NSObject, ObservableObject {
     public static let checkIntervalSeconds: TimeInterval = 3600
     public static let lastCheckDefaultsKey = "MACLastUpdateCheckTimestamp"
 
-    @Published public private(set) var state: MACAppUpdateState = .idle
+    @Published public private(set) var state: MACAppUpdateState = .idle {
+        didSet { onStateChanged?(state) }
+    }
     @Published public private(set) var lastCheckedAt: Date?
 
     public let currentVersion: String
@@ -54,6 +56,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
 
     public var onShowUpdateWindow: (() -> Void)?
     public var onBeforeRelaunchTerminate: (() -> Void)?
+    public var onStateChanged: ((MACAppUpdateState) -> Void)?
 
     private var activeTask: Task<Void, Never>?
 
@@ -183,6 +186,15 @@ public final class MACAppUpdater: NSObject, ObservableObject {
             return
         }
         startUpdateCheck(isBackgroundLaunch: false, force: force)
+    }
+
+    /// Runs an inline update check (used inside Settings -> General) without opening the modal
+    /// update window unless a newer version is found and needs to be downloaded/installed.
+    public func checkForUpdatesInline() {
+        if case .downloading = state { return }
+        if case .installing = state { return }
+        if case .checking = state { return }
+        startUpdateCheck(isBackgroundLaunch: false, force: true)
     }
 
     private func startUpdateCheck(isBackgroundLaunch: Bool, force: Bool) {
@@ -482,7 +494,7 @@ public struct MACUpdateView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                 Text(
                     "No update available · Last checked " +
-                        Self.relativeTimeFormatter.localizedString(for: checkedAt, relativeTo: Date())
+                        Self.formatCheckedTime(checkedAt)
                 )
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
@@ -533,25 +545,42 @@ public struct MACUpdateView: View {
         case .downloading, .installing:
             EmptyView()
         case .upToDate:
-            Button("Close") {
-                onClose()
-            }
-            .keyboardShortcut(.defaultAction)
-        case .error:
             HStack(spacing: 10) {
-                Button("Retry") {
+                Button("Check for Update") {
                     onForceCheck()
                 }
+                .focusEffectDisabled()
+
                 Button("Close") {
                     onClose()
                 }
                 .keyboardShortcut(.defaultAction)
             }
+        case .error:
+            HStack(spacing: 10) {
+                Button("Check for Update") {
+                    onForceCheck()
+                }
+                .focusEffectDisabled()
+
+                Button("Close") {
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
         case .idle, .checking:
             Button("Close") {
                 onClose()
             }
+            .keyboardShortcut(.cancelAction)
         }
+    }
+
+    private static func formatCheckedTime(_ date: Date) -> String {
+        if abs(date.timeIntervalSinceNow) < 5 {
+            return "just now"
+        }
+        return relativeTimeFormatter.localizedString(for: date, relativeTo: Date())
     }
 
     private static let relativeTimeFormatter: RelativeDateTimeFormatter = {

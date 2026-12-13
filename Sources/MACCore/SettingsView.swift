@@ -1627,30 +1627,73 @@ private struct GeneralTabView: View {
 
                 Divider()
 
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(
-                            "Auto-Update",
-                            isOn: $vm.autoUpdateEnabled
-                        )
-                        Text("Automatically checks for updates on launch and installs new versions when available.")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(
+                                "Auto-Update",
+                                isOn: $vm.autoUpdateEnabled
+                            )
+                            Text("Automatically checks for updates on launch and installs new versions when available.")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button {
+                            appState.onCheckForUpdatesRequested?()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if case .checking = appState.appUpdateState {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                Text("Check for Update")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                        }
+                        .controlSize(.regular)
+                        .fixedSize()
+                        .disabled({
+                            switch appState.appUpdateState {
+                            case .checking, .downloading, .installing:
+                                return true
+                            default:
+                                return false
+                            }
+                        }())
+                    }
+
+                    switch appState.appUpdateState {
+                    case .checking:
+                        Text("Checking for updates…")
                             .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Button {
-                        appState.onCheckForUpdatesRequested?()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("Check Update")
-                                .font(.system(size: 12, weight: .medium))
+                    case let .upToDate(version, _, _):
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                                .font(.system(size: 12))
+                            Text("You are up to date (v\(version)).")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(.secondary)
                         }
+                    case let .error(message):
+                        HStack(spacing: 5) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                                .font(.system(size: 12))
+                            Text(message)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.orange)
+                                .lineLimit(2)
+                        }
+                    default:
+                        EmptyView()
                     }
-                    .controlSize(.regular)
-                    .fixedSize()
                 }
             }
         }

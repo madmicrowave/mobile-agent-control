@@ -254,6 +254,7 @@ public final class MACAppState: ObservableObject {
     @Published public var logLines: [String] = []
     @Published public var logRevision: Int = 0
     @Published public var logStartSequence: UInt64 = 0
+    @Published public var appUpdateState: MACAppUpdateState = .idle
     public var onCheckForUpdatesRequested: (@MainActor () -> Void)?
 
     public static let defaultMaxLogLines: Int = 3000
