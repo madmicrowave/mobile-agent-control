@@ -768,7 +768,7 @@ private final class GeneralTabVM: ObservableObject {
     init() {
         bindAutoSaveField($jenkinsDraft, box: .cicd)
         bindAutoSaveField($timeoutMinutes, box: .cicd)
-        bindAutoSaveField($agentTimeoutMinutes, box: .general)
+        bindAutoSaveField($agentTimeoutMinutes, box: .aiEngines)
         bindAutoSaveField($autoUpdateEnabled, box: .general)
         bindAutoSaveField($preventSleepWhileRunning, box: .general)
         bindAutoSaveField($githubDraft, box: .cicd)
@@ -1575,10 +1575,6 @@ private struct GeneralTabView: View {
 
                 Divider()
 
-                agentTimeoutSection
-
-                Divider()
-
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
@@ -1772,7 +1768,11 @@ private struct GeneralTabView: View {
             notice: vm.aiEnginesNotice,
             onDismissNotice: { vm.aiEnginesNotice = nil }
         ) {
-            // 1. Engine selection (First selection, labeled "Engine")
+            agentTimeoutSection
+
+            Divider()
+
+            // 1. Engine selection (labeled "Engine")
             VStack(alignment: .leading, spacing: 8) {
                 Text("Engine")
                     .font(.caption)
