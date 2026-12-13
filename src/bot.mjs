@@ -33,10 +33,6 @@ export const PROJECT_ROOT = path.resolve(__dirname, '..');
 export const BOT_COMMANDS = [
   { command: 'start', description: 'Authenticate session & select Workspace' },
   { command: 'workspaces', description: 'Switch active Workspace' },
-  { command: 'model', description: 'Change AI model & level for active Workspace' },
-  { command: 'history', description: 'Show latest X messages (setup count)' },
-  { command: 'stop', description: 'Stop running agent and discard uncommitted edits' },
-  { command: 'newchat', description: 'Start a fresh chat in active Workspace' },
   { command: 'settings', description: 'Change AI model & level per Workspace' },
   { command: 'restart', description: 'Restart AI MAC (mac.app)' },
   { command: 'update', description: 'Check for & install AI MAC updates' },

@@ -71,6 +71,7 @@ import {
 } from '../src/bot-controller.mjs';
 import { PassThrough } from 'node:stream';
 import {
+  BOT_COMMANDS,
   startBotRunner,
   promptStartupPassword,
   executeConsoleCommand,
@@ -3165,6 +3166,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     await runner.stop();
     assert.equal(runner.configStore.state.telegramOffset, 502);
+    assert.deepEqual(
+      BOT_COMMANDS.map((c) => c.command),
+      ['start', 'workspaces', 'settings', 'restart', 'update', 'lock']
+    );
     assert.ok(warns.some((w) => /Too Many Requests: retry after 1.*Waiting 2s/i.test(w)));
     assert.ok(logs.some((l) => /Telegram connection restored/i.test(l)));
     assert.ok(mockTg.sentMessages.some((m) => /Session requires authentication/.test(m.text)));
