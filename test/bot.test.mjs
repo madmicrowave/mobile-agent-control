@@ -5923,4 +5923,48 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.match(capturedRuns[1].imagePaths[0], /\.docx$/);
     assert.match(capturedRuns[1].imagePaths[1], /\.jpg$/);
   });
+
+  it('injects workspace buildRules into the agent prompt when configured', async () => {
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+    const st = configStore.getWorkspaceState('payments');
+    st.phase = 'IDLE';
+    await configStore.saveState();
+
+    const ws = configStore.config.workspaces.find((w) => w.id === 'payments');
+    const rules = 'repo-pkg is a non-deployable package. When repo-pkg changes, tag vX.Y.Z and update repo-app to require it.';
+    ws.buildRules = rules;
+    await configStore.saveConfig();
+
+    const capturedPrompts = [];
+    nextAgentBehavior = async (opts) => {
+      capturedPrompts.push(opts.prompt);
+      return {
+        conversationId: 'conv-build-rules',
+        response: 'Done with build rules.'
+      };
+    };
+
+    try {
+      await controller.handleUpdate(makeUserMsg('Update repo-pkg helper'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(capturedPrompts.length, 1);
+      assert.ok(
+        capturedPrompts[0].includes('[Workspace Build & Repository Rules]:'),
+        'Prompt must include build rules header'
+      );
+      assert.ok(
+        capturedPrompts[0].includes(rules),
+        'Prompt must include configured workspace buildRules text'
+      );
+      assert.ok(
+        capturedPrompts[0].endsWith('Update repo-pkg helper'),
+        'Prompt must preserve user prompt after build rules'
+      );
+    } finally {
+      ws.buildRules = '';
+      await configStore.saveConfig();
+    }
+  });
 });

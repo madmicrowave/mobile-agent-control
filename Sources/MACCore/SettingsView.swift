@@ -3599,6 +3599,36 @@ private struct WorkspaceEditorFormView: View {
                             .fixedSize()
                         }
                     }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Build, Tag & Merge Rules (optional)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        ZStack(alignment: .topLeading) {
+                            TextEditor(text: $draft.buildRules)
+                                .font(.system(size: 12))
+                                .scrollContentBackground(.hidden)
+                                .padding(6)
+                                .frame(minHeight: 88, maxHeight: 150)
+                                .background(Color(nsColor: .textBackgroundColor))
+                                .cornerRadius(6)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(Color.primary.opacity(0.15), lineWidth: 1)
+                                )
+                            if draft.buildRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("e.g. repo-x is a non-deployable package. When repo-x changes, tag it (vX.Y.Z), update repo-y to require that version, and merge/deploy repo-y.")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary.opacity(0.65))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 8)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        Text("Free-text rules passed to the AI agent for every prompt in this workspace (package dependencies, tagging, merging, and deploy instructions).")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
 

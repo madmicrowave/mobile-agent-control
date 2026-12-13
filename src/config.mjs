@@ -513,6 +513,9 @@ export class ConfigStore {
       if (!Array.isArray(ws.extraDirs)) {
         ws.extraDirs = [];
       }
+      if (typeof ws.buildRules !== 'string') {
+        ws.buildRules = ws.buildRules == null ? '' : String(ws.buildRules);
+      }
       if (typeof ws.model !== 'string') {
         ws.model = '';
       }

@@ -2812,10 +2812,22 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     var customCfg = MACConfig()
     customCfg.autoUpdateEnabled = false
     customCfg.preventSleepWhileRunning = false
+    customCfg.workspaces = [
+        MACWorkspace(
+            id: "pkg-ws",
+            label: "Package WS",
+            path: tmpDir.path,
+            buildRules: "pkg-core is a package: tag vX.Y.Z on change and require in app-web."
+        )
+    ]
     try store.save(customCfg)
     let reloadedCfg = store.load()
     expect(reloadedCfg.autoUpdateEnabled == false, "autoUpdateEnabled=false persists across save/load")
     expect(reloadedCfg.preventSleepWhileRunning == false, "preventSleepWhileRunning=false persists across save/load")
+    expect(
+        reloadedCfg.workspaces.first?.buildRules == "pkg-core is a package: tag vX.Y.Z on change and require in app-web.",
+        "workspace buildRules persists across save/load"
+    )
 
     // 4. Menu bar has Check for Updates... right after Restart... and About has Terms & Policy
     let appState = MACAppState(dataDir: tmpDir)

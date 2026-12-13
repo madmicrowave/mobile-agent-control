@@ -496,6 +496,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
     public var jenkinsJobs: [String]
     public var prodJenkinsJobs: [String]
     public var repos: [MACRepo]
+    public var buildRules: String
 
     public init(
         id: String = "",
@@ -517,7 +518,8 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         prodGcpTrigger: String = "",
         jenkinsJobs: [String] = [],
         prodJenkinsJobs: [String] = [],
-        repos: [MACRepo] = []
+        repos: [MACRepo] = [],
+        buildRules: String = ""
     ) {
         self.id = id
         self.label = label
@@ -551,12 +553,13 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         self.jenkinsJobs = MACPathUtils.sanitizeJobList(jenkinsJobs)
         self.prodJenkinsJobs = MACPathUtils.sanitizeJobList(prodJenkinsJobs)
         self.repos = repos
+        self.buildRules = buildRules
     }
 
     enum CodingKeys: String, CodingKey {
         case id, label, name, path, extraDirs, liveUrl, prodLiveUrl, prodUrl, productionUrl, model, modelLevel, engine, environmentMode
         case ciProvider, autoApproveCommits, githubRepo, githubWorkflow, prodGithubWorkflow, gcpTrigger, prodGcpTrigger
-        case jenkinsJobs, prodJenkinsJobs, repos
+        case jenkinsJobs, prodJenkinsJobs, repos, buildRules
     }
 
     public init(from decoder: Decoder) throws {
@@ -598,6 +601,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         let decodedProd = try c.decodeIfPresent([String].self, forKey: .prodJenkinsJobs) ?? []
         self.prodJenkinsJobs = MACPathUtils.sanitizeJobList(decodedProd)
         self.repos = try c.decodeIfPresent([MACRepo].self, forKey: .repos) ?? []
+        self.buildRules = try c.decodeIfPresent(String.self, forKey: .buildRules) ?? ""
 
         let rawCi = (try c.decodeIfPresent(String.self, forKey: .ciProvider) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !rawCi.isEmpty {
@@ -644,6 +648,9 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         try c.encode(jenkinsJobs, forKey: .jenkinsJobs)
         try c.encode(environmentMode == "multi" ? prodJenkinsJobs : [], forKey: .prodJenkinsJobs)
         try c.encode(repos, forKey: .repos)
+        if !buildRules.isEmpty {
+            try c.encode(buildRules, forKey: .buildRules)
+        }
     }
 
     public var displayModelSummary: String {

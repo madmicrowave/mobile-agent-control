@@ -5900,6 +5900,13 @@ export class BotController {
       await this.configStore.saveState();
     }
 
+    const workspaceBuildRules = typeof ws?.buildRules === 'string' ? ws.buildRules.trim() : '';
+    if (workspaceBuildRules) {
+      effectivePrompt = effectivePrompt
+        ? `[Workspace Build & Repository Rules]:\n${workspaceBuildRules}\n\n${effectivePrompt}`
+        : `[Workspace Build & Repository Rules]:\n${workspaceBuildRules}`;
+    }
+
     this.log('stage', `AI Agent Executing: ${wsLabel}`);
     this.log('agent', `Executing ${ws.engine || 'agy'} with model ${effectiveModel.modelId} on workspace "${wsLabel}"`, wsLabel);
     const runSingleAttempt = async (attemptConversationId) => {
