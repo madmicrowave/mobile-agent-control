@@ -924,7 +924,7 @@ private struct MACAboutView: View {
                 Text("DOMONK Factory")
                     .font(.system(size: 14, weight: .bold))
 
-                Text("IT & software engineering studio offering custom solutions, AI automation, and IT consulting. Need help with a project? Visit our website:")
+                Text("IT & software engineering studio offering custom solutions, AI automation, and IT consulting. Need help with a project?")
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -949,7 +949,7 @@ private struct MACAboutView: View {
             Divider()
 
             VStack(spacing: 10) {
-                Text("Support us by checking out our other projects")
+                Text("Support us by checking out other projects")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundColor(.primary)
 
@@ -1020,7 +1020,7 @@ private struct MACAboutView: View {
                 Spacer()
             }
 
-            Text("© \(Calendar.current.component(.year, from: Date())) DOMONK Factory. All rights reserved.")
+            Text(verbatim: "© 2027 DOMONK Factory. All rights reserved.")
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary)
         }
