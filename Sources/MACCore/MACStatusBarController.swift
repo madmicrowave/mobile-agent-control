@@ -650,7 +650,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
-            win.setContentSize(NSSize(width: 420, height: 330))
+            win.setContentSize(NSSize(width: 420, height: 350))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false

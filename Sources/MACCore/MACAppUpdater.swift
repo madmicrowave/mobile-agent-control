@@ -510,7 +510,7 @@ public struct MACUpdateView: View {
             }
         }
         .padding(22)
-        .frame(width: 420, height: 330)
+        .frame(width: 420, height: 350)
     }
 
     @ViewBuilder
@@ -525,7 +525,7 @@ public struct MACUpdateView: View {
             }
 
         case let .upToDate(version, checkedAt, _):
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 30))
                     .foregroundColor(.green)
@@ -537,6 +537,21 @@ public struct MACUpdateView: View {
                 )
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
+
+                Button {
+                    onForceCheck()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Check for Update")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .focusEffectDisabled()
+                .padding(.top, 2)
             }
 
         case let .downloading(version, progress):
@@ -563,7 +578,7 @@ public struct MACUpdateView: View {
             }
 
         case let .error(message):
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 28))
                     .foregroundColor(.orange)
@@ -574,6 +589,21 @@ public struct MACUpdateView: View {
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
+
+                Button {
+                    onForceCheck()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Check for Update")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .focusEffectDisabled()
+                .padding(.top, 2)
             }
         }
     }
@@ -583,31 +613,7 @@ public struct MACUpdateView: View {
         switch updater.state {
         case .downloading, .installing:
             EmptyView()
-        case .upToDate:
-            HStack(spacing: 10) {
-                Button("Check for Update") {
-                    onForceCheck()
-                }
-                .focusEffectDisabled()
-
-                Button("Close") {
-                    onClose()
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        case .error:
-            HStack(spacing: 10) {
-                Button("Check for Update") {
-                    onForceCheck()
-                }
-                .focusEffectDisabled()
-
-                Button("Close") {
-                    onClose()
-                }
-                .keyboardShortcut(.cancelAction)
-            }
-        case .idle, .checking:
+        case .upToDate, .idle, .checking, .error:
             Button("Close") {
                 onClose()
             }
