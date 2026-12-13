@@ -5,6 +5,9 @@ import SwiftUI
 public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDelegate {
     public static let domonkFactoryURL = URL(string: "https://domonk.com")!
     public static let domonkFactoryName = "DOMONK Factory"
+    public static let githubRepoURL = URL(
+        string: "https://github.com/madmicrowave/mobile-agent-control"
+    )!
     public static let termsPolicyURL = URL(
         string: "https://github.com/madmicrowave/mobile-agent-control#terms--privacy-policy"
     )!
@@ -673,6 +676,9 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
                 onOpenWebsite: {
                     NSWorkspace.shared.open(Self.domonkFactoryURL)
                 },
+                onOpenGitHub: {
+                    NSWorkspace.shared.open(Self.githubRepoURL)
+                },
                 onOpenTermsPolicy: {
                     NSWorkspace.shared.open(Self.termsPolicyURL)
                 }
@@ -681,7 +687,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             let win = NSWindow(contentViewController: hosting)
             win.title = "About MAC — \(Self.domonkFactoryName)"
             win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 420, height: 340))
+            win.setContentSize(NSSize(width: 420, height: 350))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -819,6 +825,7 @@ private struct MACAboutView: View {
     let appIcon: NSImage?
     let version: String
     let onOpenWebsite: () -> Void
+    let onOpenGitHub: () -> Void
     let onOpenTermsPolicy: () -> Void
 
     var body: some View {
@@ -847,51 +854,61 @@ private struct MACAboutView: View {
                     .multilineTextAlignment(.center)
             }
 
+            HStack(spacing: 10) {
+                Button {
+                    onOpenGitHub()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        Text("GitHub")
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .fixedSize()
+
+                Button {
+                    onOpenTermsPolicy()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text")
+                        Text("Terms & Policy")
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .fixedSize()
+            }
+
             Divider()
 
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 Text("DOMONK Factory")
                     .font(.system(size: 14, weight: .bold))
 
-                HStack(spacing: 10) {
-                    Button {
-                        onOpenWebsite()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "globe")
-                            Text(verbatim: "https://domonk.com")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .font(.system(size: 12.5, weight: .semibold))
+                Button {
+                    onOpenWebsite()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "globe")
+                        Text(verbatim: "https://domonk.com")
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .bold))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .fixedSize()
-
-                    Button {
-                        onOpenTermsPolicy()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.text")
-                            Text("Terms & Policy")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .fixedSize()
+                    .font(.system(size: 12.5, weight: .semibold))
                 }
-
-                Text("Prevents Mac sleep while bot is running • Auto-updates from GitHub when enabled")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .fixedSize()
             }
         }
         .padding(22)
-        .frame(width: 420, height: 340)
+        .frame(width: 420, height: 350)
     }
 }
