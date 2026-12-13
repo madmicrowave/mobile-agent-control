@@ -521,8 +521,19 @@ export class TelegramApi {
     return this.call('getMe');
   }
 
-  async setMyCommands(commands) {
-    return this.call('setMyCommands', { commands });
+  async setMyCommands(commands, { scope, languageCode } = {}) {
+    return this.call('setMyCommands', {
+      commands,
+      ...(scope ? { scope } : {}),
+      ...(languageCode ? { language_code: languageCode } : {})
+    });
+  }
+
+  async deleteMyCommands({ scope, languageCode } = {}) {
+    return this.call('deleteMyCommands', {
+      ...(scope ? { scope } : {}),
+      ...(languageCode ? { language_code: languageCode } : {})
+    });
   }
 
   async getUpdates({ offset = 0, timeout = 25, signal, freshSocket = false } = {}) {

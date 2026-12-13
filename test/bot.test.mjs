@@ -104,6 +104,8 @@ async function startMockTelegramServer() {
   const callbackAnswers = [];
   const updateQueue = [];
   const pollErrors = [];
+  const myCommandsCalls = [];
+  const deleteMyCommandsCalls = [];
   let lastPollConnectionHeader = '';
   let nextMsgId = 100;
 
@@ -135,6 +137,14 @@ async function startMockTelegramServer() {
     }
 
     if (method === 'setMyCommands') {
+      myCommandsCalls.push(payload);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: true }));
+      return;
+    }
+
+    if (method === 'deleteMyCommands') {
+      deleteMyCommandsCalls.push(payload);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, result: true }));
       return;
@@ -236,6 +246,8 @@ async function startMockTelegramServer() {
     callbackAnswers,
     updateQueue,
     pollErrors,
+    myCommandsCalls,
+    deleteMyCommandsCalls,
     getLastPollConnectionHeader: () => lastPollConnectionHeader,
     clearSent() {
       sentMessages.length = 0;
@@ -3168,7 +3180,16 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(runner.configStore.state.telegramOffset, 502);
     assert.deepEqual(
       BOT_COMMANDS.map((c) => c.command),
-      ['start', 'workspaces', 'settings', 'restart', 'update', 'lock']
+      ['start', 'stop', 'settings', 'restart', 'update', 'lock']
+    );
+    assert.ok(mockTg.deleteMyCommandsCalls.length >= 2);
+    assert.ok(
+      mockTg.myCommandsCalls.some(
+        (call) =>
+          Array.isArray(call.commands) &&
+          JSON.stringify(call.commands.map((c) => c.command)) ===
+            JSON.stringify(['start', 'stop', 'settings', 'restart', 'update', 'lock'])
+      )
     );
     assert.ok(warns.some((w) => /Too Many Requests: retry after 1.*Waiting 2s/i.test(w)));
     assert.ok(logs.some((l) => /Telegram connection restored/i.test(l)));

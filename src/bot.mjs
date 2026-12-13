@@ -32,7 +32,7 @@ export const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export const BOT_COMMANDS = [
   { command: 'start', description: 'Authenticate session & select Workspace' },
-  { command: 'workspaces', description: 'Switch active Workspace' },
+  { command: 'stop', description: 'Stop running agent and discard uncommitted edits' },
   { command: 'settings', description: 'Change AI model & level per Workspace' },
   { command: 'restart', description: 'Restart AI MAC (mac.app)' },
   { command: 'update', description: 'Check for & install AI MAC updates' },
@@ -463,7 +463,11 @@ export async function startBotRunner({
       await new Promise((r) => setTimeout(r, delayMs));
     }
   }
-  await telegram.setMyCommands(BOT_COMMANDS).catch(() => {});
+  await telegram.deleteMyCommands({ scope: { type: 'all_private_chats' } }).catch(() => {});
+  await telegram.deleteMyCommands().catch(() => {});
+  await telegram.setMyCommands(BOT_COMMANDS).catch((err) => {
+    logger.warn?.(`[bot] Failed to sync Telegram command menu: ${err?.message || err}`);
+  });
 
   const queueActionsDir = path.join(dataDir, 'queue-actions');
   await fsp.mkdir(queueActionsDir, { recursive: true, mode: 0o700 }).catch(() => {});
