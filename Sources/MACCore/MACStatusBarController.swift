@@ -642,7 +642,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             let win = NSWindow(contentViewController: hosting)
             win.title = "AI MAC — Software Update"
             win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 440, height: 240))
+            win.setContentSize(NSSize(width: 420, height: 320))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -687,7 +687,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             let win = NSWindow(contentViewController: hosting)
             win.title = "About MAC — \(Self.domonkFactoryName)"
             win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 420, height: 350))
+            win.setContentSize(NSSize(width: 420, height: 370))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -848,42 +848,47 @@ private struct MACAboutView: View {
                 Text("Version \(version)")
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundColor(.secondary)
+            }
+
+            Divider()
+
+            VStack(spacing: 10) {
                 Text("Control local AI coding Workspaces, Git & Jenkins CI/CD via Telegram")
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
-            }
 
-            HStack(spacing: 10) {
-                Button {
-                    onOpenGitHub()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        Text("GitHub")
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .bold))
+                HStack(spacing: 10) {
+                    Button {
+                        onOpenGitHub()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            Text("GitHub")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .font(.system(size: 12, weight: .medium))
                     }
-                    .font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .fixedSize()
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .fixedSize()
 
-                Button {
-                    onOpenTermsPolicy()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.text")
-                        Text("Terms & Policy")
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .bold))
+                    Button {
+                        onOpenTermsPolicy()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.text")
+                            Text("Terms & Policy")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .font(.system(size: 12, weight: .medium))
                     }
-                    .font(.system(size: 12, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .fixedSize()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .fixedSize()
             }
 
             Divider()
@@ -909,6 +914,6 @@ private struct MACAboutView: View {
             }
         }
         .padding(22)
-        .frame(width: 420, height: 350)
+        .frame(width: 420, height: 370)
     }
 }

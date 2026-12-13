@@ -424,28 +424,25 @@ public struct MACUpdateView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 12) {
-                if let appIcon {
-                    Image(nsImage: appIcon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 48, height: 48)
-                        .cornerRadius(10)
-                } else {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 38))
-                        .foregroundColor(.accentColor)
-                }
+        VStack(spacing: 14) {
+            if let appIcon {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 72, height: 72)
+                    .cornerRadius(16)
+            } else {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 46, weight: .bold))
+                    .foregroundColor(.accentColor)
+            }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AI MAC Software Update")
-                        .font(.system(size: 15, weight: .bold))
-                    Text("Current version: v\(updater.currentVersion)")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
+            VStack(spacing: 4) {
+                Text("AI MAC — Software Update")
+                    .font(.system(size: 16, weight: .bold))
+                Text("Version \(updater.currentVersion)")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundColor(.secondary)
             }
 
             Divider()
@@ -458,8 +455,8 @@ public struct MACUpdateView: View {
                 footerButtons
             }
         }
-        .padding(20)
-        .frame(width: 440, height: 240)
+        .padding(22)
+        .frame(width: 420, height: 320)
     }
 
     @ViewBuilder
