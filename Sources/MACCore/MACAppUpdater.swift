@@ -438,7 +438,7 @@ public struct MACUpdateView: View {
             }
 
             VStack(spacing: 4) {
-                Text("AI MAC — Software Update")
+                Text("AI MAC — Mobile Agent Control")
                     .font(.system(size: 16, weight: .bold))
                 Text("Version \(updater.currentVersion)")
                     .font(.system(size: 12, weight: .medium, design: .monospaced))

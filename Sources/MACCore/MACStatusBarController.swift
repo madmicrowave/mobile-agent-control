@@ -642,7 +642,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             )
             let hosting = NSHostingController(rootView: view)
             let win = NSWindow(contentViewController: hosting)
-            win.title = "AI MAC — Software Update"
+            win.title = "AI MAC — Mobile Agent Control"
             win.styleMask = [.titled]
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
