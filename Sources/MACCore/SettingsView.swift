@@ -1563,30 +1563,14 @@ private struct GeneralTabView: View {
 
                 Divider()
 
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(
-                            "Prevent Mac from sleeping while bot is running",
-                            isOn: $vm.preventSleepWhileRunning
-                        )
-                        Text("When unchecked, macOS can sleep according to your Mac Energy settings when no workers are running.")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    HStack(spacing: 6) {
-                        Image(systemName: appState.isSleepPrevented ? "bolt.fill" : "powersleep")
-                            .foregroundColor(appState.isSleepPrevented ? .green : .secondary)
-                        Text(
-                            appState.isSleepPrevented
-                                ? "Mac Sleep Prevented (Active)"
-                                : (vm.preventSleepWhileRunning ? "Sleep Prevention Standby" : "Sleep Allowed")
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(appState.isSleepPrevented ? .primary : .secondary)
-                    }
-                    .fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(
+                        "Prevent MacBook from sleeping while bot is running",
+                        isOn: $vm.preventSleepWhileRunning
+                    )
+                    Text("When unchecked, macOS can sleep according to your Mac Energy settings when no workers are running.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
                 }
 
                 Divider()
@@ -1646,7 +1630,7 @@ private struct GeneralTabView: View {
                 HStack(alignment: .center, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(
-                            "Auto-Update (check on app start)",
+                            "Auto-Update",
                             isOn: $vm.autoUpdateEnabled
                         )
                         Text("Automatically checks for updates on launch and installs new versions when available.")
