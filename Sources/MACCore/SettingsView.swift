@@ -769,6 +769,7 @@ private final class GeneralTabVM: ObservableObject {
         bindAutoSaveField($jenkinsDraft, box: .cicd)
         bindAutoSaveField($timeoutMinutes, box: .cicd)
         bindAutoSaveField($agentTimeoutMinutes, box: .general)
+        bindAutoSaveField($autoUpdateEnabled, box: .general)
         bindAutoSaveField($githubDraft, box: .cicd)
         bindAutoSaveField($googleCloudDraft, box: .cicd)
         bindAutoSaveField($botToken, box: .telegram)
@@ -816,6 +817,7 @@ private final class GeneralTabVM: ObservableObject {
     @Published var timeoutMinutes: Int = 25
     @Published var agentTimeoutMinutes: Int = MACPathUtils.defaultAgentTimeoutMinutes
     @Published var agentTimeoutText: String = "\(MACPathUtils.defaultAgentTimeoutMinutes)"
+    @Published var autoUpdateEnabled: Bool = true
     @Published var isTestingJenkins: Bool = false
 
     func handleAgentTimeoutTextChanged(_ rawText: String) {
@@ -1621,6 +1623,18 @@ private struct GeneralTabView: View {
                         .controlSize(.regular)
                     }
                 }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(
+                        "Auto-Update: check GitHub for new releases on app start (at most once per hour)",
+                        isOn: $vm.autoUpdateEnabled
+                    )
+                    Text("When enabled, AI MAC checks GitHub Releases on launch (throttled to 1x per hour) and automatically downloads, installs, and restarts if a newer version is available.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                }
             }
         }
     }
@@ -2288,6 +2302,7 @@ private struct GeneralTabView: View {
             let loadedAgentMins = MACPathUtils.normalizeAgentTimeoutMinutes(appState.config.agentTimeoutMinutes)
             vm.agentTimeoutMinutes = loadedAgentMins
             vm.agentTimeoutText = "\(loadedAgentMins)"
+            vm.autoUpdateEnabled = appState.config.autoUpdateEnabled
             vm.githubDraft = appState.config.github
             vm.googleCloudDraft = appState.config.googleCloud
 
@@ -2341,6 +2356,7 @@ private struct GeneralTabView: View {
         let normAgentTimeoutMins = MACPathUtils.normalizeAgentTimeoutMinutes(vm.agentTimeoutMinutes)
         appState.config.agentTimeoutMinutes = normAgentTimeoutMins
         appState.config.agentTimeout = MACPathUtils.agentTimeoutString(fromMinutes: normAgentTimeoutMins)
+        appState.config.autoUpdateEnabled = vm.autoUpdateEnabled
 
         var updatedGithub = vm.githubDraft
         updatedGithub.token = updatedGithub.token.trimmingCharacters(in: .whitespacesAndNewlines)

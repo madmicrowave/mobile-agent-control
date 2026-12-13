@@ -5,8 +5,12 @@ import SwiftUI
 public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDelegate {
     public static let domonkFactoryURL = URL(string: "https://domonk.com")!
     public static let domonkFactoryName = "DOMONK Factory"
+    public static let termsPolicyURL = URL(
+        string: "https://github.com/madmicrowave/mobile-agent-control#terms--privacy-policy"
+    )!
 
     public let appState: MACAppState
+    public let appUpdater: MACAppUpdater
     public let statusItem: NSStatusItem
     public let menu: NSMenu
 
@@ -16,10 +20,12 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
     public private(set) var restartMenuItem: NSMenuItem!
     public private(set) var stopMenuItem: NSMenuItem!
     public private(set) var launchAtLoginMenuItem: NSMenuItem!
+    public private(set) var checkForUpdatesMenuItem: NSMenuItem!
     public private(set) var aboutMenuItem: NSMenuItem!
     public private(set) var quitMenuItem: NSMenuItem!
     public private(set) var settingsWindow: NSWindow?
     public private(set) var aboutWindow: NSWindow?
+    public private(set) var updateWindow: NSWindow?
     public private(set) var effectiveActivationPolicy: NSApplication.ActivationPolicy = .accessory
     public let isHeadlessTestMode: Bool
 
@@ -28,11 +34,13 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
     public init(
         appState: MACAppState,
+        appUpdater: MACAppUpdater? = nil,
         isHeadlessTestMode: Bool = ProcessInfo.processInfo.environment["MAC_HEADLESS_TEST"] == "1",
         passwordProvider: (@MainActor (Bool) -> String?)? = nil,
         appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)? = nil
     ) {
         self.appState = appState
+        self.appUpdater = appUpdater ?? MACAppUpdater(isHeadlessTestMode: isHeadlessTestMode)
         self.isHeadlessTestMode = isHeadlessTestMode
         let defaultDataDir = appState.configStore.dataDir
         self.passwordProvider = passwordProvider ?? { isRestart in
@@ -52,6 +60,17 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         configureStatusBarButton()
         buildMenuItems()
         refreshUI()
+
+        self.appUpdater.onShowUpdateWindow = { [weak self] in
+            self?.openUpdateWindow()
+        }
+        self.appUpdater.onBeforeRelaunchTerminate = { [weak self] in
+            self?.appState.stopBotForAppTermination()
+            self?.settingsWindow?.orderOut(nil)
+            self?.aboutWindow?.orderOut(nil)
+            self?.updateWindow?.orderOut(nil)
+            self?.removeStatusItem()
+        }
 
         // Ensure Cmd+V, Cmd+C, Cmd+A work reliably across all text fields and selectable log consoles
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -285,6 +304,14 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         launchAtLoginMenuItem.target = self
         menu.addItem(launchAtLoginMenuItem)
 
+        checkForUpdatesMenuItem = NSMenuItem(
+            title: "Check for Updates...",
+            action: #selector(handleCheckForUpdatesClicked),
+            keyEquivalent: ""
+        )
+        checkForUpdatesMenuItem.target = self
+        menu.addItem(checkForUpdatesMenuItem)
+
         aboutMenuItem = NSMenuItem(title: "About", action: #selector(handleAboutClicked), keyEquivalent: "")
         aboutMenuItem.target = self
         menu.addItem(aboutMenuItem)
@@ -472,6 +499,9 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
     @discardableResult
     public func restoreRelaunchStateOrAutoStart() -> Bool {
+        defer {
+            appUpdater.checkForUpdatesOnLaunchIfNeeded(autoUpdateEnabled: appState.config.autoUpdateEnabled)
+        }
         if let relaunch = MACAppRelaunchManager.consumePendingRelaunchState(dataDir: appState.configStore.dataDir) {
             if let savedWsId = relaunch.selectedWorkspaceId,
                appState.config.workspaces.contains(where: { $0.id == savedWsId }) {
@@ -510,6 +540,10 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
     @objc public func handleToggleLaunchAtLogin() {
         appState.toggleLaunchAtLogin(!appState.launchAtLogin)
+    }
+
+    @objc public func handleCheckForUpdatesClicked() {
+        appUpdater.checkForUpdatesFromMenu(force: false)
     }
 
     @objc public func handleAboutClicked() {
@@ -586,21 +620,65 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         applyEffectiveActivationPolicy(.accessory)
     }
 
+    public func openUpdateWindow() {
+        if updateWindow == nil {
+            let view = MACUpdateView(
+                updater: appUpdater,
+                appIcon: loadAppIconImage(),
+                onForceCheck: { [weak self] in
+                    self?.appUpdater.checkForUpdatesFromMenu(force: true)
+                },
+                onClose: { [weak self] in
+                    self?.updateWindow?.orderOut(nil)
+                }
+            )
+            let hosting = NSHostingController(rootView: view)
+            let win = NSWindow(contentViewController: hosting)
+            win.title = "AI MAC — Software Update"
+            win.styleMask = [.titled, .closable]
+            win.setContentSize(NSSize(width: 440, height: 240))
+            win.level = .modalPanel
+            win.hidesOnDeactivate = false
+            win.isReleasedWhenClosed = false
+            win.delegate = self
+            if isHeadlessTestMode {
+                win.setFrameOrigin(NSPoint(x: -12000, y: -12000))
+            } else {
+                win.center()
+            }
+            self.updateWindow = win
+        } else if !isHeadlessTestMode {
+            updateWindow?.center()
+        }
+
+        if isHeadlessTestMode {
+            updateWindow?.orderBack(nil)
+            return
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        updateWindow?.orderFrontRegardless()
+        updateWindow?.makeKeyAndOrderFront(nil)
+    }
+
     public func openAbout() {
         if aboutWindow == nil {
-            let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.2.4"
+            let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.3.0"
             let aboutView = MACAboutView(
                 appIcon: loadAppIconImage(),
                 version: version,
                 onOpenWebsite: {
                     NSWorkspace.shared.open(Self.domonkFactoryURL)
+                },
+                onOpenTermsPolicy: {
+                    NSWorkspace.shared.open(Self.termsPolicyURL)
                 }
             )
             let hosting = NSHostingController(rootView: aboutView)
             let win = NSWindow(contentViewController: hosting)
             win.title = "About MAC — \(Self.domonkFactoryName)"
             win.styleMask = [.titled, .closable]
-            win.setContentSize(NSSize(width: 400, height: 300))
+            win.setContentSize(NSSize(width: 420, height: 340))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -638,6 +716,10 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         }
         if sender === aboutWindow {
             aboutWindow?.orderOut(nil)
+            return false
+        }
+        if sender === updateWindow {
+            updateWindow?.orderOut(nil)
             return false
         }
         return true
@@ -734,6 +816,7 @@ private struct MACAboutView: View {
     let appIcon: NSImage?
     let version: String
     let onOpenWebsite: () -> Void
+    let onOpenTermsPolicy: () -> Void
 
     var body: some View {
         VStack(spacing: 14) {
@@ -763,27 +846,49 @@ private struct MACAboutView: View {
 
             Divider()
 
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 Text("DOMONK Factory")
                     .font(.system(size: 14, weight: .bold))
 
-                Button {
-                    onOpenWebsite()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "globe")
-                        Text(verbatim: "https://domonk.com")
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .bold))
+                HStack(spacing: 10) {
+                    Button {
+                        onOpenWebsite()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "globe")
+                            Text(verbatim: "https://domonk.com")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .fixedSize()
+
+                    Button {
+                        onOpenTermsPolicy()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.text")
+                            Text("Terms & Policy")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .fixedSize()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .fixedSize()
+
+                Text("Prevents Mac sleep while bot is running • Auto-updates from GitHub when enabled")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
             }
         }
         .padding(22)
-        .frame(width: 400, height: 300)
+        .frame(width: 420, height: 340)
     }
 }

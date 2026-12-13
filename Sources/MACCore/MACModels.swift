@@ -826,6 +826,7 @@ public struct MACConfig: Codable, Equatable {
     public var agentTimeoutMinutes: Int
     public var agentTimeout: String
     public var antigravityBrainDir: String
+    public var autoUpdateEnabled: Bool
 
     public init(
         agyBin: String = MACPathUtils.defaultAgyBin(),
@@ -853,7 +854,8 @@ public struct MACConfig: Codable, Equatable {
         defaultHistoryCount: Int = 20,
         agentTimeoutMinutes: Int = MACPathUtils.defaultAgentTimeoutMinutes,
         agentTimeout: String? = nil,
-        antigravityBrainDir: String = MACPathUtils.defaultBrainDir()
+        antigravityBrainDir: String = MACPathUtils.defaultBrainDir(),
+        autoUpdateEnabled: Bool = true
     ) {
         self.agyBin = agyBin
         self.aiderBin = aiderBin
@@ -886,6 +888,7 @@ public struct MACConfig: Codable, Equatable {
             self.agentTimeout = MACPathUtils.agentTimeoutString(fromMinutes: normMinutes)
         }
         self.antigravityBrainDir = antigravityBrainDir
+        self.autoUpdateEnabled = autoUpdateEnabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -893,7 +896,7 @@ public struct MACConfig: Codable, Equatable {
         case openaiApiKey, anthropicApiKey, deepseekApiKey, qwenApiKey, customApiBaseUrl, customApiKey
         case defaultModel, defaultModelLevel, skipPermissions, jenkins, github, googleCloud, workspaces
         case telegramBotToken, telegramApiBaseUrl, allowedUserIds, suspendedUsers, defaultHistoryCount
-        case agentTimeoutMinutes, agentTimeout, antigravityBrainDir
+        case agentTimeoutMinutes, agentTimeout, antigravityBrainDir, autoUpdateEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -962,6 +965,7 @@ public struct MACConfig: Codable, Equatable {
         } else {
             self.antigravityBrainDir = decodedBrainDir
         }
+        self.autoUpdateEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateEnabled) ?? true
     }
 }
 

@@ -42,6 +42,8 @@ if [ "${MAC_PORTABLE_BUILD:-0}" != "1" ]; then
   <string>${PROJECT_ROOT}</string>"
 fi
 
+APP_VERSION="$(node -p "require('$PROJECT_ROOT/package.json').version" 2>/dev/null || echo '3.3.0')"
+
 cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,9 +56,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundleIdentifier</key>
   <string>com.domonk.mac</string>
   <key>CFBundleVersion</key>
-  <string>3.2.4</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>3.2.4</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleExecutable</key>
   <string>MAC</string>
   <key>CFBundlePackageType</key>

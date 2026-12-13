@@ -2693,6 +2693,7 @@ struct MACAppTests {
                 try testWorkHistoryStatPillsAndHoverTooltips()
                 try testTopTabStateSectionAndScrollPreservation()
                 try testFullApplicationRebootOnRestart()
+                try testAutoUpdateThrottleMenuAndConfigPersistence()
             }
             print("✅ All MAC macOS native app tests passed!")
         } catch {
@@ -2700,4 +2701,89 @@ struct MACAppTests {
             exit(1)
         }
     }
+}
+
+@MainActor
+private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
+    // 1. Version comparison & GitHub release JSON parsing
+    expect(MACAppUpdater.compareVersions("3.3.1", "3.3.0") == .orderedDescending, "3.3.1 > 3.3.0")
+    expect(MACAppUpdater.compareVersions("v3.3.0", "3.3.0") == .orderedSame, "v3.3.0 == 3.3.0")
+    expect(MACAppUpdater.compareVersions("3.2.9", "3.3.0") == .orderedAscending, "3.2.9 < 3.3.0")
+
+    let sampleJSON = """
+    {
+      "tag_name": "v3.4.0",
+      "html_url": "https://github.com/madmicrowave/mobile-agent-control/releases/tag/v3.4.0",
+      "body": "Auto-update release notes",
+      "assets": [
+        {
+          "name": "mac-macOS.zip",
+          "browser_download_url": "https://github.com/madmicrowave/mobile-agent-control/releases/download/v3.4.0/mac-macOS.zip"
+        }
+      ]
+    }
+    """.data(using: .utf8)!
+    let parsed = MACAppUpdater.parseLatestRelease(from: sampleJSON)
+    expect(parsed?.version == "3.4.0", "Parsed tag_name into normalized version 3.4.0")
+    expect(parsed?.downloadURL.lastPathComponent == "mac-macOS.zip", "Selected mac-macOS.zip release asset")
+
+    // 2. 1-hour throttle logic
+    let suiteName = "com.domonk.mac.test.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    var fakeNow = Date(timeIntervalSince1970: 1_700_000_000)
+    let updater = MACAppUpdater(
+        currentVersion: "3.3.0",
+        userDefaults: defaults,
+        nowProvider: { fakeNow },
+        isHeadlessTestMode: false
+    )
+    expect(updater.shouldPerformAutomaticCheck() == true, "First launch check is allowed")
+
+    defaults.set(fakeNow.timeIntervalSince1970, forKey: MACAppUpdater.lastCheckDefaultsKey)
+    let updaterReopened = MACAppUpdater(
+        currentVersion: "3.3.0",
+        userDefaults: defaults,
+        nowProvider: { fakeNow },
+        isHeadlessTestMode: false
+    )
+    fakeNow = fakeNow.addingTimeInterval(1800) // 30 minutes later (< 1 hour)
+    expect(updaterReopened.shouldPerformAutomaticCheck() == false, "Must skip auto-check within 1 hour")
+    updaterReopened.checkForUpdatesOnLaunchIfNeeded(autoUpdateEnabled: true)
+    if case let .upToDate(ver, _, fromCache) = updaterReopened.state {
+        expect(ver == "3.3.0" && fromCache, "Reopen within 1 hour sets cached upToDate state")
+    } else {
+        expect(false, "Expected cached .upToDate state when reopened within 1 hour")
+    }
+
+    fakeNow = fakeNow.addingTimeInterval(1801) // > 1 hour total
+    expect(updaterReopened.shouldPerformAutomaticCheck() == true, "Allows check after 1 hour has elapsed")
+
+    // 3. MACConfig.autoUpdateEnabled defaults to true and round-trips false
+    let defaultCfg = MACConfig()
+    expect(defaultCfg.autoUpdateEnabled == true, "autoUpdateEnabled defaults to true")
+
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-autoupdate-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let store = MACConfigFileStore(dataDir: tmpDir)
+    var customCfg = MACConfig()
+    customCfg.autoUpdateEnabled = false
+    try store.save(customCfg)
+    let reloadedCfg = store.load()
+    expect(reloadedCfg.autoUpdateEnabled == false, "autoUpdateEnabled=false persists across save/load")
+
+    // 4. Menu bar has Check for Updates... right after Launch at Startup and About has Terms & Policy
+    let appState = MACAppState(dataDir: tmpDir)
+    let bar = MACStatusBarController(appState: appState, isHeadlessTestMode: true)
+    let launchIdx = bar.menu.index(of: bar.launchAtLoginMenuItem)
+    let updateIdx = bar.menu.index(of: bar.checkForUpdatesMenuItem)
+    expect(launchIdx >= 0 && updateIdx == launchIdx + 1, "Check for Updates... is placed right after Launch at Startup")
+    bar.openUpdateWindow()
+    expect(bar.updateWindow != nil, "openUpdateWindow creates updateWindow")
+    bar.openAbout()
+    expect(bar.aboutWindow != nil, "openAbout creates aboutWindow")
+    bar.removeStatusItem()
+
+    print("✓ Auto-update (1h throttle, version parsing, menu item, update window & config) passed")
 }

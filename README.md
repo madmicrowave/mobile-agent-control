@@ -360,6 +360,17 @@ If **Mobile Agent Control (`mac.app`)** speeds up your mobile coding & deploymen
 
 ---
 
+## Terms & Privacy Policy
+
+By using **Mobile Agent Control (`mac.app` / AI MAC)**, you agree to the following terms and operational policies:
+
+- **Mac Sleep Prevention:** Whenever the Telegram bot is started (**Start...** or **Restart...**), `mac.app` acquires a native macOS `PreventUserIdleSystemSleep` assertion (`IOKit` + `caffeinate`) so your Mac will not go to sleep while waiting for Telegram commands, running AI agents, or executing builds. Clicking **Stop** or **Quit AI MAC** immediately releases sleep prevention and restores normal macOS power settings.
+- **Automatic Updates:** When **Auto-Update** is enabled in **General** settings (checked by default), `mac.app` checks GitHub Releases (`madmicrowave/mobile-agent-control`) on application launch at most once per hour. If a newer version is available, `mac.app` displays an update window, downloads `mac-macOS.zip` from GitHub, installs the new bundle, and automatically restarts. You can disable automatic updates anytime in **General** or trigger a check manually from the menu bar (**Check for Updates...**).
+- **Local-Only Data & Privacy:** All settings, tokens, and API keys are stored locally on your Mac in `data/config.json` (`0600` permissions). Session passwords are kept in RAM (or encrypted locally with AES-GCM only when auto-start persistence is active). Outbound network requests are made only to Telegram (`api.telegram.org`), GitHub (for updates and optional GitHub CI/CD), and the AI/CI/CD endpoints you configure.
+- **No Warranty & User Responsibility:** Provided "AS IS" under the MIT License. You are responsible for reviewing AI-generated code changes, git commits/pushes, CI/CD deployments, and any API usage or billing incurred with third-party AI providers.
+
+---
+
 ## Open Source License & Credits
 
 Released as free and open-source software under the **[MIT License](./LICENSE)**.
