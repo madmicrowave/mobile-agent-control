@@ -708,7 +708,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
-            win.setContentSize(NSSize(width: 440, height: 560))
+            win.setContentSize(NSSize(width: 460, height: 575))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -949,16 +949,16 @@ private struct MACAboutView: View {
             Divider()
 
             VStack(spacing: 10) {
-                Text("Support us by checking out our other AI projects:")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
+                Text("Support us by checking out our other AI projects")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(.primary)
 
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("DAI")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("AI assistant & smart workspace")
+                            Text("Plug & Play AI Chatbot. Automate your customer support.")
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
@@ -984,7 +984,7 @@ private struct MACAboutView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("ApexCV")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("AI-powered CV & resume builder")
+                            Text("Build Your Career-Winning AI Portfolio & Curriculum Vitae")
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
@@ -1021,6 +1021,6 @@ private struct MACAboutView: View {
             }
         }
         .padding(22)
-        .frame(width: 440, height: 560)
+        .frame(width: 460, height: 575)
     }
 }
