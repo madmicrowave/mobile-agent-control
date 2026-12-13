@@ -469,19 +469,19 @@ public struct MACUpdateView: View {
             VStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.regular)
-                Text("Checking GitHub for updates…")
+                Text("Checking for updates…")
                     .font(.system(size: 13, weight: .medium))
             }
 
-        case let .upToDate(version, checkedAt, fromCache):
+        case let .upToDate(version, checkedAt, _):
             VStack(spacing: 8) {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 30))
                     .foregroundColor(.green)
-                Text("AI MAC v\(version) is already up to date.")
+                Text("You are up to date (v\(version)).")
                     .font(.system(size: 13.5, weight: .semibold))
                 Text(
-                    (fromCache ? "Recently checked: " : "Checked: ") +
+                    "No update available · Last checked " +
                         Self.relativeTimeFormatter.localizedString(for: checkedAt, relativeTo: Date())
                 )
                 .font(.system(size: 11.5))
@@ -533,15 +533,10 @@ public struct MACUpdateView: View {
         case .downloading, .installing:
             EmptyView()
         case .upToDate:
-            HStack(spacing: 10) {
-                Button("Check Now") {
-                    onForceCheck()
-                }
-                Button("Close") {
-                    onClose()
-                }
-                .keyboardShortcut(.defaultAction)
+            Button("Close") {
+                onClose()
             }
+            .keyboardShortcut(.defaultAction)
         case .error:
             HStack(spacing: 10) {
                 Button("Retry") {

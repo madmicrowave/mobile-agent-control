@@ -1626,14 +1626,30 @@ private struct GeneralTabView: View {
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Toggle(
-                        "Auto-Update: check GitHub for new releases on app start (at most once per hour)",
-                        isOn: $vm.autoUpdateEnabled
-                    )
-                    Text("When enabled, AI MAC checks GitHub Releases on launch (throttled to 1x per hour) and automatically downloads, installs, and restarts if a newer version is available.")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(
+                            "Auto-Update (check on app start)",
+                            isOn: $vm.autoUpdateEnabled
+                        )
+                        Text("Automatically checks for updates on launch and installs new versions when available.")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        appState.onCheckForUpdatesRequested?()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Check Update")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                    }
+                    .controlSize(.regular)
+                    .fixedSize()
                 }
             }
         }

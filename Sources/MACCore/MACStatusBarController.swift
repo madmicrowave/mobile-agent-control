@@ -64,6 +64,9 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         self.appUpdater.onShowUpdateWindow = { [weak self] in
             self?.openUpdateWindow()
         }
+        self.appState.onCheckForUpdatesRequested = { [weak self] in
+            self?.appUpdater.checkForUpdatesFromMenu(force: false)
+        }
         self.appUpdater.onBeforeRelaunchTerminate = { [weak self] in
             self?.appState.stopBotForAppTermination()
             self?.settingsWindow?.orderOut(nil)
