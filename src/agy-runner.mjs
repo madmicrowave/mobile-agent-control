@@ -8,29 +8,15 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const VALID_MODEL_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+export const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen';
 
 export const GEMINI_MODEL_FAMILIES = [
   {
-    shortCode: 'g38',
-    family: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
-    aliases: [
-      'gemini-3.8',
-      'gemini 3.8',
-      'gemini-3.8-flash',
-      'gemini 3.8 flash',
-      'gemeni-3.8',
-      'gemeni 3.8',
-      'gemeni-3.8-flash'
-    ],
-    tieredLevels: ['low', 'medium', 'high']
-  },
-  {
-    shortCode: 'g4',
-    family: 'gemini-4-argon',
-    label: 'Gemini 4 Argon',
-    aliases: ['gemini-4', 'gemini 4', 'gemini-4-argon', 'gemini 4 argon', 'gemeni-4', 'gemeni 4'],
-    tieredLevels: ['low', 'medium', 'high']
+    shortCode: 'g4n',
+    family: 'gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    aliases: ['gemini-4-neon', 'gemini 4 neon', 'neon'],
+    tieredLevels: ['low', 'medium', 'high', 'xhigh']
   },
   {
     shortCode: 'g4c',
@@ -46,13 +32,6 @@ export const GEMINI_MODEL_FAMILIES = [
       'gemeni 4 carbon'
     ],
     tieredLevels: ['low', 'medium', 'high']
-  },
-  {
-    shortCode: 'g4n',
-    family: 'gemini-4-neon',
-    label: 'Gemini 4 Neon',
-    aliases: ['gemini-4-neon', 'gemini 4 neon', 'neon'],
-    tieredLevels: ['low', 'medium', 'high', 'xhigh']
   },
   {
     shortCode: 'g4h',
@@ -97,11 +76,50 @@ export const GEMINI_MODEL_FAMILIES = [
       'cloud-opus-5.5'
     ],
     tieredLevels: ['low', 'medium', 'high']
+  },
+  {
+    shortCode: 'cs55',
+    family: 'claude-sonnet-5-5',
+    label: 'Claude Sonnet 5.5',
+    aliases: [
+      'claude-sonnet',
+      'claude sonnet',
+      'claude-sonnet-5-5',
+      'claude sonnet 5.5',
+      'claude-sonnet-5.5'
+    ],
+    tieredLevels: ['low', 'medium', 'high']
+  }
+];
+
+export const LEGACY_GEMINI_MODEL_FAMILIES = [
+  {
+    shortCode: 'g38',
+    family: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash',
+    aliases: [
+      'gemini-3.8',
+      'gemini 3.8',
+      'gemini-3.8-flash',
+      'gemini 3.8 flash',
+      'gemeni-3.8',
+      'gemeni 3.8',
+      'gemeni-3.8-flash'
+    ],
+    tieredLevels: ['low', 'medium', 'high']
+  },
+  {
+    shortCode: 'g4',
+    family: 'gemini-4-argon',
+    label: 'Gemini 4 Argon',
+    aliases: ['gemini-4', 'gemini 4', 'gemini-4-argon', 'gemini 4 argon', 'gemeni-4', 'gemeni 4'],
+    tieredLevels: ['low', 'medium', 'high']
   }
 ];
 
 export const DEFAULT_AGENT_MODEL_FAMILIES = [
   ...GEMINI_MODEL_FAMILIES,
+  ...LEGACY_GEMINI_MODEL_FAMILIES,
   {
     shortCode: 'gcc',
     family: 'google-cloud-code',
@@ -128,19 +146,6 @@ export const DEFAULT_AGENT_MODEL_FAMILIES = [
       'code-davinci'
     ],
     tieredLevels: []
-  },
-  {
-    shortCode: 'cs55',
-    family: 'claude-sonnet-5-5',
-    label: 'Claude Sonnet 5.5',
-    aliases: [
-      'claude-sonnet',
-      'claude sonnet',
-      'claude-sonnet-5-5',
-      'claude sonnet 5.5',
-      'claude-sonnet-5.5'
-    ],
-    tieredLevels: ['low', 'medium', 'high']
   },
   {
     shortCode: 'c37s',
@@ -460,7 +465,11 @@ export function isFatalAgentResponseError(responseText) {
  * Normalizes a user-configured `model` + `modelLevel` pair into the exact `--model` ID
  * and `--effort` level expected by the `agy` CLI.
  */
-export function resolveEffectiveModelAndLevel({ model = '', modelLevel = '' } = {}) {
+export function resolveEffectiveModelAndLevel({
+  model = '',
+  modelLevel = '',
+  customFamilies = []
+} = {}) {
   const rawLevel = String(modelLevel || '').trim().toLowerCase();
   const normalizedLevel = ['extra high', 'extra-high', 'max'].includes(rawLevel) ? 'xhigh' : rawLevel;
   const explicitLevel = VALID_MODEL_LEVELS.includes(normalizedLevel) ? normalizedLevel : '';
@@ -482,13 +491,18 @@ export function resolveEffectiveModelAndLevel({ model = '', modelLevel = '' } = 
   const baseCandidate = suffixMatch ? suffixMatch[1] : lowerModel;
   const suffixLevel = suffixMatch ? suffixMatch[2] : '';
 
-  const matchedFamily = DEFAULT_AGENT_MODEL_FAMILIES.find(
+  const searchFamilies = [
+    ...(Array.isArray(customFamilies) ? customFamilies : []),
+    ...DEFAULT_AGENT_MODEL_FAMILIES
+  ];
+
+  const matchedFamily = searchFamilies.find(
     (entry) =>
       entry.shortCode === lowerModel ||
       entry.family === lowerModel ||
       entry.family === baseCandidate ||
-      entry.aliases.includes(lowerModel) ||
-      entry.aliases.includes(baseCandidate)
+      (Array.isArray(entry.aliases) &&
+        (entry.aliases.includes(lowerModel) || entry.aliases.includes(baseCandidate)))
   );
 
   if (matchedFamily) {
@@ -555,6 +569,210 @@ export function resolveEffectiveModelAndLevel({ model = '', modelLevel = '' } = 
 }
 
 /**
+ * Builds a deterministic Telegram-safe short code (`<= 12` chars) for a model family ID.
+ */
+function buildModelShortCode(familyId) {
+  const known = DEFAULT_AGENT_MODEL_FAMILIES.find((f) => f.family === familyId);
+  if (known?.shortCode) return known.shortCode;
+  const compact = String(familyId || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 10);
+  return compact || 'mdl';
+}
+
+function isOrchestratorModelIdOrLabel(value = '') {
+  const lower = String(value || '').trim().toLowerCase();
+  return (
+    lower === 'orchestrator' ||
+    lower === 'gemini-pro-orchestrator' ||
+    lower === 'gemini pro orchestrator' ||
+    lower.startsWith('gemini-pro-orchestrator-') ||
+    lower.startsWith('orchestrator ') ||
+    lower.startsWith('orchestrator-')
+  );
+}
+
+/**
+ * Parses raw `agy models` stdout into deduplicated model families and exact supported effort levels.
+ */
+export function parseAgyModelsOutput(rawText) {
+  const cleanText = String(rawText || '')
+    .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
+    .replace(/\r/g, '\n');
+
+  const discovered = [];
+  const seen = new Set();
+  const familyLevels = new Map();
+  const nonTieredFamilies = new Set();
+
+  for (const rawLine of cleanText.split('\n')) {
+    const line = rawLine.replace(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏\s]+/, '').trim();
+    if (!line || /Fetching available models/i.test(line)) continue;
+    const match = line.match(/^([a-z0-9][a-z0-9._-]*)\s+(.+)$/i);
+    if (!match) continue;
+
+    const fullId = match[1].trim().toLowerCase();
+    const rawDisplay = match[2].trim();
+
+    if (isOrchestratorModelIdOrLabel(fullId) || isOrchestratorModelIdOrLabel(rawDisplay)) {
+      const orchId = 'gemini-pro-orchestrator';
+      familyLevels.set(orchId, ['low', 'medium', 'high']);
+      if (!seen.has(orchId)) {
+        seen.add(orchId);
+        discovered.push({
+          id: orchId,
+          family: orchId,
+          shortCode: 'orch',
+          label: 'Orchestrator',
+          aliases: [
+            'orchestrator',
+            'gemini-pro-orchestrator',
+            'gemini pro orchestrator',
+            'gemini-pro-orchestrator-neon',
+            'gemini-pro-orchestrator-carbon',
+            'gemini-pro-orchestrator-argon'
+          ],
+          tiered: true,
+          tieredLevels: ['low', 'medium', 'high'],
+          levelModelIds: {
+            low: 'gemini-pro-orchestrator-argon',
+            medium: 'gemini-pro-orchestrator',
+            high: 'gemini-pro-orchestrator-neon'
+          }
+        });
+      }
+      continue;
+    }
+
+    let family = fullId;
+    let tierLevel = '';
+    for (const [sfx, normLvl] of [
+      ['-xhigh', 'xhigh'],
+      ['-high', 'high'],
+      ['-medium', 'medium'],
+      ['-low', 'low'],
+      ['-max', 'xhigh']
+    ]) {
+      if (fullId.endsWith(sfx)) {
+        family = fullId.slice(0, -sfx.length);
+        tierLevel = normLvl;
+        break;
+      }
+    }
+
+    if (tierLevel) {
+      if (!familyLevels.has(family)) {
+        familyLevels.set(family, []);
+      }
+      const list = familyLevels.get(family);
+      if (!list.includes(tierLevel)) {
+        list.push(tierLevel);
+      }
+    } else {
+      nonTieredFamilies.add(family);
+    }
+
+    if (!seen.has(family)) {
+      seen.add(family);
+      const known = DEFAULT_AGENT_MODEL_FAMILIES.find((f) => f.family === family);
+      const strippedLabel = rawDisplay
+        .replace(/\s*\((?:low|medium|high|xhigh|extra\s*high|max)\)\s*$/i, '')
+        .trim();
+      const label = known?.label || strippedLabel || rawDisplay || family;
+      discovered.push({
+        id: family,
+        family,
+        shortCode: buildModelShortCode(family),
+        label,
+        aliases: known?.aliases || [family, family.replace(/-/g, ' ')],
+        tiered: Boolean(tierLevel),
+        tieredLevels: known?.tieredLevels || ['low', 'medium', 'high']
+      });
+    }
+  }
+
+  return discovered.map((item) => {
+    const levels = familyLevels.get(item.family);
+    if (levels && levels.length > 0) {
+      const ordered = VALID_MODEL_LEVELS.filter((lvl) => levels.includes(lvl));
+      return {
+        ...item,
+        tiered: true,
+        tieredLevels: ordered.length > 0 ? ordered : levels
+      };
+    }
+    if (nonTieredFamilies.has(item.family)) {
+      return {
+        ...item,
+        tiered: false,
+        tieredLevels: ['low', 'medium', 'high']
+      };
+    }
+    return item;
+  });
+}
+
+/**
+ * Converts family entries (`GEMINI_MODEL_FAMILIES` or parsed `agy models` items)
+ * into serializable `config.json` `agyModels` objects: `{ id, label, tiered, tieredLevels }`.
+ */
+export function modelFamiliesToCatalog(families = []) {
+  const seen = new Set();
+  const out = [];
+  for (const fam of families || []) {
+    const id = String(fam?.id || fam?.family || '').trim().toLowerCase();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const levels = Array.isArray(fam?.tieredLevels)
+      ? VALID_MODEL_LEVELS.filter((lvl) => fam.tieredLevels.includes(lvl))
+      : [];
+    out.push({
+      id,
+      label: String(fam?.label || id).trim(),
+      tiered: fam?.tiered !== false,
+      tieredLevels: levels.length > 0 ? levels : ['low', 'medium', 'high']
+    });
+  }
+  return out;
+}
+
+/**
+ * Converts serialized `config.agyModels` catalog entries back into family objects
+ * with deterministic `shortCode`, `aliases`, and Orchestrator `levelModelIds`.
+ */
+export function catalogToModelFamilies(catalog = []) {
+  const seen = new Set();
+  const out = [];
+  for (const entry of catalog || []) {
+    const family = String(entry?.id || entry?.family || '').trim().toLowerCase();
+    if (!family || seen.has(family)) continue;
+    seen.add(family);
+    const known = DEFAULT_AGENT_MODEL_FAMILIES.find((f) => f.family === family);
+    const rawLevels = Array.isArray(entry?.tieredLevels)
+      ? VALID_MODEL_LEVELS.filter((lvl) => entry.tieredLevels.includes(lvl))
+      : [];
+    const tieredLevels =
+      rawLevels.length > 0
+        ? rawLevels
+        : known?.tieredLevels?.length > 0
+          ? [...known.tieredLevels]
+          : ['low', 'medium', 'high'];
+    out.push({
+      id: family,
+      family,
+      shortCode: buildModelShortCode(family),
+      label: String(entry?.label || known?.label || family).trim(),
+      aliases: known?.aliases || [family, family.replace(/-/g, ' ')],
+      tiered: entry?.tiered !== false,
+      tieredLevels,
+      ...(known?.levelModelIds ? { levelModelIds: { ...known.levelModelIds } } : {})
+    });
+  }
+  return out;
+}
+
+/**
  * Queries `agy models` to list available model IDs, falling back to `DEFAULT_AGENT_MODEL_FAMILIES`
  * if `agy` is unavailable or offline.
  */
@@ -576,34 +794,48 @@ export async function listAvailableAgyModels(agyBin = resolveDefaultAgyBin()) {
       }
     });
 
-    const cleanText = String(stdout || '')
-      .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
-      .replace(/\r/g, '\n');
-
-    const parsed = [];
-    for (const rawLine of cleanText.split('\n')) {
-      const line = rawLine.replace(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏\s]+/, '').trim();
-      if (!line || /Fetching available models/i.test(line)) continue;
-      const match = line.match(/^([a-z0-9._-]+)\s+(.+)$/i);
-      if (match) {
-        parsed.push({ id: match[1].trim(), label: match[2].trim() });
+    const families = parseAgyModelsOutput(stdout);
+    if (families.length > 0) {
+      const expanded = [];
+      for (const fam of families) {
+        if (fam.levelModelIds) {
+          for (const lvl of fam.tieredLevels) {
+            expanded.push({
+              id: fam.levelModelIds[lvl] || fam.family,
+              label: `${fam.label} (${lvl[0].toUpperCase()}${lvl.slice(1)})`
+            });
+          }
+        } else if (fam.tiered && fam.tieredLevels.length > 0) {
+          for (const lvl of fam.tieredLevels) {
+            expanded.push({
+              id: `${fam.family}-${lvl}`,
+              label: `${fam.label} (${lvl === 'xhigh' ? 'XHigh' : `${lvl[0].toUpperCase()}${lvl.slice(1)}`})`
+            });
+          }
+        } else {
+          expanded.push({ id: fam.family, label: fam.label });
+        }
       }
-    }
-
-    if (parsed.length > 0) {
-      return parsed;
+      return expanded;
     }
   } catch {
     // Fall back to known model families when offline or in synthetic test environments
   }
 
   const fallback = [];
-  for (const fam of DEFAULT_AGENT_MODEL_FAMILIES) {
-    if (fam.tieredLevels.length > 0) {
+  for (const fam of GEMINI_MODEL_FAMILIES) {
+    if (fam.levelModelIds) {
+      for (const lvl of fam.tieredLevels) {
+        fallback.push({
+          id: fam.levelModelIds[lvl] || fam.family,
+          label: `${fam.label} (${lvl[0].toUpperCase()}${lvl.slice(1)})`
+        });
+      }
+    } else if (fam.tieredLevels.length > 0) {
       for (const lvl of fam.tieredLevels) {
         fallback.push({
           id: `${fam.family}-${lvl}`,
-          label: `${fam.label} (${lvl[0].toUpperCase()}${lvl.slice(1)})`
+          label: `${fam.label} (${lvl === 'xhigh' ? 'XHigh' : `${lvl[0].toUpperCase()}${lvl.slice(1)}`})`
         });
       }
     } else {
@@ -614,61 +846,73 @@ export async function listAvailableAgyModels(agyBin = resolveDefaultAgyBin()) {
 }
 
 /**
- * Queries `agy models` once and registers any newly released `gemini-*` model families
- * alongside `GEMINI_MODEL_FAMILIES` so both setup and Telegram menus stay up to date.
+ * Discovers live AGY model families and effort levels from `agy models` (when `queryCli` is true),
+ * returning both full family objects and serializable `config.agyModels` catalog entries.
+ */
+export async function discoverAgyModelCatalog(
+  agyBin = resolveDefaultAgyBin(),
+  { queryCli = false, fallbackCatalog = [] } = {}
+) {
+  if (queryCli) {
+    try {
+      const homeDir = os.homedir();
+      const extraPath = [
+        path.join(homeDir, '.local', 'bin'),
+        path.join(homeDir, '.gemini', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin'
+      ].join(path.delimiter);
+
+      const { stdout } = await execFileAsync(agyBin, ['models'], {
+        timeout: 8_000,
+        env: {
+          ...process.env,
+          PATH: `${extraPath}${path.delimiter}${process.env.PATH || '/usr/bin:/bin'}`
+        }
+      });
+      const parsed = parseAgyModelsOutput(stdout);
+      if (parsed.length > 0) {
+        return {
+          families: parsed,
+          catalog: modelFamiliesToCatalog(parsed),
+          source: 'cli'
+        };
+      }
+    } catch {
+      // Fall back to stored config catalog or built-in list when CLI is offline/unavailable
+    }
+  }
+
+  if (Array.isArray(fallbackCatalog) && fallbackCatalog.length > 0) {
+    const fromCfg = catalogToModelFamilies(fallbackCatalog);
+    if (fromCfg.length > 0) {
+      return {
+        families: fromCfg,
+        catalog: modelFamiliesToCatalog(fromCfg),
+        source: 'config'
+      };
+    }
+  }
+
+  return {
+    families: [...GEMINI_MODEL_FAMILIES],
+    catalog: modelFamiliesToCatalog(GEMINI_MODEL_FAMILIES),
+    source: 'default'
+  };
+}
+
+/**
+ * Queries `agy models` and returns available AGY model families & effort tiers.
  */
 export async function discoverGeminiModelFamilies(
   agyBin = resolveDefaultAgyBin(),
-  { queryCli = false } = {}
+  { queryCli = false, fallbackCatalog = [] } = {}
 ) {
-  if (!queryCli) {
-    return [...GEMINI_MODEL_FAMILIES];
-  }
-
-  const rawModels = await listAvailableAgyModels(agyBin);
-  const byFamily = new Map();
-
-  for (const item of rawModels) {
-    const id = String(item.id || '').trim().toLowerCase();
-    if (!id.startsWith('gemini-')) continue;
-    if (id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-')) {
-      continue;
-    }
-    const tierMatch = id.match(/^(.*)-(low|medium|high|xhigh)$/);
-    const family = tierMatch ? tierMatch[1] : id;
-    const tier = tierMatch ? tierMatch[2] : '';
-    const cleanLabel = String(item.label || family)
-      .replace(/\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i, '')
-      .trim();
-
-    if (!byFamily.has(family)) {
-      byFamily.set(family, {
-        family,
-        label: cleanLabel || family,
-        tiers: new Set()
-      });
-    }
-    if (tier) {
-      byFamily.get(family).tiers.add(tier);
-    }
-  }
-
-  let dynIdx = 1;
-  for (const [family, info] of byFamily.entries()) {
-    const existing = GEMINI_MODEL_FAMILIES.find((f) => f.family === family);
-    if (existing) continue;
-    const entry = {
-      shortCode: `gm${dynIdx++}`,
-      family,
-      label: info.label,
-      aliases: [family, family.replace(/-/g, ' ')],
-      tieredLevels: [...info.tiers]
-    };
-    GEMINI_MODEL_FAMILIES.push(entry);
-    DEFAULT_AGENT_MODEL_FAMILIES.unshift(entry);
-  }
-
-  return [...GEMINI_MODEL_FAMILIES];
+  const { families } = await discoverAgyModelCatalog(agyBin, {
+    queryCli,
+    fallbackCatalog
+  });
+  return families;
 }
 
 export const BOT_CONTROLLER_PROMPT_SUFFIX =
@@ -721,7 +965,7 @@ export function buildAgyArgs({
     agyModel = resolvedModel.modelId;
     if (agyModel.startsWith('google-cloud-code')) {
       const tier = resolvedModel.effort || 'high';
-      agyModel = `gemini-3.8-flash-${tier}`;
+      agyModel = `gemini-4-carbon-${tier}`;
     } else if (agyModel.startsWith('openai-codex')) {
       agyModel = 'gpt-oss-120b-medium';
     }

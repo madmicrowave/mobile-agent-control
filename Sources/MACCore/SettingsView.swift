@@ -952,12 +952,12 @@ private final class GeneralTabVM: ObservableObject {
         didSet {
             let available = availableModelOptions
             if !available.contains(where: { $0.id == defaultModelFamily }) {
-                defaultModelFamily = available.first?.id ?? "gemini-3.8-flash"
+                defaultModelFamily = available.first?.id ?? MACModelOption.defaultAgyModelFamily
             }
         }
     }
     @Published var selectedDirectApiSubtab: String = "deepseek" // "deepseek", "openai", "anthropic", "qwen", "custom"
-    @Published var defaultModelFamily: String = "gemini-3.8-flash" {
+    @Published var defaultModelFamily: String = MACModelOption.defaultAgyModelFamily {
         didSet {
             let supported = MACModelOption.supportedLevels(forModel: defaultModelFamily, customOptions: autodetectedAgyModels)
             if !supported.contains(defaultModelLevel) {
@@ -1938,10 +1938,17 @@ private struct GeneralTabView: View {
                     if !models.isEmpty {
                         vm.autodetectedAgyModels = models
                         if !vm.availableModelOptions.contains(where: { $0.id == vm.defaultModelFamily }) {
-                            vm.defaultModelFamily = vm.availableModelOptions.first?.id ?? "gemini-3.8-flash"
+                            vm.defaultModelFamily = vm.availableModelOptions.first?.id ?? MACModelOption.defaultAgyModelFamily
+                        }
+                        let supported = MACModelOption.supportedLevels(
+                            forModel: vm.defaultModelFamily,
+                            customOptions: models
+                        )
+                        if !supported.contains(vm.defaultModelLevel) {
+                            vm.defaultModelLevel = supported.contains("high") ? "high" : (supported.last ?? "high")
                         }
                         vm.aiEnginesNotice = MACSectionNotice(
-                            message: "Autodetected \(models.count) model families from agy CLI.",
+                            message: "Updated \(models.count) models & effort tiers in config from agy CLI.",
                             severity: .success
                         )
                     } else {
@@ -2390,6 +2397,17 @@ private struct GeneralTabView: View {
 
             if !appState.autodetectedAgyModels.isEmpty {
                 vm.autodetectedAgyModels = appState.autodetectedAgyModels
+            } else if !appState.config.agyModels.isEmpty {
+                vm.autodetectedAgyModels = appState.config.agyModels
+            } else if !preserveSubtabs && appState.config.isAgyConfigured {
+                Task {
+                    let detected = await appState.autodetectAgyModels()
+                    await MainActor.run {
+                        if !detected.isEmpty {
+                            vm.autodetectedAgyModels = detected
+                        }
+                    }
+                }
             }
             let norm = MACModelOption.normalizeFamilyAndLevel(
                 rawModel: appState.config.defaultModel,
@@ -2399,7 +2417,7 @@ private struct GeneralTabView: View {
             vm.defaultModelFamily = vm.availableModelOptions.contains(where: { $0.id == norm.family })
                 || MACModelOption.allOptions.contains(where: { $0.id == norm.family })
                 ? norm.family
-                : "gemini-3.8-flash"
+                : (vm.availableModelOptions.first?.id ?? MACModelOption.defaultAgyModelFamily)
             vm.defaultModelLevel = norm.level
         }
     }
@@ -2914,7 +2932,7 @@ private struct WorkspacesTabView: View {
                                             isNewWorkspace: entry.isNewUnsaved,
                                             selectedTab: currentEditorTab,
                                             config: appState.config,
-                                            autodetectedAgyModels: appState.autodetectedAgyModels,
+                                            autodetectedAgyModels: appState.autodetectedAgyModels.isEmpty ? appState.config.agyModels : appState.autodetectedAgyModels,
                                             onAutoSave: {
                                                 guard let i = vm.entries.firstIndex(where: { $0.uid == uid }) else { return }
                                                 saveWorkspaceEntry(at: i, silent: true)
@@ -3260,7 +3278,7 @@ private struct WorkspacesTabView: View {
 
 @MainActor
 private final class WorkspaceEditorFormVM: ObservableObject {
-    @Published var selectedModelFamily: String = "gemini-3.8-flash"
+    @Published var selectedModelFamily: String = MACModelOption.defaultAgyModelFamily
     @Published var selectedModelLevel: String = "high"
     @Published var stagingJobInput: String = ""
     @Published var prodJobInput: String = ""
@@ -4593,7 +4611,7 @@ private struct WorkspaceEditorFormView: View {
         if available.contains(where: { $0.id == norm.family }) {
             vm.selectedModelFamily = norm.family
         } else {
-            vm.selectedModelFamily = available.first?.id ?? "gemini-3.8-flash"
+            vm.selectedModelFamily = available.first?.id ?? MACModelOption.defaultAgyModelFamily
         }
         let supported = MACModelOption.supportedLevels(
             forModel: vm.selectedModelFamily,

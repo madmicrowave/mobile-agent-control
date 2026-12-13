@@ -42,6 +42,7 @@ import {
   DEFAULT_AGENT_TIMEOUT_MINUTES,
   MIN_AGENT_TIMEOUT_MINUTES,
   MAX_AGY_TIMEOUT_SECONDS,
+  parseAgyModelsOutput,
   resolveEffectiveModelAndLevel
 } from '../src/agy-runner.mjs';
 import {
@@ -981,7 +982,7 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
         'my-gcp-project',             // 9. Google Cloud Project ID
         '-',                          // 10. Service Account Key JSON
         'us-central1',                // 11. Google Cloud Region
-        'gemini-3.8-flash',           // 12. Default AI Model
+        'gemini-4-hydrogen',        // 12. Default AI Model
         'high',                       // 13. Default Effort
         '1',                          // 14. AI Execution Engine (1: agy)
         '',                           // 15. Antigravity CLI path (keep default)
@@ -990,7 +991,7 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
         wsDir,                        // 18. Paste workspace directory
         'stack',                      // Workspace short name
         'My Stack',                   // Workspace display label
-        'gemini 3.8',                 // Gemini model
+        'gemini 4 hydrogen',          // Gemini model
         'high',                       // Model level
         'https://app.example.com',    // Staging URL
         '-',                          // Extra --add-dir paths
@@ -1014,11 +1015,11 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
         'Prod/MyStack/web-frontend',
         // Quick `model 1` shortcut to verify changing Gemini model & level in setup
         'model 1',
-        '2',                          // Select 2) gemini-4-argon
+        '2',                          // Select 2) gemini-4-carbon
         'medium',                     // Level: medium
-        // Switch back to Gemini 3.8 Flash high via `model 1`
+        // Switch back to Gemini 4 Hydrogen (high) via `model 1`
         'model 1',
-        '1',                          // Select 1) gemini-3.8-flash
+        '3',                          // Select 3) gemini-4-hydrogen
         'high',                       // Level: high
         // Finish workspace loop
         ''
@@ -1043,13 +1044,18 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
       assert.equal(store.config.github.owner, 'acme-org');
       assert.equal(store.config.googleCloud.projectId, 'my-gcp-project');
       assert.equal(store.config.googleCloud.region, 'us-central1');
+      assert.ok(Array.isArray(store.config.agyModels) && store.config.agyModels.length >= 6);
+      assert.deepEqual(
+        store.config.agyModels.find((m) => m.id === 'gemini-4-neon')?.tieredLevels,
+        ['low', 'medium', 'high', 'xhigh']
+      );
 
       assert.equal(store.config.workspaces.length, 1);
       const ws = store.config.workspaces[0];
       assert.equal(ws.id, 'stack');
       assert.equal(ws.label, 'My Stack');
       assert.equal(ws.name, undefined);
-      assert.equal(ws.model, 'gemini-3.8-flash-high');
+      assert.equal(ws.model, 'gemini-4-hydrogen-high');
       assert.equal(ws.modelLevel, 'high');
       assert.equal(ws.liveUrl, 'https://app.example.com');
       assert.equal(ws.prodLiveUrl, 'https://prod.example.com');
@@ -2139,7 +2145,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       extraRepo.workRoot, // Paste workspace directory path
       'extra',            // Workspace short name
       'Extra Service',    // Workspace display label
-      '1',                // 1) gemini-3.8-flash
+      '3',                // 3) gemini-4-hydrogen
       'high',             // Model level: high
       '-',                // Live URL
       '-',                // Extra --add-dir
@@ -2239,26 +2245,28 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     const flatModelBtns = step2Msg.reply_markup.inline_keyboard.flat();
     const cbs = flatModelBtns.map((b) => b.callback_data);
-    // AGY engine must show ONLY AGY-available models: Gemini 3.8 Flash, Gemini 4 Argon, Gemini 4 Carbon, Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B
-    assert.ok(cbs.includes('mdl:f:payments:g38'));
-    assert.ok(cbs.includes('mdl:f:payments:g4'));
+    // AGY engine shows ONLY active AGY models: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator, Claude Opus 5.5, Claude Sonnet 5.5
+    assert.ok(cbs.includes('mdl:f:payments:g4n'));
     assert.ok(cbs.includes('mdl:f:payments:g4c'));
+    assert.ok(cbs.includes('mdl:f:payments:g4h'));
+    assert.ok(cbs.includes('mdl:f:payments:orch'));
     assert.ok(cbs.includes('mdl:f:payments:co55'));
     assert.ok(cbs.includes('mdl:f:payments:cs55'));
-    assert.ok(cbs.includes('mdl:f:payments:gpt120'));
+    assert.ok(cbs.includes('mdl:refresh:payments'));
 
-    // Non-AGY models (DeepSeek, OpenAI Codex, Qwen, Claude 3.7 direct) must NOT be shown under AGY engine
+    // Removed/deprecated and non-AGY models must NOT be shown under AGY engine
+    assert.ok(!cbs.includes('mdl:f:payments:g38'));
+    assert.ok(!cbs.includes('mdl:f:payments:g4'));
+    assert.ok(!cbs.includes('mdl:f:payments:gpt120'));
     assert.ok(!cbs.includes('mdl:f:payments:dsk'));
     assert.ok(!cbs.includes('mdl:f:payments:dsr'));
     assert.ok(!cbs.includes('mdl:f:payments:g4o'));
     assert.ok(!cbs.includes('mdl:f:payments:cdx'));
     assert.ok(!cbs.includes('mdl:f:payments:q25c'));
 
-    // Must have ONLY 3 levels (low, medium, high) — NO xhigh or max, and NO Custom Model button!
     assert.ok(cbs.includes('mdl:l:payments:low'));
     assert.ok(cbs.includes('mdl:l:payments:medium'));
     assert.ok(cbs.includes('mdl:l:payments:high'));
-    assert.ok(!cbs.some((c) => c.endsWith(':xhigh') || c.endsWith(':max')));
     assert.ok(!cbs.some((c) => c.startsWith('mdl:custom:')));
     assert.ok(cbs.includes('eng:menu:payments')); // Back to Step 1
     assert.ok(cbs.includes('chat:hist:payments'));
@@ -2273,11 +2281,13 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const backRow = rows[rows.length - 1];
     assert.deepEqual(backRow, [{ text: '« Back', callback_data: 'cfg:menu' }]);
 
-    // Configure `payments` IDE -> Gemini 3.8 Flash (high)
-    await controller.handleUpdate(makeCallback('mdl:f:payments:g38', step2Msg.message_id));
-    await controller.handleUpdate(makeCallback('mdl:l:payments:high', step2Msg.message_id));
-
     const paymentsWs = configStore.config.workspaces.find((w) => w.id === 'payments');
+
+    // Configure `payments` IDE -> Gemini 4 Hydrogen (xhigh) and verify xhigh persists through ConfigStore normalization!
+    await controller.handleUpdate(makeCallback('mdl:f:payments:g4h', step2Msg.message_id));
+    await controller.handleUpdate(makeCallback('mdl:l:payments:xhigh', step2Msg.message_id));
+    assert.equal(paymentsWs.model, 'gemini-4-hydrogen-xhigh');
+    assert.equal(paymentsWs.modelLevel, 'xhigh');
 
     // Switch `payments` to Gemini 4 Carbon with low, medium, and high levels
     await controller.handleUpdate(makeCallback('mdl:f:payments:g4c', step2Msg.message_id));
@@ -2293,9 +2303,49 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(paymentsWs.model, 'gemini-4-carbon-high');
     assert.equal(paymentsWs.modelLevel, 'high');
 
-    // Switch back to Gemini 3.8 Flash (high) for following assertions
-    await controller.handleUpdate(makeCallback('mdl:f:payments:g38', step2Msg.message_id));
+    // Verify Gemini 4 Carbon step2 does NOT offer xhigh
+    const carbonStep2 = mockTg.lastSentOrEdited();
+    const carbonLvlCbs = carbonStep2.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+    assert.ok(!carbonLvlCbs.some((c) => c.endsWith(':xhigh') || c.endsWith(':max')));
+
+    // Switch back to Gemini 4 Hydrogen (high) for following assertions
+    await controller.handleUpdate(makeCallback('mdl:f:payments:g4h', step2Msg.message_id));
     await controller.handleUpdate(makeCallback('mdl:l:payments:high', step2Msg.message_id));
+
+    // Verify Telegram `🔄 Refresh Models` (`mdl:refresh:payments`) updates configStore.config.agyModels with newly parsed models & efforts
+    const prevDiscoverer = controller.agyModelsDiscoverer;
+    controller.agyModelsDiscoverer = async () =>
+      parseAgyModelsOutput(
+        [
+          'gemini-4-neon-high\tGemini 4 Neon (High)',
+          'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+          'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+          'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
+          'gemini-5-krypton-low\tGemini 5 Krypton (Low)',
+          'gemini-5-krypton-xhigh\tGemini 5 Krypton (XHigh)',
+          'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+          'gemini-pro-orchestrator-neon\tOrchestrator (Neon)'
+        ].join('\n')
+      );
+    try {
+      await controller.handleUpdate(makeCallback('mdl:refresh:payments', step2Msg.message_id));
+      const refreshedMsg = mockTg.lastSentOrEdited();
+      const refreshedCbs = refreshedMsg.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+      assert.ok(
+        configStore.config.agyModels.some((m) => m.id === 'gemini-5-krypton'),
+        'Refresh Models must persist updated agyModels list to config'
+      );
+      assert.ok(
+        refreshedCbs.some((cb) => cb === 'mdl:f:payments:gemini5kry'),
+        'Telegram model menu must render newly discovered model from config.agyModels'
+      );
+    } finally {
+      controller.agyModelsDiscoverer = prevDiscoverer;
+      configStore.config.agyModels = [];
+      await configStore.saveConfig();
+      await controller.handleUpdate(makeCallback('mdl:f:payments:g4h', step2Msg.message_id));
+      await controller.handleUpdate(makeCallback('mdl:l:payments:high', step2Msg.message_id));
+    }
 
     // Configure `portal` IDE independently -> Claude Opus 5.5 (medium) via Settings -> IDE card -> Step 1 -> Step 2
     mockTg.clearSent();
@@ -2311,7 +2361,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('mdl:l:portal:medium', portalStep2.message_id));
 
     const portalWs = configStore.config.workspaces.find((w) => w.id === 'portal');
-    assert.equal(paymentsWs.model, 'gemini-3.8-flash-high');
+    assert.equal(paymentsWs.model, 'gemini-4-hydrogen-high');
     assert.equal(paymentsWs.modelLevel, 'high');
     assert.equal(portalWs.model, 'claude-opus-5-5-medium');
     assert.equal(portalWs.modelLevel, 'medium');
@@ -2375,16 +2425,16 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Clean up direct API key and switch back to AGY engine
     configStore.config.openaiApiKey = '';
     await controller.handleUpdate(makeCallback('eng:payments:agy', directApiStep2.message_id));
-    await controller.handleUpdate(makeCallback('mdl:f:payments:g38', directApiStep2.message_id));
+    await controller.handleUpdate(makeCallback('mdl:f:payments:g4h', directApiStep2.message_id));
     await controller.handleUpdate(makeCallback('mdl:l:payments:high', directApiStep2.message_id));
 
     nextAgentBehavior = async () => ({
       conversationId: 'conv-model-check',
-      response: 'Ran with Gemini 3.8 high.'
+      response: 'Ran with Gemini 4 Hydrogen high.'
     });
     await controller.handleUpdate(makeUserMsg('Quick check'));
     await controller.waitForBackgroundTasks();
-    assert.equal(lastAgentCallArgs.model, 'gemini-3.8-flash-high');
+    assert.equal(lastAgentCallArgs.model, 'gemini-4-hydrogen-high');
     assert.equal(lastAgentCallArgs.modelLevel, 'high');
     assert.equal(lastAgentCallArgs.agentEngine, 'agy');
 
@@ -6004,8 +6054,16 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
       // Standalone warning when neither onMacControlAction nor MAC_MANAGED_BY_APP=1 is set
       controller.onMacControlAction = null;
-      await controller.handleUpdate(makeUserMsg('restart mac.app'));
-      assert.match(mockTg.lastSent().text, /running standalone/);
+      const prevManaged = process.env.MAC_MANAGED_BY_APP;
+      delete process.env.MAC_MANAGED_BY_APP;
+      try {
+        await controller.handleUpdate(makeUserMsg('restart mac.app'));
+        assert.match(mockTg.lastSent().text, /running standalone/);
+      } finally {
+        if (prevManaged !== undefined) {
+          process.env.MAC_MANAGED_BY_APP = prevManaged;
+        }
+      }
 
       // Longer coding prompt mentioning restart mac.app still goes to AI agent
       await controller.handleUpdate(makeUserMsg('Fix bug in SettingsView.swift and restart mac.app'));

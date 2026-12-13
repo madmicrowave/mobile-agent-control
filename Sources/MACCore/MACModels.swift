@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MACModelOption: Identifiable, Equatable, Hashable {
+public struct MACModelOption: Identifiable, Equatable, Hashable, Codable {
     public let id: String
     public let label: String
     public let tiered: Bool
@@ -13,17 +13,18 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         self.tieredLevels = tieredLevels
     }
 
+    public static let defaultAgyModelFamily: String = "gemini-4-hydrogen"
+    public static let defaultAgyModelId: String = "gemini-4-hydrogen-high"
+
     public static let allOptions: [MACModelOption] = [
-        MACModelOption(id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", tiered: true, tieredLevels: ["low", "medium", "high"]),
-        MACModelOption(id: "gemini-4-argon", label: "Gemini 4 Argon", tiered: true, tieredLevels: ["low", "medium", "high"]),
-        MACModelOption(id: "gemini-4-carbon", label: "Gemini 4 Carbon", tiered: true, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "gemini-4-neon", label: "Gemini 4 Neon", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
+        MACModelOption(id: "gemini-4-carbon", label: "Gemini 4 Carbon", tiered: true, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
         MACModelOption(id: "gemini-pro-orchestrator", label: "Orchestrator", tiered: true, tieredLevels: ["low", "medium", "high"]),
-        MACModelOption(id: "google-cloud-code", label: "Google Cloud Code", tiered: true, tieredLevels: ["low", "medium", "high"]),
-        MACModelOption(id: "openai-codex", label: "OpenAI Codex", tiered: false, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "claude-opus-5-5", label: "Claude Opus 5.5", tiered: true, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", tiered: true, tieredLevels: ["low", "medium", "high"]),
+        MACModelOption(id: "google-cloud-code", label: "Google Cloud Code", tiered: true, tieredLevels: ["low", "medium", "high"]),
+        MACModelOption(id: "openai-codex", label: "OpenAI Codex", tiered: false, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "claude-3-7-sonnet", label: "Claude 3.7 Sonnet", tiered: false, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "claude-3-5-sonnet", label: "Claude 3.5 Sonnet", tiered: false, tieredLevels: ["low", "medium", "high"]),
         MACModelOption(id: "deepseek-chat", label: "DeepSeek V3", tiered: false, tieredLevels: ["low", "medium", "high"]),
@@ -41,12 +42,15 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
         let base: [MACModelOption]
         switch norm {
         case "agy", "auto", "":
+            if !autodetectedAgyModels.isEmpty {
+                return autodetectedAgyModels
+            }
             base = allOptions.filter {
-                ["gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"].contains($0.id)
+                ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"].contains($0.id)
             }
         case "cloudcode", "cloud-code":
             base = allOptions.filter {
-                ["google-cloud-code", "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"].contains($0.id)
+                ["google-cloud-code", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"].contains($0.id)
             }
         case "codex":
             base = allOptions.filter {
@@ -64,17 +68,6 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
             base = allOptions
         }
 
-        if (norm == "agy" || norm == "auto" || norm.isEmpty) && !autodetectedAgyModels.isEmpty {
-            var merged = base
-            for detected in autodetectedAgyModels {
-                if let idx = merged.firstIndex(where: { $0.id == detected.id }) {
-                    merged[idx] = detected
-                } else {
-                    merged.append(detected)
-                }
-            }
-            return merged
-        }
         return base
     }
 
@@ -182,7 +175,7 @@ public struct MACModelOption: Identifiable, Equatable, Hashable {
             }
         }
 
-        let fallbackOpt = allOptions[0]
+        let fallbackOpt = allOptions.first(where: { $0.id == defaultAgyModelFamily }) ?? allOptions[0]
         var effLevel = level.isEmpty ? "high" : level
         if !fallbackOpt.tieredLevels.contains(effLevel) {
             effLevel = "high"
@@ -505,7 +498,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         extraDirs: [String] = [],
         liveUrl: String = "",
         prodLiveUrl: String = "",
-        model: String = "gemini-3.8-flash-high",
+        model: String = MACModelOption.defaultAgyModelId,
         modelLevel: String = "high",
         engine: String = "agy",
         environmentMode: String = "single",
@@ -586,7 +579,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         } else {
             self.prodLiveUrl = ""
         }
-        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? "gemini-3.8-flash-high"
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? MACModelOption.defaultAgyModelId
         self.modelLevel = try c.decodeIfPresent(String.self, forKey: .modelLevel) ?? "high"
         let decodedEngine = (try c.decodeIfPresent(String.self, forKey: .engine) ?? "agy").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.engine = decodedEngine.isEmpty || decodedEngine == "auto" ? "agy" : decodedEngine
@@ -820,6 +813,7 @@ public struct MACConfig: Codable, Equatable {
     public var customApiKey: String
     public var defaultModel: String
     public var defaultModelLevel: String
+    public var agyModels: [MACModelOption]
     public var skipPermissions: Bool
     public var jenkins: MACJenkinsConfig
     public var github: MACGitHubConfig
@@ -848,8 +842,9 @@ public struct MACConfig: Codable, Equatable {
         qwenApiKey: String = "",
         customApiBaseUrl: String = "",
         customApiKey: String = "",
-        defaultModel: String = "gemini-3.8-flash-high",
+        defaultModel: String = MACModelOption.defaultAgyModelId,
         defaultModelLevel: String = "high",
+        agyModels: [MACModelOption] = [],
         skipPermissions: Bool = true,
         jenkins: MACJenkinsConfig = MACJenkinsConfig(),
         github: MACGitHubConfig = MACGitHubConfig(),
@@ -879,6 +874,7 @@ public struct MACConfig: Codable, Equatable {
         self.customApiKey = customApiKey
         self.defaultModel = defaultModel
         self.defaultModelLevel = defaultModelLevel
+        self.agyModels = agyModels
         self.skipPermissions = skipPermissions
         self.jenkins = jenkins
         self.github = github
@@ -904,7 +900,7 @@ public struct MACConfig: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case agyBin, aiderBin, codexBin, cloudCodeBin, agentEngine
         case openaiApiKey, anthropicApiKey, deepseekApiKey, qwenApiKey, customApiBaseUrl, customApiKey
-        case defaultModel, defaultModelLevel, skipPermissions, jenkins, github, googleCloud, workspaces
+        case defaultModel, defaultModelLevel, agyModels, skipPermissions, jenkins, github, googleCloud, workspaces
         case telegramBotToken, telegramApiBaseUrl, allowedUserIds, suspendedUsers, defaultHistoryCount
         case agentTimeoutMinutes, agentTimeout, antigravityBrainDir, autoUpdateEnabled, preventSleepWhileRunning
     }
@@ -943,8 +939,9 @@ public struct MACConfig: Codable, Equatable {
         self.qwenApiKey = try c.decodeIfPresent(String.self, forKey: .qwenApiKey) ?? ""
         self.customApiBaseUrl = try c.decodeIfPresent(String.self, forKey: .customApiBaseUrl) ?? ""
         self.customApiKey = try c.decodeIfPresent(String.self, forKey: .customApiKey) ?? ""
-        self.defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? "gemini-3.8-flash-high"
+        self.defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? MACModelOption.defaultAgyModelId
         self.defaultModelLevel = try c.decodeIfPresent(String.self, forKey: .defaultModelLevel) ?? "high"
+        self.agyModels = try c.decodeIfPresent([MACModelOption].self, forKey: .agyModels) ?? []
         self.skipPermissions = try c.decodeIfPresent(Bool.self, forKey: .skipPermissions) ?? true
         self.jenkins = try c.decodeIfPresent(MACJenkinsConfig.self, forKey: .jenkins) ?? MACJenkinsConfig()
         self.github = try c.decodeIfPresent(MACGitHubConfig.self, forKey: .github) ?? MACGitHubConfig()

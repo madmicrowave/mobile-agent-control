@@ -203,10 +203,13 @@ private func testConfigStoreRoundTrip() throws {
 
 private func testEngineModelFilteringAndEngineConfiguration() throws {
     let agyModels = MACModelOption.options(forEngine: "agy").map(\.id)
-    expect(agyModels.contains("gemini-3.8-flash"), "AGY supports gemini-3.8-flash")
+    expect(!agyModels.contains("gemini-3.8-flash"), "AGY must not list deprecated gemini-3.8-flash")
+    expect(!agyModels.contains("gemini-4-argon"), "AGY must not list deprecated gemini-4-argon")
     expect(agyModels.contains("gemini-4-neon"), "AGY supports gemini-4-neon")
+    expect(agyModels.contains("gemini-4-carbon"), "AGY supports gemini-4-carbon")
     expect(agyModels.contains("gemini-4-hydrogen"), "AGY supports gemini-4-hydrogen")
     expect(agyModels.contains("claude-opus-5-5"), "AGY supports claude-opus-5-5")
+    expect(agyModels.contains("claude-sonnet-5-5"), "AGY supports claude-sonnet-5-5")
     expect(!agyModels.contains("openai-codex"), "AGY must not list openai-codex")
     expect(!agyModels.contains("gpt-oss-120b-medium"), "AGY must not list gpt-oss-120b-medium")
 
@@ -219,28 +222,40 @@ private func testEngineModelFilteringAndEngineConfiguration() throws {
     let neonLevels = MACModelOption.supportedLevels(forModel: "gemini-4-neon")
     expect(neonLevels == ["low", "medium", "high", "xhigh"], "gemini-4-neon supports extra high (xhigh)")
 
-    let flashLevels = MACModelOption.supportedLevels(forModel: "gemini-3.8-flash")
-    expect(flashLevels == ["low", "medium", "high"], "gemini-3.8-flash must NOT have xhigh")
+    let carbonLevels = MACModelOption.supportedLevels(forModel: "gemini-4-carbon")
+    expect(carbonLevels == ["low", "medium", "high"], "gemini-4-carbon must NOT have xhigh")
 
-    let (flashFam, flashLvl, _, _) = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-3.8-flash", rawLevel: "extra high")
-    expect(flashFam == "gemini-3.8-flash" && flashLvl == "high", "extra high automatically falls back to high for models without xhigh")
+    let (carbonFam, carbonLvl, _, _) = MACModelOption.normalizeFamilyAndLevel(rawModel: "gemini-4-carbon", rawLevel: "extra high")
+    expect(carbonFam == "gemini-4-carbon" && carbonLvl == "high", "extra high automatically falls back to high for models without xhigh")
 
     let codexModels = MACModelOption.options(forEngine: "codex").map(\.id)
     expect(codexModels.contains("openai-codex"), "Codex supports openai-codex")
     expect(codexModels.contains("o3-mini"), "Codex supports o3-mini")
-    expect(!codexModels.contains("gemini-3.8-flash"), "Codex must not list gemini-3.8-flash")
+    expect(!codexModels.contains("gemini-4-hydrogen"), "Codex must not list gemini-4-hydrogen")
 
     let aiderModels = MACModelOption.options(forEngine: "aider").map(\.id)
     expect(aiderModels.contains("claude-3-7-sonnet"), "Aider supports claude-3-7-sonnet")
     expect(aiderModels.contains("deepseek-reasoner"), "Aider supports deepseek-reasoner")
-    expect(!aiderModels.contains("gemini-3.8-flash"), "Aider must not list gemini-3.8-flash")
+    expect(!aiderModels.contains("gemini-4-hydrogen"), "Aider must not list gemini-4-hydrogen")
 
     let directApiModels = MACModelOption.options(forEngine: "direct-api").map(\.id)
     expect(directApiModels.contains("deepseek-chat"), "Direct API supports deepseek-chat")
     expect(directApiModels.contains("gpt-oss-120b-medium"), "Direct API supports gpt-oss-120b-medium")
-    expect(!directApiModels.contains("gemini-3.8-flash"), "Direct API must not list gemini-3.8-flash")
+    expect(!directApiModels.contains("gemini-4-hydrogen"), "Direct API must not list gemini-4-hydrogen")
 
+    // Verify configStore persists agyModels catalog cleanly across save/load
     var cfg = MACConfig()
+    cfg.agyModels = [
+        MACModelOption(id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tiered: true, tieredLevels: ["low", "medium", "high", "xhigh"]),
+        MACModelOption(id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", tiered: true, tieredLevels: ["low", "medium", "high"])
+    ]
+    let tempCatalogDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-agy-catalog-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempCatalogDir) }
+    let catalogStore = MACConfigFileStore(dataDir: tempCatalogDir)
+    try catalogStore.save(cfg)
+    let loadedCatalogCfg = catalogStore.load()
+    expect(loadedCatalogCfg.agyModels == cfg.agyModels, "configStore must persist agyModels catalog & effort tiers")
+
     cfg.deepseekApiKey = "sk-test"
     expect(cfg.isDirectApiConfigured, "isDirectApiConfigured true when deepseekApiKey is set")
     expect(cfg.isEngineConfigured("direct-api"), "isEngineConfigured true for direct-api")

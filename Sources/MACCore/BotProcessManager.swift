@@ -327,6 +327,7 @@ public final class MACAppState: ObservableObject {
 
         let loaded = self.configStore.load()
         self.config = loaded
+        self.autodetectedAgyModels = loaded.agyModels
         self.selectedWorkspaceId = loaded.workspaces.first?.id
 
         self.launchAtLoginManager.ensureDefaultEnabledOnFirstLaunch()
@@ -422,6 +423,9 @@ public final class MACAppState: ObservableObject {
     public func reloadConfigFromDisk() {
         let fresh = configStore.load()
         self.config = fresh
+        if !fresh.agyModels.isEmpty {
+            self.autodetectedAgyModels = fresh.agyModels
+        }
         if let sel = selectedWorkspaceId, !fresh.workspaces.contains(where: { $0.id == sel }) {
             selectedWorkspaceId = fresh.workspaces.first?.id
         } else if selectedWorkspaceId == nil {
@@ -474,37 +478,45 @@ public final class MACAppState: ObservableObject {
 
     public func autodetectAgyModels() async -> [MACModelOption] {
         let agyBin = config.agyBin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "agy" : config.agyBin
-        let proc = Process()
-        let pipe = Pipe()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        proc.arguments = [agyBin, "models"]
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        let discovered: [MACModelOption] = await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            let pipe = Pipe()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            proc.arguments = [agyBin, "models"]
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
 
-        var env = ProcessInfo.processInfo.environment
-        let extraPaths = [
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/bin").path,
-            "/opt/homebrew/bin",
-            "/usr/local/bin"
-        ]
-        let currentPath = env["PATH"] ?? "/usr/bin:/bin"
-        env["PATH"] = (extraPaths + [currentPath]).joined(separator: ":")
-        proc.environment = env
+            var env = ProcessInfo.processInfo.environment
+            let extraPaths = [
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/bin").path,
+                "/opt/homebrew/bin",
+                "/usr/local/bin"
+            ]
+            let currentPath = env["PATH"] ?? "/usr/bin:/bin"
+            env["PATH"] = (extraPaths + [currentPath]).joined(separator: ":")
+            proc.environment = env
 
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let text = String(data: data, encoding: .utf8) else { return [] }
-            let discovered = MACModelOption.parseAgyModelsOutput(text)
-            if !discovered.isEmpty {
-                self.autodetectedAgyModels = discovered
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                guard let text = String(data: data, encoding: .utf8) else { return [] }
+                return MACModelOption.parseAgyModelsOutput(text)
+            } catch {
+                return []
             }
-            return discovered
-        } catch {
-            return []
+        }.value
+
+        if !discovered.isEmpty {
+            self.autodetectedAgyModels = discovered
+            if self.config.agyModels != discovered {
+                self.config.agyModels = discovered
+                saveConfigToDisk()
+                appendLog("[MAC] 🔄 Updated config list with \(discovered.count) AGY models & effort tiers.")
+            }
         }
+        return discovered
     }
 
     public func toggleLaunchAtLogin(_ enabled: Bool) {

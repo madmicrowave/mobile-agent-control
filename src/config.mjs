@@ -9,7 +9,10 @@ import {
   normalizeAgentTimeoutMinutes,
   isAgyTimeoutDisabled,
   DEFAULT_AGY_TIMEOUT,
-  DEFAULT_AGENT_TIMEOUT_MINUTES
+  DEFAULT_AGENT_TIMEOUT_MINUTES,
+  DEFAULT_AGY_MODEL,
+  VALID_MODEL_LEVELS,
+  modelFamiliesToCatalog
 } from './agy-runner.mjs';
 import { isExecutableFile, resolveDefaultAiderBin, resolveDefaultCodexBin, resolveDefaultCloudCodeBin } from './agent-runner.mjs';
 
@@ -416,17 +419,20 @@ export class ConfigStore {
       this.config.antigravityBrainDir = defaultBrainDir;
     }
     if (typeof this.config.defaultModel !== 'string') {
-      this.config.defaultModel = process.env.DEFAULT_AGENT_MODEL || '';
+      this.config.defaultModel = process.env.DEFAULT_AGENT_MODEL || DEFAULT_AGY_MODEL;
     }
     if (typeof this.config.defaultModelLevel !== 'string') {
       this.config.defaultModelLevel = process.env.DEFAULT_AGENT_MODEL_LEVEL || '';
     }
     if (this.config.defaultModelLevel) {
       const normDefaultLvl = this.config.defaultModelLevel.trim().toLowerCase();
-      this.config.defaultModelLevel = ['low', 'medium', 'high'].includes(normDefaultLvl)
+      this.config.defaultModelLevel = VALID_MODEL_LEVELS.includes(normDefaultLvl)
         ? normDefaultLvl
         : 'high';
     }
+    this.config.agyModels = Array.isArray(this.config.agyModels)
+      ? modelFamiliesToCatalog(this.config.agyModels)
+      : [];
     if (this.config.skipPermissions === undefined) {
       this.config.skipPermissions = true;
     }
@@ -523,7 +529,7 @@ export class ConfigStore {
         ws.modelLevel = '';
       } else if (ws.modelLevel.trim()) {
         const normLvl = ws.modelLevel.trim().toLowerCase();
-        ws.modelLevel = ['low', 'medium', 'high'].includes(normLvl) ? normLvl : 'high';
+        ws.modelLevel = VALID_MODEL_LEVELS.includes(normLvl) ? normLvl : 'high';
       }
       const rawEngine = String(ws.engine || '').trim().toLowerCase();
       ws.engine = ['agy', 'aider', 'codex', 'cloudcode', 'direct-api'].includes(rawEngine) ? rawEngine : 'agy';
@@ -661,8 +667,9 @@ export class ConfigStore {
           process.env.AGENT_TIMEOUT || ''
         ),
         agentTimeout: normalizeAgyTimeout(process.env.AGENT_TIMEOUT || DEFAULT_AGY_TIMEOUT),
-        defaultModel: process.env.DEFAULT_AGENT_MODEL || 'gemini-3.8-flash',
+        defaultModel: process.env.DEFAULT_AGENT_MODEL || DEFAULT_AGY_MODEL,
         defaultModelLevel: process.env.DEFAULT_AGENT_MODEL_LEVEL || 'high',
+        agyModels: [],
         skipPermissions: true,
         jenkins: {
           baseUrl: process.env.JENKINS_BASE_URL || '',

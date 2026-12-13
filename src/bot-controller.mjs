@@ -24,13 +24,17 @@ import {
 import { JenkinsClient } from './jenkins-client.mjs';
 import {
   DEFAULT_AGENT_MODEL_FAMILIES,
+  DEFAULT_AGY_MODEL,
   GEMINI_MODEL_FAMILIES,
   VALID_MODEL_LEVELS,
+  catalogToModelFamilies,
+  discoverAgyModelCatalog,
   isMissingTrajectoryError,
   isFatalAgentResponseError,
   isAgyTimeoutError,
   normalizeAgyTimeout,
   DEFAULT_AGY_TIMEOUT,
+  modelFamiliesToCatalog,
   resolveEffectiveModelAndLevel,
   resolveDefaultAgyBin,
   runAgyTurn
@@ -241,7 +245,8 @@ export class BotController {
     nowProvider = () => new Date(),
     inputCoalesceMs = 1000,
     logger = null,
-    onMacControlAction = null
+    onMacControlAction = null,
+    agyModelsDiscoverer = null
   }) {
     this.configStore = configStore;
     this.telegram = telegram;
@@ -252,6 +257,7 @@ export class BotController {
     this.inputCoalesceMs = inputCoalesceMs;
     this.logger = logger;
     this.onMacControlAction = onMacControlAction;
+    this.agyModelsDiscoverer = agyModelsDiscoverer;
 
     /** @type {Map<string, { abortAgent?: () => void, abortJenkins?: AbortController }>} */
     this.runtime = new Map();
@@ -376,9 +382,11 @@ export class BotController {
 
   resolveWorkspaceModel(ws) {
     const cfg = this.configStore.config;
+    const customFamilies = this.getAvailableModelsForEngine(ws?.engine || cfg.agentEngine || 'agy');
     return resolveEffectiveModelAndLevel({
-      model: ws?.model || cfg.defaultModel || 'gemini-3.8-flash',
-      modelLevel: ws?.modelLevel || cfg.defaultModelLevel || 'high'
+      model: ws?.model || cfg.defaultModel || DEFAULT_AGY_MODEL,
+      modelLevel: ws?.modelLevel || cfg.defaultModelLevel || 'high',
+      customFamilies
     });
   }
 
@@ -3628,6 +3636,12 @@ export class BotController {
         return;
       }
 
+      if (data.startsWith('mdl:refresh:')) {
+        const wsId = data.slice('mdl:refresh:'.length);
+        await this.refreshAgyModelsCatalog({ chatId, wsId, messageId });
+        return;
+      }
+
       if (data.startsWith('mdl:l:')) {
         const [, , wsId, level] = data.split(':');
         await this.handleUpdateWorkspaceModelLevel(chatId, wsId, level, messageId);
@@ -4727,29 +4741,22 @@ export class BotController {
     const cfg = this.configStore.config;
 
     if (normEngine === 'agy') {
-      const agyFamilies = [
-        ...GEMINI_MODEL_FAMILIES,
-        ...DEFAULT_AGENT_MODEL_FAMILIES.filter(
-          (fam) =>
-            fam.family === 'claude-opus-5-5' ||
-            fam.family === 'claude-sonnet-5-5' ||
-            fam.family === 'gpt-oss-120b-medium'
-        )
-      ];
-      const seen = new Set();
-      return agyFamilies.filter((f) => {
-        if (seen.has(f.shortCode)) return false;
-        seen.add(f.shortCode);
-        return true;
-      });
+      if (Array.isArray(cfg.agyModels) && cfg.agyModels.length > 0) {
+        const fromConfig = catalogToModelFamilies(cfg.agyModels);
+        if (fromConfig.length > 0) {
+          return fromConfig;
+        }
+      }
+      return [...GEMINI_MODEL_FAMILIES];
     }
 
     if (normEngine === 'cloudcode' || normEngine === 'cloud-code') {
       return DEFAULT_AGENT_MODEL_FAMILIES.filter(
         (fam) =>
           fam.family === 'google-cloud-code' ||
-          fam.family === 'gemini-3.8-flash' ||
-          fam.family === 'gemini-4-carbon'
+          fam.family === 'gemini-4-carbon' ||
+          fam.family === 'gemini-4-neon' ||
+          fam.family === 'gemini-4-hydrogen'
       );
     }
 
@@ -4901,8 +4908,45 @@ export class BotController {
     return `(${parts.join('|')})`;
   }
 
+  async refreshAgyModelsCatalog({ chatId = null, wsId = null, messageId = null } = {}) {
+    const cfg = this.configStore.config;
+    let discovered = null;
+    if (this.agyModelsDiscoverer) {
+      discovered = await this.agyModelsDiscoverer(cfg.agyBin);
+    } else {
+      discovered = await discoverAgyModelCatalog(cfg.agyBin, {
+        queryCli: true,
+        fallbackCatalog: cfg.agyModels
+      });
+    }
+
+    const catalog = Array.isArray(discovered)
+      ? modelFamiliesToCatalog(discovered)
+      : Array.isArray(discovered?.catalog)
+        ? modelFamiliesToCatalog(discovered.catalog)
+        : Array.isArray(discovered?.families)
+          ? modelFamiliesToCatalog(discovered.families)
+          : [];
+
+    if (catalog.length > 0 && (this.agyModelsDiscoverer || discovered?.source === 'cli' || !Array.isArray(cfg.agyModels) || cfg.agyModels.length === 0)) {
+      const prevJson = JSON.stringify(cfg.agyModels || []);
+      const nextJson = JSON.stringify(catalog);
+      if (prevJson !== nextJson) {
+        cfg.agyModels = catalog;
+        await this.configStore.saveConfig();
+        this.log('bot', `Updated agyModels config list (${catalog.length} model families & effort tiers).`);
+      }
+    }
+
+    if (chatId && wsId) {
+      await this.sendWorkspaceModelSelect(chatId, wsId, messageId);
+    }
+    return catalog;
+  }
+
   // ── Step 1: Select AI Execution Engine ─────────────────────────────────────
   async sendWorkspaceEngineSelect(chatId, wsId, editMessageId = null) {
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
 
@@ -4936,7 +4980,7 @@ export class BotController {
     const text =
       `🧠 <b>Select AI Engine — ${escapeHtml(wsLabel)}:</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
-      `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.modelId || 'gemini-3.8-flash-high')}</code>\n` +
+      `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.modelId || `${DEFAULT_AGY_MODEL}-high`)}</code>\n` +
       `• <b>Model Level:</b> <code>${escapeHtml(modelInfo.effort || 'high')}</code>\n\n` +
       `<b>Step 1 of 2: Select AI Engine:</b>\n\n` +
       `Choose an engine for this workspace:`;
@@ -4975,6 +5019,7 @@ export class BotController {
 
   // ── Step 2: Select AI Model & Level ────────────────────────────────────────
   async sendWorkspaceModelSelect(chatId, wsId, editMessageId = null) {
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
 
@@ -4998,7 +5043,8 @@ export class BotController {
       const nextLevel = VALID_MODEL_LEVELS.includes(ws.modelLevel) ? ws.modelLevel : 'high';
       const resolved = resolveEffectiveModelAndLevel({
         model: activeFamily,
-        modelLevel: nextLevel
+        modelLevel: nextLevel,
+        customFamilies: availableFamilies
       });
       ws.model = resolved.modelId || activeFamily;
       ws.modelLevel = resolved.effort || nextLevel;
@@ -5037,16 +5083,24 @@ export class BotController {
     const text =
       `🧠 <b>Select AI Model & Level — ${escapeHtml(wsLabel)}:</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
-      `• <b>AI Model:</b> <code>${escapeHtml(updatedModelInfo.modelId || 'gemini-3.8-flash-high')}</code>\n` +
+      `• <b>AI Model:</b> <code>${escapeHtml(updatedModelInfo.modelId || `${DEFAULT_AGY_MODEL}-high`)}</code>\n` +
       `• <b>Model Level:</b> <code>${escapeHtml(updatedModelInfo.effort || 'high')}</code>\n\n` +
       `<b>Step 2 of 2: Select Model & Level:</b>\n\n` +
       `Choose a model and effort level for <b>${escapeHtml(engineLabel)}</b>:`;
+
+    const engineActionRow =
+      currentEngine === 'agy'
+        ? [
+            { text: '🔄 Refresh Models', callback_data: `mdl:refresh:${ws.id}` },
+            { text: '↩️ Change Engine', callback_data: `eng:menu:${ws.id}` }
+          ]
+        : [{ text: '↩️ Change Engine', callback_data: `eng:menu:${ws.id}` }];
 
     const replyMarkup = {
       inline_keyboard: [
         ...familyRows,
         levelButtons,
-        [{ text: '↩️ Change Engine', callback_data: `eng:menu:${ws.id}` }],
+        engineActionRow,
         [
           { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
           { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
@@ -5083,7 +5137,9 @@ export class BotController {
   async handleUpdateWorkspaceModelFamily(chatId, wsId, shortCode, editMessageId = null) {
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
+    const engineFamilies = this.getAvailableModelsForEngine(ws.engine || 'agy');
     const fam =
+      engineFamilies.find((f) => f.shortCode === shortCode) ||
       GEMINI_MODEL_FAMILIES.find((f) => f.shortCode === shortCode) ||
       DEFAULT_AGENT_MODEL_FAMILIES.find((f) => f.shortCode === shortCode);
     if (!fam) return;
@@ -5092,7 +5148,8 @@ export class BotController {
     const nextLevel = VALID_MODEL_LEVELS.includes(current.effort) ? current.effort : 'high';
     const resolved = resolveEffectiveModelAndLevel({
       model: fam.family,
-      modelLevel: nextLevel
+      modelLevel: nextLevel,
+      customFamilies: engineFamilies
     });
 
     ws.model = resolved.modelId || fam.family;
@@ -5106,11 +5163,13 @@ export class BotController {
     if (!ws) return;
     if (!VALID_MODEL_LEVELS.includes(level)) return;
 
+    const engineFamilies = this.getAvailableModelsForEngine(ws.engine || 'agy');
     const current = this.resolveWorkspaceModel(ws);
-    const baseModel = current.family || ws.model || this.configStore.config.defaultModel || 'gemini-3.8-flash';
+    const baseModel = current.family || ws.model || this.configStore.config.defaultModel || DEFAULT_AGY_MODEL;
     const resolved = resolveEffectiveModelAndLevel({
       model: baseModel,
-      modelLevel: level
+      modelLevel: level,
+      customFamilies: engineFamilies
     });
 
     ws.model = resolved.modelId || baseModel;
@@ -5135,7 +5194,8 @@ export class BotController {
       const nextLevel = VALID_MODEL_LEVELS.includes(ws.modelLevel) ? ws.modelLevel : 'high';
       const resolved = resolveEffectiveModelAndLevel({
         model: defaultForEng.family,
-        modelLevel: nextLevel
+        modelLevel: nextLevel,
+        customFamilies: available
       });
       ws.model = resolved.modelId || defaultForEng.family;
       ws.modelLevel = resolved.effort || nextLevel;
@@ -5161,23 +5221,23 @@ export class BotController {
       rawLevel = tokens.pop().toLowerCase();
     }
     const rawModel = tokens.join(' ').toLowerCase();
-    const suffixMatch = rawModel.match(/^(.*)-(low|medium|high)$/);
+    const suffixMatch = rawModel.match(/^(.*)-(low|medium|high|xhigh)$/);
     const baseCandidate = suffixMatch ? suffixMatch[1] : rawModel;
     const suffixLevel = suffixMatch ? suffixMatch[2] : '';
 
-    const matchedFam = GEMINI_MODEL_FAMILIES.find(
+    const activeFamilies = this.getAvailableModelsForEngine(ws.engine || 'agy');
+    const matchedFam = activeFamilies.find(
       (f) =>
         f.shortCode === rawModel ||
         f.family === rawModel ||
         f.family === baseCandidate ||
-        f.aliases.includes(rawModel) ||
-        f.aliases.includes(baseCandidate)
+        (Array.isArray(f.aliases) && (f.aliases.includes(rawModel) || f.aliases.includes(baseCandidate)))
     );
 
     if (!matchedFam) {
       await this.telegram.sendMessage({
         chatId,
-        text: `⚠️ Choose one of the supported models below (${GEMINI_MODEL_FAMILIES.map((f) => escapeHtml(f.label)).join(', ')}) and levels (<code>low</code> / <code>medium</code> / <code>high</code> / <code>xhigh</code>):`
+        text: `⚠️ Choose one of the supported models below (${activeFamilies.map((f) => escapeHtml(f.label)).join(', ')}) and levels (<code>low</code> / <code>medium</code> / <code>high</code> / <code>xhigh</code>):`
       });
       await this.sendWorkspaceRepoInfo(chatId, ws.id);
       return;
@@ -5187,7 +5247,8 @@ export class BotController {
       rawLevel || suffixLevel || (VALID_MODEL_LEVELS.includes(ws.modelLevel) ? ws.modelLevel : 'high');
     const resolved = resolveEffectiveModelAndLevel({
       model: matchedFam.family,
-      modelLevel: fallbackLevel
+      modelLevel: fallbackLevel,
+      customFamilies: activeFamilies
     });
 
     ws.model = resolved.modelId;
@@ -5198,7 +5259,7 @@ export class BotController {
       chatId,
       text:
         `✅ <b>Updated AI model for ${escapeHtml(wsLabel)}:</b>\n\n` +
-        `• Model: <code>${escapeHtml(ws.model || 'gemini-3.8-flash-high')}</code>\n` +
+        `• Model: <code>${escapeHtml(ws.model || `${DEFAULT_AGY_MODEL}-high`)}</code>\n` +
         `• Level: <code>${escapeHtml(ws.modelLevel || 'high')}</code>`
     });
     await this.sendWorkspaceRepoInfo(chatId, ws.id);
@@ -6013,7 +6074,7 @@ export class BotController {
         // Never pass global `--continue` when a workspace has no conversationId yet,
         // because `agy` CLI shares `default-cli-project` across workspaces.
         continueLatest: false,
-        model: effectiveModel.modelId || ws.model || 'gemini-3.8-flash-high',
+        model: effectiveModel.modelId || ws.model || `${DEFAULT_AGY_MODEL}-high`,
         modelLevel: effectiveModel.effort || ws.modelLevel || 'high',
         skipPermissions: Boolean(this.configStore.config.skipPermissions),
         extraDirs: ws.extraDirs || [],

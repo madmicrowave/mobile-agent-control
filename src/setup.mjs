@@ -14,9 +14,10 @@ import {
   slugifyWorkspaceId
 } from './config.mjs';
 import {
+  DEFAULT_AGY_MODEL,
   GEMINI_MODEL_FAMILIES,
   VALID_MODEL_LEVELS,
-  discoverGeminiModelFamilies,
+  discoverAgyModelCatalog,
   resolveEffectiveModelAndLevel
 } from './agy-runner.mjs';
 import { runGit } from './git-manager.mjs';
@@ -46,14 +47,14 @@ function parseYesNo(answer, defaultBool = true) {
 
 function parseModelSelection(
   answer,
-  fallbackModel = 'gemini-3.8-flash',
+  fallbackModel = DEFAULT_AGY_MODEL,
   families = GEMINI_MODEL_FAMILIES
 ) {
   const raw = String(answer || '').trim();
   if (!raw) return fallbackModel;
   const lower = raw.toLowerCase();
   if (['default', 'auto', 'none', '-'].includes(lower)) {
-    return 'gemini-3.8-flash';
+    return DEFAULT_AGY_MODEL;
   }
   if (/^\d+$/.test(raw)) {
     const idx = Number(raw) - 1;
@@ -61,7 +62,7 @@ function parseModelSelection(
       return families[idx].family;
     }
   }
-  const suffixMatch = lower.match(/^(.*)-(low|medium|high)$/);
+  const suffixMatch = lower.match(/^(.*)-(low|medium|high|xhigh)$/);
   const baseCandidate = suffixMatch ? suffixMatch[1] : lower;
   const matched = families.find(
     (fam) =>
@@ -74,22 +75,30 @@ function parseModelSelection(
   return matched ? matched.family : fallbackModel;
 }
 
-function parseModelLevelSelection(answer, fallbackLevel = 'high') {
+function parseModelLevelSelection(
+  answer,
+  fallbackLevel = 'high',
+  allowedLevels = VALID_MODEL_LEVELS
+) {
+  const levels = Array.isArray(allowedLevels) && allowedLevels.length > 0 ? allowedLevels : VALID_MODEL_LEVELS;
   const raw = String(answer || '').trim().toLowerCase();
-  if (!raw) return VALID_MODEL_LEVELS.includes(fallbackLevel) ? fallbackLevel : 'high';
-  if (['default', 'auto', 'none', '-'].includes(raw)) {
-    return 'high';
+  const normalized = ['extra high', 'extra-high', 'max'].includes(raw) ? 'xhigh' : raw;
+  const defaultLvl = levels.includes(fallbackLevel)
+    ? fallbackLevel
+    : (levels.includes('high') ? 'high' : levels[0]);
+  if (!normalized || ['default', 'auto', 'none', '-'].includes(normalized)) {
+    return defaultLvl;
   }
-  if (/^\d+$/.test(raw)) {
-    const idx = Number(raw) - 1;
-    if (idx >= 0 && idx < VALID_MODEL_LEVELS.length) {
-      return VALID_MODEL_LEVELS[idx];
+  if (/^\d+$/.test(normalized)) {
+    const idx = Number(normalized) - 1;
+    if (idx >= 0 && idx < levels.length) {
+      return levels[idx];
     }
   }
-  if (VALID_MODEL_LEVELS.includes(raw)) {
-    return raw;
+  if (levels.includes(normalized)) {
+    return normalized;
   }
-  return VALID_MODEL_LEVELS.includes(fallbackLevel) ? fallbackLevel : 'high';
+  return defaultLvl;
 }
 
 export function parseEnvironmentMode(answer, fallback = 'single') {
@@ -685,7 +694,8 @@ export async function runConfigureAiEnginesWizard({
   log = console.log,
   warn = console.warn,
   stepOffset = null,
-  showBanner = false
+  showBanner = false,
+  queryCliModels = false
 } = {}) {
   loadProjectDotEnv(PROJECT_ROOT);
 
@@ -723,22 +733,59 @@ export async function runConfigureAiEnginesWizard({
     cfg.agentEngine = 'aider';
   }
 
-  // 2. Default Model
-  const curModel = cfg.defaultModel || 'gemini-3.8-flash';
+  const discoveredCatalog = await discoverAgyModelCatalog(cfg.agyBin, {
+    queryCli: Boolean(queryCliModels),
+    fallbackCatalog: cfg.agyModels
+  });
+  const agyFamilies = discoveredCatalog.families;
+  if (discoveredCatalog.catalog.length > 0) {
+    cfg.agyModels = discoveredCatalog.catalog;
+  }
+
+  // 2. Default Model & Efforts
+  if ((cfg.agentEngine || 'agy') === 'agy' && agyFamilies.length > 0) {
+    log('\n  AI Models & Effort Levels:');
+    agyFamilies.forEach((fam, idx) => {
+      const tiers = (fam.tieredLevels || ['low', 'medium', 'high']).join('/');
+      log(`    ${idx + 1}) ${fam.family.padEnd(24)} — ${fam.label} [${tiers}]`);
+    });
+  }
+  const curModel = cfg.defaultModel || DEFAULT_AGY_MODEL;
   const modelAns = (
     await ask(`${p(1, 'Default Model')} [${curModel}]: `)
   ).trim();
   if (modelAns) {
-    cfg.defaultModel = modelAns;
+    cfg.defaultModel =
+      (cfg.agentEngine || 'agy') === 'agy'
+        ? parseModelSelection(modelAns, curModel, agyFamilies)
+        : modelAns;
   }
 
   // 3. Default Effort Level
+  const selectedFam = agyFamilies.find(
+    (f) => f.family === cfg.defaultModel || String(cfg.defaultModel || '').startsWith(`${f.family}-`)
+  );
+  const supportedLevels =
+    selectedFam?.tieredLevels?.length > 0 ? selectedFam.tieredLevels : VALID_MODEL_LEVELS;
   const curLevel = cfg.defaultModelLevel || 'high';
   const levelAns = (
-    await ask(`${p(2, 'Default Effort (low / medium / high / xhigh)')} [${curLevel}]: `)
+    await ask(`${p(2, `Default Effort (${supportedLevels.join(' / ')})`)} [${curLevel}]: `)
   ).trim().toLowerCase();
-  if (['low', 'medium', 'high', 'xhigh'].includes(levelAns)) {
-    cfg.defaultModelLevel = levelAns;
+  if (levelAns) {
+    cfg.defaultModelLevel = parseModelLevelSelection(levelAns, curLevel, supportedLevels);
+  }
+  if ((cfg.agentEngine || 'agy') === 'agy') {
+    const resolvedDefault = resolveEffectiveModelAndLevel({
+      model: cfg.defaultModel,
+      modelLevel: cfg.defaultModelLevel || 'high',
+      customFamilies: agyFamilies
+    });
+    if (resolvedDefault.modelId) {
+      cfg.defaultModel = resolvedDefault.modelId;
+    }
+    if (resolvedDefault.effort) {
+      cfg.defaultModelLevel = resolvedDefault.effort;
+    }
   }
 
   // 4. CLI Binaries
@@ -849,34 +896,46 @@ export async function runWorkspacesWizard({
   }
   const cfg = activeStore.config;
 
-  const geminiFamilies = await discoverGeminiModelFamilies(cfg.agyBin, {
-    queryCli: Boolean(queryCliModels)
+  const discoveredCatalog = await discoverAgyModelCatalog(cfg.agyBin, {
+    queryCli: Boolean(queryCliModels),
+    fallbackCatalog: cfg.agyModels
   });
+  const geminiFamilies = discoveredCatalog.families;
+  if (discoveredCatalog.catalog.length > 0) {
+    cfg.agyModels = discoveredCatalog.catalog;
+  }
 
   async function askWorkspaceGeminiModelAndLevel(existingWs = null) {
-    log('\n  AI Models:');
+    log('\n  AI Models & Effort Levels:');
     geminiFamilies.forEach((fam, idx) => {
-      log(`    ${idx + 1}) ${fam.family.padEnd(20)} — ${fam.label}`);
+      const tiers = (fam.tieredLevels || ['low', 'medium', 'high']).join('/');
+      log(`    ${idx + 1}) ${fam.family.padEnd(24)} — ${fam.label} [${tiers}]`);
     });
-    const fallbackModel = existingWs?.model || cfg.defaultModel || 'gemini-3.8-flash';
+    const fallbackModel = existingWs?.model || cfg.defaultModel || DEFAULT_AGY_MODEL;
     const rawModelAns = await ask(
       `  AI model (1-${geminiFamilies.length}) [${fallbackModel}]: `
     );
     const selectedModelInput = parseModelSelection(rawModelAns, fallbackModel, geminiFamilies);
+    const chosenFam = geminiFamilies.find(
+      (f) => f.family === selectedModelInput || String(selectedModelInput).startsWith(`${f.family}-`)
+    );
+    const allowedLevels =
+      chosenFam?.tieredLevels?.length > 0 ? chosenFam.tieredLevels : VALID_MODEL_LEVELS;
 
     const rawExistingLvl = String(existingWs?.modelLevel || cfg.defaultModelLevel || 'high').toLowerCase();
-    const fallbackLevel = VALID_MODEL_LEVELS.includes(rawExistingLvl) ? rawExistingLvl : 'high';
+    const fallbackLevel = allowedLevels.includes(rawExistingLvl) ? rawExistingLvl : 'high';
     const rawLevelAns = await ask(
-      `  Model level (${VALID_MODEL_LEVELS.join(' / ')}) [${fallbackLevel}]: `
+      `  Model level (${allowedLevels.join(' / ')}) [${fallbackLevel}]: `
     );
-    const selectedLevelInput = parseModelLevelSelection(rawLevelAns, fallbackLevel);
+    const selectedLevelInput = parseModelLevelSelection(rawLevelAns, fallbackLevel, allowedLevels);
 
     const resolvedAgent = resolveEffectiveModelAndLevel({
       model: selectedModelInput,
-      modelLevel: selectedLevelInput
+      modelLevel: selectedLevelInput,
+      customFamilies: geminiFamilies
     });
     return {
-      wsModel: resolvedAgent.modelId || selectedModelInput || 'gemini-3.8-flash-high',
+      wsModel: resolvedAgent.modelId || selectedModelInput || `${DEFAULT_AGY_MODEL}-high`,
       wsModelLevel: resolvedAgent.effort || selectedLevelInput || 'high',
       resolvedAgent
     };
@@ -900,8 +959,9 @@ export async function runWorkspacesWizard({
         const prodCount = (ws.prodJenkinsJobs || []).length;
         const envBadge = ws.environmentMode === 'multi' ? `multi (${prodCount} prod)` : 'single';
         const resolvedModel = resolveEffectiveModelAndLevel({
-          model: ws.model || cfg.defaultModel || 'gemini-3.8-flash',
-          modelLevel: ws.modelLevel || cfg.defaultModelLevel || 'high'
+          model: ws.model || cfg.defaultModel || DEFAULT_AGY_MODEL,
+          modelLevel: ws.modelLevel || cfg.defaultModelLevel || 'high',
+          customFamilies: geminiFamilies
         });
         log(
           `  ${i + 1}) ${ws.label || ws.id} (${ws.id}) — ${ws.path} [Model: ${resolvedModel.displayLabel}, Env: ${envBadge}] (${(ws.repos || []).length} repos, ${deployCount} deployable)`
@@ -1510,7 +1570,8 @@ export async function runSetupWizard({
       log,
       warn,
       stepOffset: 12,
-      showBanner: false
+      showBanner: false,
+      queryCliModels: Boolean(verifyTelegram)
     });
   }
 

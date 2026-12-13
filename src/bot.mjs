@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { loadProjectDotEnv } from './env-loader.mjs';
 import { ConfigStore } from './config.mjs';
-import { discoverGeminiModelFamilies } from './agy-runner.mjs';
+import { DEFAULT_AGY_MODEL } from './agy-runner.mjs';
 import { SERVICE_LABEL } from './service.mjs';
 import { TelegramApi } from './telegram-api.mjs';
 import { BotController } from './bot-controller.mjs';
@@ -347,7 +347,7 @@ export async function executeConsoleCommand(
       (cfg.workspaces || [])
         .map(
           (w, idx) =>
-            `    ${idx + 1}) ${w.label || w.id} (${w.id}) — ${w.path} [${w.model || 'gemini-3.8-flash-high'}:${w.modelLevel || 'high'}] [CI: ${w.ciProvider || 'none'}]`
+            `    ${idx + 1}) ${w.label || w.id} (${w.id}) — ${w.path} [${w.model || `${DEFAULT_AGY_MODEL}-high`}:${w.modelLevel || 'high'}] [CI: ${w.ciProvider || 'none'}]`
         )
         .join('\n') || '    (none configured)';
     const jenkinsOk = Boolean(cfg.jenkins?.username && cfg.jenkins?.apiToken);
@@ -431,9 +431,6 @@ export async function startBotRunner({
     await configStore.saveState().catch(() => {});
   }
 
-  // Best-effort refresh of available Gemini model families from `agy models`
-  discoverGeminiModelFamilies(configStore.config.agyBin, { queryCli: true }).catch(() => {});
-
   const telegram = new TelegramApi({
     token,
     baseUrl: configStore.config.telegramApiBaseUrl
@@ -448,6 +445,9 @@ export async function startBotRunner({
     ...(nowProvider ? { nowProvider } : {}),
     logger
   });
+
+  // Best-effort refresh & persistence of live AGY model + effort catalog in config.json
+  controller.refreshAgyModelsCatalog().catch(() => {});
 
   let botInfo;
   for (let attempt = 1; attempt <= 5; attempt++) {
