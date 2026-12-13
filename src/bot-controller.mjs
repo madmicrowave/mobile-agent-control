@@ -1156,6 +1156,10 @@ export class BotController {
 
       if (!nonPasswordMsg && text.length > 0 && this.configStore.verifyPassword(text)) {
         await this.telegram.deleteMessage(chatId, msg.message_id);
+        const authPromptMsgId = this.lastAuthPromptMessageIdByChat.get(chatKey);
+        if (authPromptMsgId) {
+          await this.telegram.deleteMessage(chatId, authPromptMsgId).catch(() => {});
+        }
         this.clearPasswordFailures(userId);
         this.configStore.unlockUser(userId, now);
         await this.configStore.saveState();

@@ -1340,8 +1340,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(savedCfgRaw.password, undefined);
 
     await controller.handleUpdate(makeUserMsg('/start'));
-    assert.match(mockTg.lastSent().text, /Session requires authentication/);
-    assert.match(mockTg.lastSent().text, /Mobile Agent Control \(MAC\)/);
+    const firstAuthPromptMsg = mockTg.lastSent();
+    assert.match(firstAuthPromptMsg.text, /Session requires authentication/);
+    assert.match(firstAuthPromptMsg.text, /Mobile Agent Control \(MAC\)/);
 
     const wrongUpd = makeUserMsg('wrong-pass');
     await controller.handleUpdate(wrongUpd);
@@ -1351,6 +1352,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const rightUpd = makeUserMsg('run-secret-1');
     await controller.handleUpdate(rightUpd);
     assert.ok(mockTg.deletedMessages.some((d) => d.messageId === rightUpd.message.message_id));
+    assert.ok(mockTg.deletedMessages.some((d) => d.messageId === firstAuthPromptMsg.message_id));
     assert.ok(mockTg.sentMessages.some((m) => /Session unlocked!/.test(m.text)));
     assert.match(mockTg.lastSent().text, /Select a Workspace/);
     assert.doesNotMatch(mockTg.lastSent().text, /\bIDE\b/);
@@ -1365,8 +1367,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     configStore.setRuntimePassword('run-secret-2');
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg('/ides'));
-    assert.match(mockTg.lastSent().text, /Session requires authentication/);
-    assert.match(mockTg.lastSent().text, /5\/5 attempts remaining/);
+    const reAuthPromptMsg = mockTg.lastSent();
+    assert.match(reAuthPromptMsg.text, /Session requires authentication/);
+    assert.match(reAuthPromptMsg.text, /5\/5 attempts remaining/);
 
     // Old run password must fail; new run password unlocks
     await controller.handleUpdate(makeUserMsg('run-secret-1'));
@@ -1374,6 +1377,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.match(mockTg.lastSentOrEdited().text, /4\/5/);
 
     await controller.handleUpdate(makeUserMsg('run-secret-2'));
+    assert.ok(mockTg.deletedMessages.some((d) => d.messageId === reAuthPromptMsg.message_id));
     const unlockedMsg = mockTg.sentMessages.find((m) => /Session unlocked!/.test(m.text));
     assert.ok(unlockedMsg);
     assert.deepEqual(unlockedMsg.reply_markup.keyboard, [
