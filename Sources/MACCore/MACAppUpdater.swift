@@ -40,6 +40,11 @@ public final class MACAppUpdater: NSObject, ObservableObject {
     )!
     public static let checkIntervalSeconds: TimeInterval = 3600
     public static let lastCheckDefaultsKey = "MACLastUpdateCheckTimestamp"
+    public static let manualBurstWindowSeconds: TimeInterval = 60
+    public static let manualMaxClicksPerMinute: Int = 4
+    public static let manualBlockDurationSeconds: TimeInterval = 3600
+    public static let manualClickTimestampsKey = "MACManualUpdateClickTimestamps"
+    public static let manualBlockedUntilKey = "MACManualUpdateBlockedUntilTimestamp"
 
     @Published public private(set) var state: MACAppUpdateState = .idle {
         didSet { onStateChanged?(state) }
@@ -174,6 +179,30 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         startUpdateCheck(isBackgroundLaunch: true, force: false)
     }
 
+    public func recordManualCheckAttempt(now: Date? = nil) -> Bool {
+        let currentNow = now ?? nowProvider()
+        let nowTs = currentNow.timeIntervalSince1970
+
+        let blockedUntil = userDefaults.double(forKey: Self.manualBlockedUntilKey)
+        if blockedUntil > nowTs {
+            return false
+        }
+
+        let cutoff = nowTs - Self.manualBurstWindowSeconds
+        let saved = (userDefaults.array(forKey: Self.manualClickTimestampsKey) as? [Double]) ?? []
+        var recent = saved.filter { $0 >= cutoff && $0 <= nowTs }
+
+        if recent.count >= Self.manualMaxClicksPerMinute {
+            userDefaults.set(nowTs + Self.manualBlockDurationSeconds, forKey: Self.manualBlockedUntilKey)
+            userDefaults.set([Double](), forKey: Self.manualClickTimestampsKey)
+            return false
+        }
+
+        recent.append(nowTs)
+        userDefaults.set(recent, forKey: Self.manualClickTimestampsKey)
+        return true
+    }
+
     public func checkForUpdatesFromMenu(force: Bool = false) {
         onShowUpdateWindow?()
         if case .downloading = state { return }
@@ -181,6 +210,10 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         if case .checking = state { return }
 
         let now = nowProvider()
+        if !recordManualCheckAttempt(now: now) {
+            state = .upToDate(version: currentVersion, checkedAt: lastCheckedAt ?? now, fromCache: true)
+            return
+        }
         if !force && !shouldPerformAutomaticCheck(now: now), let last = lastCheckedAt {
             state = .upToDate(version: currentVersion, checkedAt: last, fromCache: true)
             return
@@ -194,6 +227,12 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         if case .downloading = state { return }
         if case .installing = state { return }
         if case .checking = state { return }
+
+        let now = nowProvider()
+        if !recordManualCheckAttempt(now: now) {
+            state = .upToDate(version: currentVersion, checkedAt: lastCheckedAt ?? now, fromCache: true)
+            return
+        }
         startUpdateCheck(isBackgroundLaunch: false, force: true)
     }
 

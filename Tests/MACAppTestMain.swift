@@ -2760,6 +2760,34 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     fakeNow = fakeNow.addingTimeInterval(1801) // > 1 hour total
     expect(updaterReopened.shouldPerformAutomaticCheck() == true, "Allows check after 1 hour has elapsed")
 
+    // 2b. Manual click burst throttle (> 4 clicks in 1 minute -> block for 1 hour)
+    var burstNow = Date(timeIntervalSince1970: 1_700_010_000)
+    let burstUpdater = MACAppUpdater(
+        currentVersion: "3.3.1",
+        userDefaults: defaults,
+        nowProvider: { burstNow },
+        isHeadlessTestMode: false
+    )
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Manual click 1/4 allowed")
+    burstNow = burstNow.addingTimeInterval(5)
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Manual click 2/4 allowed")
+    burstNow = burstNow.addingTimeInterval(5)
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Manual click 3/4 allowed")
+    burstNow = burstNow.addingTimeInterval(5)
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Manual click 4/4 allowed")
+    burstNow = burstNow.addingTimeInterval(5)
+    expect(burstUpdater.recordManualCheckAttempt() == false, "Manual click 5 in 1 minute triggers 1-hour block")
+    burstUpdater.checkForUpdatesInline()
+    if case let .upToDate(ver, _, fromCache) = burstUpdater.state {
+        expect(ver == "3.3.1" && fromCache, "Blocked manual check shows up to date")
+    } else {
+        expect(false, "Expected .upToDate when manual update check is blocked")
+    }
+    burstNow = burstNow.addingTimeInterval(1800) // 30 minutes later: still blocked
+    expect(burstUpdater.recordManualCheckAttempt() == false, "Manual check remains blocked during 1-hour window")
+    burstNow = burstNow.addingTimeInterval(1801) // > 1 hour later: unblocked
+    expect(burstUpdater.recordManualCheckAttempt() == true, "Manual check unblocks after 1 hour")
+
     // 3. MACConfig.autoUpdateEnabled and preventSleepWhileRunning default to true and round-trip false
     let defaultCfg = MACConfig()
     expect(defaultCfg.autoUpdateEnabled == true, "autoUpdateEnabled defaults to true")
