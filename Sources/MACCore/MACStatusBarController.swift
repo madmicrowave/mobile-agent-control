@@ -708,7 +708,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
-            win.setContentSize(NSSize(width: 440, height: 540))
+            win.setContentSize(NSSize(width: 440, height: 560))
             win.level = .modalPanel
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
@@ -944,11 +944,14 @@ private struct MACAboutView: View {
                 .controlSize(.regular)
                 .fixedSize()
                 .focusEffectDisabled()
+            }
 
+            Divider()
+
+            VStack(spacing: 10) {
                 Text("Support us by checking out our other AI projects:")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.secondary)
-                    .padding(.top, 2)
 
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
@@ -1018,6 +1021,6 @@ private struct MACAboutView: View {
             }
         }
         .padding(22)
-        .frame(width: 440, height: 540)
+        .frame(width: 440, height: 560)
     }
 }
