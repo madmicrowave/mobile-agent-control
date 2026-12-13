@@ -94,6 +94,8 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         let previousVersion = userDefaults.string(forKey: Self.lastKnownVersionKey)
         if previousVersion != self.currentVersion {
             resetManualCheckThrottle()
+            self.lastCheckedAt = nil
+            userDefaults.removeObject(forKey: Self.lastCheckDefaultsKey)
             userDefaults.set(self.currentVersion, forKey: Self.lastKnownVersionKey)
         }
     }
