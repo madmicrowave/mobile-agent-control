@@ -70,7 +70,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             self?.openUpdateWindow()
         }
         self.appState.onCheckForUpdatesRequested = { [weak self] in
-            self?.appUpdater.checkForUpdatesFromMenu(force: false)
+            self?.appUpdater.checkForUpdatesFromMenu(force: true)
         }
         self.appUpdater.onBeforeRelaunchTerminate = { [weak self] in
             self?.appState.stopBotForAppTermination()
@@ -551,7 +551,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
     }
 
     @objc public func handleCheckForUpdatesClicked() {
-        appUpdater.checkForUpdatesFromMenu(force: false)
+        appUpdater.checkForUpdatesFromMenu(force: true)
     }
 
     @objc public func handleAboutClicked() {
