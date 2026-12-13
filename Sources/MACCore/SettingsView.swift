@@ -1702,7 +1702,7 @@ private struct GeneralTabView: View {
                     Image(systemName: "timer")
                         .foregroundColor(.secondary)
                         .font(.system(size: 13))
-                    Text("Agent Timeout")
+                    Text("Timeout")
                         .font(.system(size: 12.5, weight: .semibold))
                 }
                 Text("Maximum execution time per AI agent turn in minutes (default 45 minutes, minimum 5 minutes, 0 = unlimited).")
