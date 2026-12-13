@@ -651,7 +651,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
             win.setContentSize(NSSize(width: 420, height: 350))
-            win.level = .modalPanel
+            win.level = .floating
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
             win.delegate = self
@@ -703,13 +703,13 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             )
             let hosting = NSHostingController(rootView: aboutView)
             let win = NSWindow(contentViewController: hosting)
-            win.title = "About MAC — \(Self.domonkFactoryName)"
+            win.title = "About AI MAC — \(Self.domonkFactoryName)"
             win.styleMask = [.titled]
             win.standardWindowButton(.closeButton)?.isHidden = true
             win.standardWindowButton(.miniaturizeButton)?.isHidden = true
             win.standardWindowButton(.zoomButton)?.isHidden = true
             win.setContentSize(NSSize(width: 460, height: 575))
-            win.level = .modalPanel
+            win.level = .normal
             win.hidesOnDeactivate = false
             win.isReleasedWhenClosed = false
             win.delegate = self
@@ -949,7 +949,7 @@ private struct MACAboutView: View {
             Divider()
 
             VStack(spacing: 10) {
-                Text("Support us by checking out our other AI projects")
+                Text("Support us by checking out our other projects")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundColor(.primary)
 
