@@ -294,6 +294,14 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         restartMenuItem.target = self
         menu.addItem(restartMenuItem)
 
+        checkForUpdatesMenuItem = NSMenuItem(
+            title: "Check for Updates...",
+            action: #selector(handleCheckForUpdatesClicked),
+            keyEquivalent: ""
+        )
+        checkForUpdatesMenuItem.target = self
+        menu.addItem(checkForUpdatesMenuItem)
+
         menu.addItem(.separator())
 
         launchAtLoginMenuItem = NSMenuItem(
@@ -303,14 +311,6 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         )
         launchAtLoginMenuItem.target = self
         menu.addItem(launchAtLoginMenuItem)
-
-        checkForUpdatesMenuItem = NSMenuItem(
-            title: "Check for Updates...",
-            action: #selector(handleCheckForUpdatesClicked),
-            keyEquivalent: ""
-        )
-        checkForUpdatesMenuItem.target = self
-        menu.addItem(checkForUpdatesMenuItem)
 
         aboutMenuItem = NSMenuItem(title: "About", action: #selector(handleAboutClicked), keyEquivalent: "")
         aboutMenuItem.target = self

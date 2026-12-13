@@ -360,7 +360,7 @@ private func testMenuBarControllerAndBotLifecycle() throws {
         expect(stopIdx == startIdx + 1, "Start... and Stop must be grouped together, got \(menuLayout)")
         expect(menuLayout[stopIdx + 1] == "---", "Separator must immediately follow Start.../Stop block, got \(menuLayout)")
         expect(restartIdx == stopIdx + 2, "Restart... must follow the separator after Start.../Stop, got \(menuLayout)")
-        expect(menuLayout[restartIdx + 1] == "---" && launchIdx == restartIdx + 2, "Restart... must be isolated in its own separator block before Launch at Startup, got \(menuLayout)")
+        expect(menuLayout[restartIdx + 1] == "Check for Updates..." && menuLayout[restartIdx + 2] == "---" && launchIdx == restartIdx + 3, "Check for Updates... must immediately follow Restart... before the separator and Launch at Startup, got \(menuLayout)")
     } else {
         expect(false, "Expected Start..., Stop, Restart..., and Launch at Startup in status menu: \(menuLayout)")
     }
@@ -2773,12 +2773,12 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     let reloadedCfg = store.load()
     expect(reloadedCfg.autoUpdateEnabled == false, "autoUpdateEnabled=false persists across save/load")
 
-    // 4. Menu bar has Check for Updates... right after Launch at Startup and About has Terms & Policy
+    // 4. Menu bar has Check for Updates... right after Restart... and About has Terms & Policy
     let appState = MACAppState(dataDir: tmpDir)
     let bar = MACStatusBarController(appState: appState, isHeadlessTestMode: true)
-    let launchIdx = bar.menu.index(of: bar.launchAtLoginMenuItem)
+    let restartIdx = bar.menu.index(of: bar.restartMenuItem)
     let updateIdx = bar.menu.index(of: bar.checkForUpdatesMenuItem)
-    expect(launchIdx >= 0 && updateIdx == launchIdx + 1, "Check for Updates... is placed right after Launch at Startup")
+    expect(restartIdx >= 0 && updateIdx == restartIdx + 1, "Check for Updates... is placed right after Restart...")
     bar.openUpdateWindow()
     expect(bar.updateWindow != nil, "openUpdateWindow creates updateWindow")
     bar.openAbout()
