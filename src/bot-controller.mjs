@@ -552,26 +552,11 @@ export class BotController {
     const names = (Array.isArray(repoNames) ? repoNames : [])
       .map((n) => String(n || '').trim())
       .filter(Boolean);
-    if (names.length === 1) {
-      return `local ${names[0]} command`;
-    }
-    if (names.length > 1) {
-      return `local ${names.join(', ')} commands`;
-    }
-    return 'local command';
+    return names.length > 1 ? 'CLI commands' : 'CLI command';
   }
 
   formatLocalRepoCommandPhraseHtml(repoNames = []) {
-    const names = (Array.isArray(repoNames) ? repoNames : [])
-      .map((n) => String(n || '').trim())
-      .filter(Boolean);
-    if (names.length === 1) {
-      return `local <b>${escapeHtml(names[0])}</b> command`;
-    }
-    if (names.length > 1) {
-      return `local <b>${escapeHtml(names.join(', '))}</b> commands`;
-    }
-    return 'local command';
+    return this.formatLocalRepoCommandPhrase(repoNames);
   }
 
   isRunningLocalCommandState(st) {
@@ -8246,7 +8231,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+            `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -8261,7 +8246,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+          `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
@@ -8658,7 +8643,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+            `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -8672,7 +8657,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+          `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
@@ -9196,7 +9181,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+            `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -9210,7 +9195,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+          `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
@@ -9506,7 +9491,7 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+            `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
             `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
@@ -9517,7 +9502,7 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
+          `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
           `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
@@ -9882,7 +9867,7 @@ export class BotController {
           const sent = await this.telegram.sendMessage({
             chatId,
             text:
-              `${prefix}❌ <b>${isProdFail ? 'Production local' : 'Local'} ${escapeHtml(fc.repoName || '')} command failed</b>\n` +
+              `${prefix}❌ <b>${isProdFail ? 'Production CLI' : 'CLI'} command failed</b>${fc.repoName ? ` (<code>${escapeHtml(fc.repoName)}</code>)` : ''}\n` +
               `<code>${escapeHtml(fc.command || '')}</code>\n\n` +
               `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>` +
               (isProdFail ? `\n\n<b>Retry production deploy, skip prod, or revert commit?</b>` : ''),

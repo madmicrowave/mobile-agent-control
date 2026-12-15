@@ -479,9 +479,9 @@ public enum MACWorkspaceTimelineReader {
             let localCmdNames = matchedRepos
                 .filter { !$0.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 .map(\.name)
-            let localCmdTitle = localCmdNames.count == 1
-                ? "Run local \(localCmdNames[0]) command?"
-                : "Run local \(localCmdNames.joined(separator: ", ")) commands?"
+            let localCmdTitle = localCmdNames.count > 1
+                ? "Run CLI commands?"
+                : "Run CLI command?"
 
             var actions: [MACTimelineTurnAction] = [
                 MACTimelineTurnAction(
@@ -489,7 +489,7 @@ public enum MACWorkspaceTimelineReader {
                     title: isLocalCmdChoice ? "Run Command" : "Run Jenkins",
                     systemImage: "play.circle.fill",
                     style: .primary,
-                    helpText: isLocalCmdChoice ? "Run local repository command" : "Trigger Jenkins / staging deployment"
+                    helpText: isLocalCmdChoice ? "Run CLI command" : "Trigger Jenkins / staging deployment"
                 )
             ]
             if hasMultipleJobs {
@@ -506,7 +506,7 @@ public enum MACWorkspaceTimelineReader {
                 title: "Cancel",
                 systemImage: "forward.end.fill",
                 style: .secondary,
-                helpText: isLocalCmdChoice ? "Skip local command" : "Skip Jenkins deployment"
+                helpText: isLocalCmdChoice ? "Skip CLI command" : "Skip Jenkins deployment"
             ))
             return (phase, isLocalCmdChoice ? localCmdTitle : "Awaiting Jenkins", actions)
 
@@ -542,14 +542,7 @@ public enum MACWorkspaceTimelineReader {
             if let rj = wsObj["runningJenkins"] as? [String: Any],
                (rj["isLocalCommandOnly"] as? Bool == true || (rj["currentStep"] as? String) == "local_command") {
                 let names = (rj["commandRepoNames"] as? [String] ?? []).filter { !$0.isEmpty }
-                let label: String
-                if names.count == 1 {
-                    label = "Running local \(names[0]) command..."
-                } else if names.count > 1 {
-                    label = "Running local \(names.joined(separator: ", ")) commands..."
-                } else {
-                    label = "Running local command..."
-                }
+                let label = names.count > 1 ? "Running CLI commands..." : "Running CLI command..."
                 return (phase, label, [])
             }
             return (phase, "Deploying...", [])
@@ -558,14 +551,7 @@ public enum MACWorkspaceTimelineReader {
             if let rj = wsObj["runningJenkins"] as? [String: Any],
                (rj["isLocalCommandOnly"] as? Bool == true || (rj["currentStep"] as? String) == "local_command") {
                 let names = (rj["commandRepoNames"] as? [String] ?? []).filter { !$0.isEmpty }
-                let label: String
-                if names.count == 1 {
-                    label = "Running local \(names[0]) command..."
-                } else if names.count > 1 {
-                    label = "Running local \(names.joined(separator: ", ")) commands..."
-                } else {
-                    label = "Running local command..."
-                }
+                let label = names.count > 1 ? "Running CLI commands..." : "Running CLI command..."
                 return (phase, label, [])
             }
             return (phase, "Deploying Prod...", [])

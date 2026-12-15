@@ -4239,7 +4239,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.ok(prodContent.includes(gateRepo.path));
       assert.ok(
         mockTg.sentMessages.some((m) =>
-          /Production (local payments_gate command finished|.*Deploy Succeeded)!/i.test(m.text)
+          /Production (CLI command finished|.*Deploy Succeeded)!/i.test(m.text)
         )
       );
       assert.ok(mockTg.sentMessages.some((m) => /CLI Commands<\/b>/.test(m.text)));
@@ -4326,7 +4326,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       // Must NOT say "No Jenkins job is mapped" — must prompt to run staging command (with option to also run workspace Jenkins jobs!)
       assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
       const jnkPrompt = mockTg.lastSent();
-      assert.match(jnkPrompt.text, /Run local payments_backoffice command\?/);
+      assert.match(jnkPrompt.text, /Run CLI command\?/);
       const jnkCbs = jnkPrompt.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
       assert.ok(jnkCbs.includes('jnk:yes:payments'));
       assert.ok(jnkCbs.includes('jnk:all:payments'), 'Expected option to run CLI command + all workspace Jenkins jobs');
@@ -4457,7 +4457,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       mockTg.clearSent();
       await controller.handleUpdate(makeCallback('cmt:yes:payments'));
       assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
-      assert.match(mockTg.lastSent().text, /⚙️ <b>Run local jenkins command\?<\/b>/);
+      assert.match(mockTg.lastSent().text, /⚙️ <b>Run CLI command\?<\/b>/);
 
       // Pause command execution briefly so we can verify in-progress workspace status wording
       const origExec = controller.executeRepoCliCommand.bind(controller);
@@ -4474,17 +4474,21 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         mockTg.clearSent();
         await controller.handleUpdate(makeCallback('jnk:yes:payments'));
 
-        // Progress message must say "Running local jenkins command…"
+        // Progress message must say "Running CLI command…" (not "local jenkins command")
         assert.ok(
-          mockTg.sentMessages.some((m) => /⚙️ <b>Running local jenkins command…<\/b>/.test(m.text)),
-          'Start message must say Running local jenkins command…'
+          mockTg.sentMessages.some((m) => /⚙️ <b>Running CLI command…<\/b>/.test(m.text)),
+          'Start message must say Running CLI command…'
+        );
+        assert.ok(
+          mockTg.sentMessages.every((m) => !/Running local jenkins command/i.test(m.text)),
+          'Start message must NOT call it a jenkins command'
         );
 
         // Selecting workspace while running must NOT say "Jenkins deployment is currently running"
         mockTg.clearSent();
         await controller.handleUpdate(makeCallback('ide:sel:payments'));
         const statusMsg = mockTg.lastSent().text;
-        assert.match(statusMsg, /⏳ Running local <b>jenkins<\/b> command for <b>/);
+        assert.match(statusMsg, /⏳ Running CLI command for <b>/);
         assert.doesNotMatch(statusMsg, /Jenkins deployment is currently running/);
       } finally {
         controller.executeRepoCliCommand = origExec;
@@ -4495,7 +4499,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
       // Command must have executed in realJenkinsRoot (`bash deploy.sh` works and outputs realJenkinsRoot)
       const doneTexts = mockTg.sentMessages.map((m) => m.text).join('\n');
-      assert.match(doneTexts, /✅ <b>Local jenkins command finished!<\/b>/);
+      assert.match(doneTexts, /✅ <b>CLI command finished!<\/b>/);
       assert.ok(
         doneTexts.includes(`<pre><code>${realJenkinsRoot}</code></pre>`),
         `Expected pwd output in <pre><code> to equal repo root ${realJenkinsRoot}, got:\n${doneTexts}`
