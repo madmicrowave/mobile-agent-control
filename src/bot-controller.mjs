@@ -13,6 +13,8 @@ import {
   snapshotWorkspaceRepos,
   detectRepoChangesSinceSnapshot,
   validateGitBranchName,
+  checkWorkspaceBranchAcrossRepos,
+  ensureWorkspaceReposOnConfiguredBranch,
   buildAutoCommitMessage,
   pushRepoCommit,
   commitAndPushRepoChanges,
@@ -309,6 +311,15 @@ export class BotController {
     /** @type {Map<string, { messageId: number, userId: string | number }>} */
     this.lastSettingsMenuByChat = new Map();
 
+    /** @type {Map<string, string>} */
+    this.settingsBackTargetByChatWs = new Map();
+
+    /** @type {Map<string, { type: 'BRANCH' | 'HISTORY', wsId: string, userId: string | number, messageId: number | null }>} */
+    this.pendingSettingsInputByChat = new Map();
+
+    /** @type {Map<string, { pendingBranch?: string, quickBranches?: string[], suggestions?: string[], checkResult?: object }>} */
+    this.cachedBranchCandidatesByChatWs = new Map();
+
     /** @type {Map<string, Promise<unknown>>} */
     this.menuDispatchLocks = new Map();
 
@@ -393,8 +404,26 @@ export class BotController {
     return String(ws.label || ws.id || 'Workspace').trim();
   }
 
-  getConfiguredHistoryCount() {
+  getConfiguredHistoryCount(ws = null) {
+    if (ws && ws.historyCount != null) {
+      const parsed = Number(ws.historyCount);
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        return Math.max(1, Math.min(50, Math.round(parsed)));
+      }
+    }
     return Math.max(1, Math.min(50, Number(this.configStore.config.defaultHistoryCount) || 6));
+  }
+
+  getWorkspaceBranchLabel(ws) {
+    if (!ws) return 'master';
+    const explicit = String(ws.branch || '').trim();
+    if (explicit) return explicit;
+    const repoBranches = [
+      ...new Set((ws.repos || []).map((r) => String(r.branch || '').trim()).filter(Boolean))
+    ];
+    if (repoBranches.length === 1) return repoBranches[0];
+    if (repoBranches.length > 1) return `${repoBranches[0]} (+${repoBranches.length - 1})`;
+    return 'master';
   }
 
   resolveWorkspaceModel(ws) {
@@ -1275,6 +1304,7 @@ export class BotController {
 
     const sess = this.configStore.getUserSession(userId);
     this.lastWorkspaceDetailByChat.delete(chatId);
+    const chatKeyStr = String(chatId);
 
     // ── Global Commands & Reply Keyboard Shortcuts ───────────────────────────
     if (
@@ -1286,12 +1316,14 @@ export class BotController {
       text === LEGACY_REPLY_BTN_SWITCH_IDE ||
       text === 'Workspace'
     ) {
+      this.pendingSettingsInputByChat.delete(chatKeyStr);
       await this.sendIdeSelectorMenu(chatId, userId);
       return;
     }
 
     if (text === '/lock') {
       const chatKey = String(chatId);
+      this.pendingSettingsInputByChat.delete(chatKeyStr);
       this.configStore.lockUser(userId);
       this.lastWorkspaceMenuByChat.delete(chatId);
       this.lastSettingsMenuByChat.delete(chatId);
@@ -1357,6 +1389,7 @@ export class BotController {
       text === REPLY_BTN_SETTINGS ||
       text === LEGACY_REPLY_BTN_SETTINGS
     ) {
+      this.pendingSettingsInputByChat.delete(chatKeyStr);
       await this.sendSettingsAndRegisterMenu(chatId, userId);
       return;
     }
@@ -1431,12 +1464,40 @@ export class BotController {
     }
 
     if (text === '/stop') {
+      this.pendingSettingsInputByChat.delete(chatKeyStr);
       if (!sess.selectedWorkspaceId || !this.getWorkspace(sess.selectedWorkspaceId)) {
         await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first:</b>');
         return;
       }
       await this.#stopAgentForWorkspace(chatId, sess.selectedWorkspaceId, msg.message_id);
       return;
+    }
+
+    // ── Pending Project Settings Input (Branch / Message History) ───────────
+    const pendingSettings = this.pendingSettingsInputByChat.get(chatKeyStr);
+    if (pendingSettings && text) {
+      const targetWs = this.getWorkspace(pendingSettings.wsId);
+      if (!targetWs) {
+        this.pendingSettingsInputByChat.delete(chatKeyStr);
+      } else if (pendingSettings.type === 'BRANCH') {
+        await this.handleProjectBranchSubmitted(
+          chatId,
+          userId,
+          targetWs,
+          text,
+          pendingSettings.messageId
+        );
+        return;
+      } else if (pendingSettings.type === 'HISTORY') {
+        await this.handleProjectHistorySubmitted(
+          chatId,
+          userId,
+          targetWs,
+          text,
+          pendingSettings.messageId
+        );
+        return;
+      }
     }
 
     // ── Ensure a Workspace is selected ───────────────────────────────────────
@@ -3636,7 +3697,114 @@ export class BotController {
 
       if (data.startsWith('ide:cfg:')) {
         const wsId = data.slice('ide:cfg:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        this.settingsBackTargetByChatWs.set(`${chatId}:${wsId}`, 'cfg:menu');
         await this.sendWorkspaceEngineSelect(chatId, wsId, messageId);
+        return;
+      }
+
+      if (data.startsWith('cfg:ws:')) {
+        const wsId = data.slice('cfg:ws:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        await this.sendProjectSettingsMenu(chatId, wsId, messageId);
+        return;
+      }
+
+      if (data.startsWith('cfg:mdl:')) {
+        const wsId = data.slice('cfg:mdl:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        this.settingsBackTargetByChatWs.set(`${chatId}:${wsId}`, `cfg:ws:${wsId}`);
+        await this.sendWorkspaceEngineSelect(chatId, wsId, messageId);
+        return;
+      }
+
+      if (data.startsWith('cfg:histset:')) {
+        const parts = data.split(':');
+        const wsId = parts[2];
+        const nextCount = Number(parts[3]);
+        const ws = this.getWorkspace(wsId);
+        if (ws && Number.isFinite(nextCount) && nextCount >= 1) {
+          ws.historyCount = Math.max(1, Math.min(50, Math.round(nextCount)));
+          await this.configStore.saveConfig();
+        }
+        await this.sendProjectHistoryMenu(chatId, wsId, userId, messageId);
+        return;
+      }
+
+      if (data.startsWith('cfg:histview:')) {
+        const wsId = data.slice('cfg:histview:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        await this.sendLatestMessagesForWorkspace(chatId, wsId);
+        await this.sendProjectSettingsMenu(chatId, wsId);
+        return;
+      }
+
+      if (data.startsWith('cfg:hist:')) {
+        const wsId = data.slice('cfg:hist:'.length);
+        await this.sendProjectHistoryMenu(chatId, wsId, userId, messageId);
+        return;
+      }
+
+      if (data.startsWith('cfg:brpick:')) {
+        const parts = data.split(':');
+        const wsId = parts[2];
+        const idx = Number(parts[3]);
+        const cached = this.cachedBranchCandidatesByChatWs.get(`${chatId}:${wsId}`);
+        const picked = cached?.quickBranches?.[idx];
+        const ws = this.getWorkspace(wsId);
+        if (ws && picked) {
+          await this.handleProjectBranchSubmitted(chatId, userId, ws, picked, messageId);
+        }
+        return;
+      }
+
+      if (data.startsWith('cfg:brfix:')) {
+        const parts = data.split(':');
+        const wsId = parts[2];
+        const idx = Number(parts[3]);
+        const cached = this.cachedBranchCandidatesByChatWs.get(`${chatId}:${wsId}`);
+        const fixed = cached?.suggestions?.[idx];
+        const ws = this.getWorkspace(wsId);
+        if (ws && fixed) {
+          await this.handleProjectBranchSubmitted(chatId, userId, ws, fixed, messageId);
+        }
+        return;
+      }
+
+      if (data.startsWith('cfg:brforce:')) {
+        const wsId = data.slice('cfg:brforce:'.length);
+        const ws = this.getWorkspace(wsId);
+        const cached = this.cachedBranchCandidatesByChatWs.get(`${chatId}:${wsId}`);
+        const pendingBranch = cached?.pendingBranch;
+        if (ws && pendingBranch) {
+          await this.applyWorkspaceBranchSelection(
+            chatId,
+            userId,
+            ws,
+            pendingBranch,
+            cached.checkResult || null,
+            messageId
+          );
+        }
+        return;
+      }
+
+      if (data.startsWith('cfg:br:')) {
+        const wsId = data.slice('cfg:br:'.length);
+        await this.sendProjectBranchPrompt(chatId, wsId, userId, messageId);
+        return;
+      }
+
+      if (data.startsWith('cfg:chat:')) {
+        const wsId = data.slice('cfg:chat:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        sess.lastSettingsMenuMessageId = null;
+        sess.lastSettingsMenuChatId = null;
+        this.lastSettingsMenuByChat.delete(chatId);
+        if (messageId) {
+          await this.telegram.deleteMessage(chatId, messageId).catch(() => {});
+        }
+        await this.handleSelectIde(chatId, userId, wsId, null);
         return;
       }
 
@@ -4478,6 +4646,7 @@ export class BotController {
       }
 
       if (data === 'cfg:menu') {
+        this.pendingSettingsInputByChat.delete(String(chatId));
         await this.sendSettingsAndRegisterMenu(chatId, userId, messageId);
         return;
       }
@@ -4580,7 +4749,8 @@ export class BotController {
   async sendSettingsAndRegisterMenu(chatId, userId, editMessageId = null) {
     return this.runWithMenuLock(chatId, async () => {
       const sess = this.configStore.getUserSession(userId);
-    this.lastWorkspaceDetailByChat.delete(chatId);
+      this.pendingSettingsInputByChat.delete(String(chatId));
+      this.lastWorkspaceDetailByChat.delete(chatId);
 
       // Clean up any existing Workspace menu when switching to Settings
       const prevWorkspaceMessageId =
@@ -4614,40 +4784,26 @@ export class BotController {
         }
       }
 
-      const ws = sess.selectedWorkspaceId ? this.getWorkspace(sess.selectedWorkspaceId) : null;
       const allWorkspaces = this.configStore.config.workspaces || [];
 
       const rows = [];
 
-      // Dedicated AI Model configuration button for EACH configured Workspace
+      // Dedicated project settings button for each configured Workspace
       for (const item of allWorkspaces) {
-        const mInfo = this.resolveWorkspaceModel(item);
-        const activeBadge = ws && ws.id === item.id ? ' •' : '';
         const itemLabel = this.getWorkspaceLabel(item);
         rows.push([
           {
-            text: `🧠 ${itemLabel}${activeBadge}: ${mInfo.displayLabel}`,
-            callback_data: `ide:cfg:${item.id}`
+            text: `🛠️ ${itemLabel}`,
+            callback_data: `cfg:ws:${item.id}`
           }
         ]);
       }
       rows.push([{ text: '« Back', callback_data: 'ide:menu' }]);
 
-      const ideModelsSummary =
-        allWorkspaces.length > 0
-          ? allWorkspaces
-              .map((item) => {
-                const mInfo = this.resolveWorkspaceModel(item);
-                const activeTag = ws && ws.id === item.id ? ' <i>(active)</i>' : '';
-                const itemLabel = this.getWorkspaceLabel(item);
-                return `  • <code>${escapeHtml(itemLabel)}</code> → <code>${escapeHtml(mInfo.displayLabel)}</code>${activeTag}`;
-              })
-              .join('\n')
-          : '  <i>(No Workspaces configured — open <b>MAC → Settings</b> in your macOS menu bar)</i>';
-
       const text =
-        `⚙️ <b>AI Model Settings:</b>\n\n` +
-        `Select a Workspace below to change its AI model:\n\n${ideModelsSummary}`;
+        allWorkspaces.length > 0
+          ? `⚙️ <b>Settings:</b>\n\nChoose a project:`
+          : `⚙️ <b>Settings:</b>\n\n<i>(No Workspaces configured — open <b>MAC → Settings</b> in your macOS menu bar)</i>`;
       const replyMarkup = { inline_keyboard: rows };
 
       if (editMessageId) {
@@ -5006,35 +5162,328 @@ export class BotController {
       `<b>Step 1 of 2: Select AI Engine:</b>\n\n` +
       `Choose an engine for this workspace:`;
 
+    const backCallback = this.settingsBackTargetByChatWs.get(`${chatId}:${ws.id}`) || 'cfg:menu';
+    const isFromProjectSettings = backCallback.startsWith('cfg:ws:');
     const replyMarkup = {
       inline_keyboard: [
         ...engineButtons,
+        ...(isFromProjectSettings
+          ? []
+          : [
+              [
+                { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
+                { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
+              ]
+            ]),
+        [{ text: '« Back', callback_data: backCallback }]
+      ]
+    };
+
+    await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+  }
+
+  async editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId = null, userId = null) {
+    let result = null;
+    if (editMessageId) {
+      try {
+        await this.telegram.editMessageText({
+          chatId,
+          messageId: editMessageId,
+          text,
+          replyMarkup
+        });
+        result = { message_id: editMessageId };
+      } catch {
+        // Fallback to sendMessage if edit fails
+      }
+    }
+    if (!result) {
+      result = await this.telegram.sendMessage({
+        chatId,
+        text,
+        replyMarkup
+      });
+    }
+    if (result?.message_id) {
+      const existingMeta = this.lastSettingsMenuByChat.get(chatId);
+      const resolvedUserId = userId ?? existingMeta?.userId;
+      if (resolvedUserId != null) {
+        const sess = this.configStore.getUserSession(resolvedUserId);
+        sess.lastSettingsMenuMessageId = result.message_id;
+        sess.lastSettingsMenuChatId = chatId;
+        this.lastSettingsMenuByChat.set(chatId, {
+          messageId: result.message_id,
+          userId: resolvedUserId
+        });
+      }
+    }
+    return result;
+  }
+
+  async sendProjectSettingsMenu(chatId, wsId, editMessageId = null) {
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const ws = this.getWorkspace(wsId);
+    if (!ws) return;
+
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const engineLabel = this.getEngineLabel(ws.engine || 'agy');
+    const modelInfo = this.resolveWorkspaceModel(ws);
+    const historyCount = this.getConfiguredHistoryCount(ws);
+    const branchLabel = this.getWorkspaceBranchLabel(ws);
+
+    const text =
+      `🛠️ <b>${escapeHtml(wsLabel)} — Settings</b>\n\n` +
+      `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
+      `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.displayLabel)}</code>\n` +
+      `• <b>Message History:</b> <code>${historyCount} message(s)</code>\n` +
+      `• <b>Branch:</b> <code>${escapeHtml(branchLabel)}</code>`;
+
+    const replyMarkup = {
+      inline_keyboard: [
         [
-          { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
-          { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
+          { text: '🧠 AI Model', callback_data: `cfg:mdl:${ws.id}` },
+          { text: '📜 Message History', callback_data: `cfg:hist:${ws.id}` }
+        ],
+        [
+          { text: '🌿 Branch', callback_data: `cfg:br:${ws.id}` },
+          { text: '💬 Go to Chat', callback_data: `cfg:chat:${ws.id}` }
         ],
         [{ text: '« Back', callback_data: 'cfg:menu' }]
       ]
     };
 
-    if (editMessageId) {
-      await this.telegram
-        .editMessageText({
-          chatId,
-          messageId: editMessageId,
-          text,
-          replyMarkup
-        })
-        .catch(async () => {
-          await this.telegram.sendMessage({ chatId, text, replyMarkup });
-        });
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    if (sent?.message_id) {
+      this.lastSettingsMenuByChat.set(chatId, {
+        messageId: sent.message_id,
+        userId: this.lastSettingsMenuByChat.get(chatId)?.userId || chatId
+      });
+    }
+  }
+
+  async sendProjectHistoryMenu(chatId, wsId, userId, editMessageId = null) {
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const ws = this.getWorkspace(wsId);
+    if (!ws) return;
+
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const currentCount = this.getConfiguredHistoryCount(ws);
+    const presets = [2, 5, 10, 15, 20, 30];
+    const presetRows = [presets.slice(0, 3), presets.slice(3, 6)].map((group) =>
+      group.map((n) => ({
+        text: `${currentCount === n ? '✅ ' : ''}${n}`,
+        callback_data: `cfg:histset:${ws.id}:${n}`
+      }))
+    );
+
+    const text =
+      `📜 <b>Message History — ${escapeHtml(wsLabel)}</b>\n\n` +
+      `• <b>Current Limit:</b> <code>${currentCount} message(s)</code>\n\n` +
+      `Choose a preset or reply with a number (<code>1–50</code>):`;
+
+    const replyMarkup = {
+      inline_keyboard: [
+        ...presetRows,
+        [{ text: '📜 View Last Messages', callback_data: `cfg:histview:${ws.id}` }],
+        [{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]
+      ]
+    };
+
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    this.pendingSettingsInputByChat.set(String(chatId), {
+      type: 'HISTORY',
+      wsId: ws.id,
+      userId,
+      messageId: sent?.message_id || editMessageId || null
+    });
+  }
+
+  async handleProjectHistorySubmitted(chatId, userId, ws, rawInput, promptMessageId = null) {
+    const num = Number(String(rawInput || '').trim());
+    if (!Number.isInteger(num) || num < 1 || num > 50) {
+      await this.telegram.sendMessage({
+        chatId,
+        text: `⚠️ Enter a whole number between <code>1</code> and <code>50</code> for message history.`,
+        replyMarkup: {
+          inline_keyboard: [[{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]]
+        }
+      });
       return;
     }
 
-    await this.telegram.sendMessage({
-      chatId,
-      text,
-      replyMarkup
+    ws.historyCount = num;
+    await this.configStore.saveConfig();
+    this.pendingSettingsInputByChat.delete(String(chatId));
+    if (promptMessageId) {
+      await this.telegram.deleteMessage(chatId, promptMessageId).catch(() => {});
+    }
+    await this.sendProjectHistoryMenu(chatId, ws.id, userId, null);
+  }
+
+  async sendProjectBranchPrompt(chatId, wsId, userId, editMessageId = null) {
+    await this.configStore.reloadConfigIfChanged().catch(() => {});
+    const ws = this.getWorkspace(wsId);
+    if (!ws) return;
+
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const branchLabel = this.getWorkspaceBranchLabel(ws);
+    const check = await checkWorkspaceBranchAcrossRepos(ws, '');
+    const quickBranches = check.allBranches.slice(0, 4);
+    this.cachedBranchCandidatesByChatWs.set(`${chatId}:${ws.id}`, {
+      quickBranches,
+      suggestions: [],
+      checkResult: check
+    });
+
+    const quickRows = [];
+    for (let i = 0; i < quickBranches.length; i += 2) {
+      quickRows.push(
+        quickBranches.slice(i, i + 2).map((b, offset) => ({
+          text: `🌿 ${b}`,
+          callback_data: `cfg:brpick:${ws.id}:${i + offset}`
+        }))
+      );
+    }
+
+    const repoSummary =
+      ws.repos && ws.repos.length > 0
+        ? `\n• <b>Repositories:</b> ${ws.repos.length}`
+        : '';
+
+    const text =
+      `🌿 <b>Branch — ${escapeHtml(wsLabel)}</b>\n\n` +
+      `• <b>Configured Branch:</b> <code>${escapeHtml(branchLabel)}</code>` +
+      repoSummary +
+      `\n\nReply with the branch name to use for this project` +
+      (ws.repos && ws.repos.length > 0
+        ? ` (when working, repos without it will fall back to <code>master</code>):`
+        : `:`);
+
+    const replyMarkup = {
+      inline_keyboard: [
+        ...quickRows,
+        [{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]
+      ]
+    };
+
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    this.pendingSettingsInputByChat.set(String(chatId), {
+      type: 'BRANCH',
+      wsId: ws.id,
+      userId,
+      messageId: sent?.message_id || editMessageId || null
+    });
+  }
+
+  async applyWorkspaceBranchSelection(
+    chatId,
+    userId,
+    ws,
+    branchName,
+    checkResult = null,
+    editMessageId = null
+  ) {
+    this.pendingSettingsInputByChat.delete(String(chatId));
+    ws.branch = branchName;
+
+    const detailMap = new Map((checkResult?.repoDetails || []).map((d) => [d.name, d]));
+    for (const repo of ws.repos || []) {
+      const detail = detailMap.get(repo.name);
+      if (!detail || detail.hasBranch) {
+        repo.branch = branchName;
+      } else {
+        repo.branch = detail.fallbackBranch || 'master';
+      }
+    }
+
+    await this.configStore.saveConfig();
+    this.cachedBranchCandidatesByChatWs.delete(`${chatId}:${ws.id}`);
+    await this.sendProjectSettingsMenu(chatId, ws.id, editMessageId);
+  }
+
+  async handleProjectBranchSubmitted(chatId, userId, ws, rawBranchInput, promptMessageId = null) {
+    const branchName = String(rawBranchInput || '').trim();
+    const isValid = await validateGitBranchName(branchName);
+    if (!isValid) {
+      await this.telegram.sendMessage({
+        chatId,
+        text: `❌ Invalid git branch name: <code>${escapeHtml(branchName)}</code>.\n\nReply with a valid branch name (no spaces or <code>..</code>):`,
+        replyMarkup: {
+          inline_keyboard: [[{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]]
+        }
+      });
+      return;
+    }
+
+    const repos = Array.isArray(ws.repos) ? ws.repos : [];
+    if (promptMessageId) {
+      await this.telegram.deleteMessage(chatId, promptMessageId).catch(() => {});
+    }
+    if (repos.length === 0) {
+      await this.applyWorkspaceBranchSelection(chatId, userId, ws, branchName, null, null);
+      return;
+    }
+
+    const check = await checkWorkspaceBranchAcrossRepos(ws, branchName);
+    if (check.foundInAllRepos) {
+      await this.applyWorkspaceBranchSelection(chatId, userId, ws, branchName, check, null);
+      return;
+    }
+
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const suggestions = check.suggestions || [];
+    this.cachedBranchCandidatesByChatWs.set(`${chatId}:${ws.id}`, {
+      pendingBranch: branchName,
+      quickBranches: check.allBranches.slice(0, 4),
+      suggestions,
+      checkResult: check
+    });
+
+    const foundText =
+      check.matchedRepos.length > 0
+        ? `✅ <b>Found in (${check.matchedRepos.length}/${check.totalRepos}):</b> ${check.matchedRepos.map((n) => `<code>${escapeHtml(n)}</code>`).join(', ')}\n`
+        : `• Not found in any of the ${check.totalRepos} repo(s).\n`;
+    const missingText =
+      check.missingRepos.length > 0
+        ? `⚠️ <b>Missing in (${check.missingRepos.length}/${check.totalRepos}):</b> ${check.missingRepos.map((n) => `<code>${escapeHtml(n)}</code>`).join(', ')}\n`
+        : '';
+
+    const suggestionRows = [];
+    for (let i = 0; i < suggestions.length; i += 2) {
+      suggestionRows.push(
+        suggestions.slice(i, i + 2).map((s, offset) => ({
+          text: `🌿 ${s}`,
+          callback_data: `cfg:brfix:${ws.id}:${i + offset}`
+        }))
+      );
+    }
+
+    const suggestIntro =
+      suggestions.length > 0
+        ? `\n💡 <b>Suggested fixes found in repos:</b>`
+        : `\nReply with another branch name, or confirm to use <code>${escapeHtml(branchName)}</code> where present and fall back to <code>master</code> in missing repos.`;
+
+    const text =
+      `⚠️ <b>Branch not found in all repos — ${escapeHtml(wsLabel)}</b>\n\n` +
+      `Entered: <code>${escapeHtml(branchName)}</code>\n` +
+      foundText +
+      missingText +
+      suggestIntro;
+
+    const replyMarkup = {
+      inline_keyboard: [
+        ...suggestionRows,
+        [{ text: `✅ Use "${branchName}" (master fallback)`, callback_data: `cfg:brforce:${ws.id}` }],
+        [{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]
+      ]
+    };
+
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, null, userId);
+    this.pendingSettingsInputByChat.set(String(chatId), {
+      type: 'BRANCH',
+      wsId: ws.id,
+      userId,
+      messageId: sent?.message_id || null
     });
   }
 
@@ -5117,38 +5566,26 @@ export class BotController {
           ]
         : [{ text: '↩️ Change Engine', callback_data: `eng:menu:${ws.id}` }];
 
+    const backCallback = this.settingsBackTargetByChatWs.get(`${chatId}:${ws.id}`) || 'cfg:menu';
+    const isFromProjectSettings = backCallback.startsWith('cfg:ws:');
     const replyMarkup = {
       inline_keyboard: [
         ...familyRows,
         levelButtons,
         engineActionRow,
-        [
-          { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
-          { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
-        ],
-        [{ text: '« Back', callback_data: 'cfg:menu' }]
+        ...(isFromProjectSettings
+          ? []
+          : [
+              [
+                { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
+                { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
+              ]
+            ]),
+        [{ text: '« Back', callback_data: backCallback }]
       ]
     };
 
-    if (editMessageId) {
-      await this.telegram
-        .editMessageText({
-          chatId,
-          messageId: editMessageId,
-          text,
-          replyMarkup
-        })
-        .catch(async () => {
-          await this.telegram.sendMessage({ chatId, text, replyMarkup });
-        });
-      return;
-    }
-
-    await this.telegram.sendMessage({
-      chatId,
-      text,
-      replyMarkup
-    });
+    await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
   }
 
   async sendWorkspaceRepoInfo(chatId, wsId, editMessageId = null) {
@@ -5730,7 +6167,7 @@ export class BotController {
     await this.clearWorkspacePromptButtons(ws.id);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
-    const count = this.getConfiguredHistoryCount();
+    const count = this.getConfiguredHistoryCount(ws);
 
     if (!st.conversationId && !st.continueLatest) {
       await this.telegram.sendMessage({
@@ -5820,7 +6257,10 @@ export class BotController {
       }
     }
 
+    let branchWarnings = [];
     if (!isAddFix || !st.baselineSnapshots) {
+      const branchSync = await ensureWorkspaceReposOnConfiguredBranch(ws);
+      branchWarnings = branchSync.warnings || [];
       const baselineSnapshots = await snapshotWorkspaceRepos(ws.repos || []);
       st.baselineSnapshots = baselineSnapshots;
     }
@@ -5894,11 +6334,26 @@ export class BotController {
     if (st.messages.length > 80) st.messages = st.messages.slice(-80);
     await this.configStore.saveState();
 
+    const branchWarningNotice =
+      branchWarnings.length > 0
+        ? branchWarnings
+            .map(
+              (w) =>
+                `⚠️ Kept current branch <code>${escapeHtml(w.currentBranch)}</code> in <b>${escapeHtml(w.repoName)}</b> (uncommitted edits prevented switching to <code>${escapeHtml(w.targetBranch)}</code>).`
+            )
+            .join('\n')
+        : '';
+
     const combinedNotice =
-      extraNotice ||
-      (droppedFromQueue > 0
-        ? `⚠️ Max ${MAX_FILES_PER_TURN} files allowed at once — attached first ${MAX_FILES_PER_TURN} file(s), skipped ${droppedFromQueue}.`
-        : '');
+      [
+        extraNotice ||
+          (droppedFromQueue > 0
+            ? `⚠️ Max ${MAX_FILES_PER_TURN} files allowed at once — attached first ${MAX_FILES_PER_TURN} file(s), skipped ${droppedFromQueue}.`
+            : ''),
+        branchWarningNotice
+      ]
+        .filter(Boolean)
+        .join('\n');
 
     const wsLabel = this.getWorkspaceLabel(ws);
     const modelInfo = this.resolveWorkspaceModel(ws);

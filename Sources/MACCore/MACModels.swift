@@ -503,6 +503,8 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
     public var prodJenkinsJobs: [String]
     public var repos: [MACRepo]
     public var buildRules: String
+    public var branch: String
+    public var historyCount: Int?
 
     public init(
         id: String = "",
@@ -525,7 +527,9 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         jenkinsJobs: [String] = [],
         prodJenkinsJobs: [String] = [],
         repos: [MACRepo] = [],
-        buildRules: String = ""
+        buildRules: String = "",
+        branch: String = "",
+        historyCount: Int? = nil
     ) {
         self.id = id
         self.label = label
@@ -560,12 +564,18 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         self.prodJenkinsJobs = MACPathUtils.sanitizeJobList(prodJenkinsJobs)
         self.repos = repos
         self.buildRules = buildRules
+        self.branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hc = historyCount {
+            self.historyCount = max(1, min(50, hc))
+        } else {
+            self.historyCount = nil
+        }
     }
 
     enum CodingKeys: String, CodingKey {
         case id, label, name, path, extraDirs, liveUrl, prodLiveUrl, prodUrl, productionUrl, model, modelLevel, engine, environmentMode
         case ciProvider, autoApproveCommits, githubRepo, githubWorkflow, prodGithubWorkflow, gcpTrigger, prodGcpTrigger
-        case jenkinsJobs, prodJenkinsJobs, repos, buildRules
+        case jenkinsJobs, prodJenkinsJobs, repos, buildRules, branch, historyCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -608,6 +618,12 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         self.prodJenkinsJobs = MACPathUtils.sanitizeJobList(decodedProd)
         self.repos = try c.decodeIfPresent([MACRepo].self, forKey: .repos) ?? []
         self.buildRules = try c.decodeIfPresent(String.self, forKey: .buildRules) ?? ""
+        self.branch = (try c.decodeIfPresent(String.self, forKey: .branch) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let decodedHc = try c.decodeIfPresent(Int.self, forKey: .historyCount) {
+            self.historyCount = max(1, min(50, decodedHc))
+        } else {
+            self.historyCount = nil
+        }
 
         let rawCi = (try c.decodeIfPresent(String.self, forKey: .ciProvider) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !rawCi.isEmpty {
@@ -656,6 +672,12 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         try c.encode(repos, forKey: .repos)
         if !buildRules.isEmpty {
             try c.encode(buildRules, forKey: .buildRules)
+        }
+        if !branch.isEmpty {
+            try c.encode(branch, forKey: .branch)
+        }
+        if let historyCount {
+            try c.encode(historyCount, forKey: .historyCount)
         }
     }
 

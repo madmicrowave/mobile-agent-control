@@ -1495,17 +1495,22 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.ok(ideMenuBtns.some((t) => t.includes('Web Portal')));
     assert.ok(!ideMenuBtns.some((t) => /\bpayments\b/.test(t)));
 
-    // Settings menu must show AI Model Settings with workspace labels (no X=5 / X=10 buttons)
+    // Settings menu must show clean project buttons (no AI models summary list in text, only project name + project settings emoji)
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg('/settings'));
     const settingsMsg = mockTg.lastSent();
-    assert.match(settingsMsg.text, /AI Model Settings/);
-    assert.match(settingsMsg.text, /Payments Platform/);
+    assert.match(settingsMsg.text, /⚙️ <b>Settings:<\/b>/);
+    assert.doesNotMatch(settingsMsg.text, /AI Model Settings|Select a Workspace below to change its AI model|→ <code>/);
     assert.doesNotMatch(settingsMsg.text, /X=5|X=10/);
-    const settingsCbs = settingsMsg.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+    const settingsFlatBtns = settingsMsg.reply_markup.inline_keyboard.flat();
+    const settingsCbs = settingsFlatBtns.map((b) => b.callback_data);
     assert.ok(!settingsCbs.some((c) => c.startsWith('cfg:x:')));
-    assert.ok(settingsCbs.includes('ide:cfg:payments'));
-    assert.ok(settingsCbs.includes('ide:cfg:portal'));
+    assert.ok(settingsCbs.includes('cfg:ws:payments'));
+    assert.ok(settingsCbs.includes('cfg:ws:portal'));
+    const paymentsCfgBtn = settingsFlatBtns.find((b) => b.callback_data === 'cfg:ws:payments');
+    assert.equal(paymentsCfgBtn.text, '🛠️ Payments Platform');
+    const portalCfgBtn = settingsFlatBtns.find((b) => b.callback_data === 'cfg:ws:portal');
+    assert.equal(portalCfgBtn.text, '🛠️ Web Portal');
 
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('ide:sel:payments'));
@@ -1685,7 +1690,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.deletedMessages.length = 0;
     await controller.handleUpdate(makeUserMsg('/settings'));
     const firstSettings = mockTg.lastSent();
-    assert.match(firstSettings.text, /AI Model Settings/);
+    assert.match(firstSettings.text, /⚙️ <b>Settings:<\/b>/);
     const firstSettingsMsgId = firstSettings.message_id;
     assert.ok(firstSettingsMsgId);
 
@@ -1693,7 +1698,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg(REPLY_BTN_SETTINGS));
     const secondSettings = mockTg.lastSent();
-    assert.match(secondSettings.text, /AI Model Settings/);
+    assert.match(secondSettings.text, /⚙️ <b>Settings:<\/b>/);
     const secondSettingsMsgId = secondSettings.message_id;
     assert.notEqual(firstSettingsMsgId, secondSettingsMsgId);
     assert.ok(
@@ -1716,7 +1721,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg(REPLY_BTN_SETTINGS));
     const thirdSettings = mockTg.lastSent();
-    assert.match(thirdSettings.text, /AI Model Settings/);
+    assert.match(thirdSettings.text, /⚙️ <b>Settings:<\/b>/);
     assert.ok(
       mockTg.deletedMessages.some((d) => d.messageId === wsMenuMsgId),
       'Expected workspace menu to be deleted when switching to Settings'
@@ -2164,7 +2169,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg(REPLY_BTN_SETTINGS));
     const settingsMsg = mockTg.lastSent();
-    assert.match(settingsMsg.text, /AI Model Settings/);
+    assert.match(settingsMsg.text, /⚙️ <b>Settings:<\/b>/);
     assert.doesNotMatch(settingsMsg.text, /Jenkins/i);
     assert.doesNotMatch(settingsMsg.text, /Register Available IDE/);
 
@@ -2174,10 +2179,24 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.ok(!settingsCallbacks.includes('ide:reg_menu'));
     assert.ok(!settingsCallbacks.includes('cfg:test_jnk'));
     assert.ok(!settingsCallbacks.includes('cfg:set_jnk'));
-    assert.ok(settingsCallbacks.includes('ide:cfg:payments'));
-    assert.ok(settingsCallbacks.includes('ide:cfg:portal'));
+    assert.ok(settingsCallbacks.includes('cfg:ws:payments'));
+    assert.ok(settingsCallbacks.includes('cfg:ws:portal'));
 
-    // Also verify per-IDE model screen has NO unregister button and NO Jenkins paths
+    // Also verify Project Settings & per-IDE model screen have NO unregister button and NO Jenkins paths
+    mockTg.clearSent();
+    await controller.handleUpdate(makeCallback('cfg:ws:payments'));
+    const projSettingsMsg = mockTg.lastSentOrEdited();
+    assert.match(projSettingsMsg.text, /Payments Platform — Settings/);
+    const projCbs = (projSettingsMsg.reply_markup?.inline_keyboard || [])
+      .flat()
+      .map((b) => b.callback_data);
+    assert.ok(projCbs.includes('cfg:mdl:payments'));
+    assert.ok(projCbs.includes('cfg:hist:payments'));
+    assert.ok(projCbs.includes('cfg:br:payments'));
+    assert.ok(projCbs.includes('cfg:chat:payments'));
+    assert.ok(!projCbs.some((cb) => cb.startsWith('ide:del:')));
+    assert.doesNotMatch(projSettingsMsg.text, /Jenkins/i);
+
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('ide:cfg:payments'));
     const ideModelMsg = mockTg.lastSentOrEdited();
@@ -2467,7 +2486,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(mockTg.sentMessages.length, 0, 'Must not send a new message on « Back');
     assert.equal(mockTg.editedMessages.length, 1, 'Must replace current message in place on « Back');
     const backSettingsMsg = mockTg.lastEdited();
-    assert.match(backSettingsMsg.text, /AI Model Settings/);
+    assert.match(backSettingsMsg.text, /⚙️ <b>Settings:<\/b>/);
     const settingsRows = backSettingsMsg.reply_markup.inline_keyboard;
     assert.deepEqual(settingsRows[settingsRows.length - 1], [{ text: '« Back', callback_data: 'ide:menu' }]);
 
@@ -6172,6 +6191,151 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.equal(agentCalled, 1);
     } finally {
       controller.onMacControlAction = prevHook;
+    }
+  });
+
+  it('supports Project Settings Hub (model, message history, go to chat, branch prompt + multi-repo typo suggestions + master fallback when working)', async () => {
+    const tmpBranchRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'agy-proj-settings-'));
+    try {
+      // Multi-repo workspace: repoA has `feature/payments` and `master`; repoB has `feature/checkout` and `master` (no `feature/payments`)
+      const createdA = await createBareAndClonedRepo(tmpBranchRoot, 'svc_core', '', {
+        branchName: 'master'
+      });
+      const createdB = await createBareAndClonedRepo(tmpBranchRoot, 'svc_web', '', {
+        branchName: 'master'
+      });
+      await runGit(createdA.cloneDir, ['checkout', '-b', 'feature/payments']);
+      await runGit(createdA.cloneDir, ['push', '-u', 'origin', 'feature/payments']);
+      await runGit(createdA.cloneDir, ['checkout', 'master']);
+
+      await runGit(createdB.cloneDir, ['checkout', '-b', 'feature/checkout']);
+      await runGit(createdB.cloneDir, ['push', '-u', 'origin', 'feature/checkout']);
+      await runGit(createdB.cloneDir, ['checkout', 'master']);
+
+      const branchWs = {
+        id: 'multi-branch-ws',
+        label: 'Multi Repo App',
+        path: createdA.workRoot,
+        model: 'gemini-4-carbon-high',
+        modelLevel: 'high',
+        engine: 'agy',
+        ciProvider: 'none',
+        repos: [
+          { name: 'svc_core', path: createdA.cloneDir, branch: 'master', deployEnabled: false },
+          { name: 'svc_web', path: createdB.cloneDir, branch: 'master', deployEnabled: false }
+        ]
+      };
+      configStore.config.workspaces.push(branchWs);
+      await configStore.saveConfig();
+
+      // 1. Open Settings -> clean header + project-only button text with 🛠️ emoji
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('/settings'));
+      const settingsMsg = mockTg.lastSent();
+      assert.match(settingsMsg.text, /Settings/);
+      assert.doesNotMatch(settingsMsg.text, /Gemini 4 Carbon|AI Model Settings/);
+      const multiBtn = settingsMsg.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'cfg:ws:multi-branch-ws');
+      assert.ok(multiBtn);
+      assert.equal(multiBtn.text, '🛠️ Multi Repo App');
+
+      // 2. Enter Project Settings Hub -> shows AI Model, Message History, Branch, Go to Chat
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:ws:multi-branch-ws', settingsMsg.message_id));
+      const hubMsg = mockTg.lastSentOrEdited();
+      assert.match(hubMsg.text, /Multi Repo App — Settings/);
+      assert.match(hubMsg.text, /AI Model:/);
+      assert.match(hubMsg.text, /Message History:/);
+      assert.match(hubMsg.text, /Branch:.*master/);
+      const hubCbs = hubMsg.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+      assert.deepEqual(hubCbs, [
+        'cfg:mdl:multi-branch-ws',
+        'cfg:hist:multi-branch-ws',
+        'cfg:br:multi-branch-ws',
+        'cfg:chat:multi-branch-ws',
+        'cfg:menu'
+      ]);
+
+      // 3. Enter AI Model from Project Settings -> Back returns cleanly to Project Settings
+      await controller.handleUpdate(makeCallback('cfg:mdl:multi-branch-ws', hubMsg.message_id));
+      const mdlStep1 = mockTg.lastSentOrEdited();
+      const step1Back = mdlStep1.reply_markup.inline_keyboard.flat().pop();
+      assert.equal(step1Back.callback_data, 'cfg:ws:multi-branch-ws');
+
+      // 4. Message History -> preset & numeric input persist ws.historyCount
+      await controller.handleUpdate(makeCallback('cfg:ws:multi-branch-ws', mdlStep1.message_id));
+      await controller.handleUpdate(makeCallback('cfg:hist:multi-branch-ws', hubMsg.message_id));
+      const histMenu = mockTg.lastSentOrEdited();
+      assert.match(histMenu.text, /Message History — Multi Repo App/);
+      await controller.handleUpdate(makeCallback('cfg:histset:multi-branch-ws:15', histMenu.message_id));
+      assert.equal(branchWs.historyCount, 15);
+      await controller.handleUpdate(makeUserMsg('20'));
+      assert.equal(branchWs.historyCount, 20);
+      await controller.handleUpdate(makeCallback('cfg:ws:multi-branch-ws', mockTg.lastSentOrEdited().message_id));
+      assert.match(mockTg.lastSentOrEdited().text, /Message History:.*20 message\(s\)/);
+
+      // 5. Branch -> enter typo `feture/paymnt` -> suggests `feature/payments` -> tap suggestion -> missing in svc_web -> confirm fallback to master
+      await controller.handleUpdate(
+        makeCallback('cfg:br:multi-branch-ws', mockTg.lastSentOrEdited().message_id)
+      );
+      const branchPrompt = mockTg.lastSentOrEdited();
+      assert.match(branchPrompt.text, /Reply with the branch name/);
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('feture/paymnt'));
+      const typoWarn = mockTg.lastSentOrEdited();
+      assert.match(typoWarn.text, /not found in all repos/i);
+      assert.match(typoWarn.text, /Suggested fixes/);
+      const fixBtns = typoWarn.reply_markup.inline_keyboard.flat();
+      const payFixBtn = fixBtns.find((b) => b.text.includes('feature/payments'));
+      assert.ok(payFixBtn, 'Closest matching branch feature/payments must be suggested');
+
+      // Tapping suggested fix checks across all repos: found in svc_core, missing in svc_web
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback(payFixBtn.callback_data, typoWarn.message_id));
+      const partialWarn = mockTg.lastSentOrEdited();
+      assert.match(partialWarn.text, /Found in \(1\/2\).*svc_core/);
+      assert.match(partialWarn.text, /Missing in \(1\/2\).*svc_web/);
+      const forceBtn = partialWarn.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'cfg:brforce:multi-branch-ws');
+      assert.ok(forceBtn);
+
+      await controller.handleUpdate(makeCallback(forceBtn.callback_data, partialWarn.message_id));
+      assert.equal(branchWs.branch, 'feature/payments');
+      assert.equal(branchWs.repos.find((r) => r.name === 'svc_core').branch, 'feature/payments');
+      assert.equal(branchWs.repos.find((r) => r.name === 'svc_web').branch, 'master');
+      assert.match(mockTg.lastSentOrEdited().text, /Branch:.*feature\/payments/);
+
+      // 6. Click Go to Chat -> switches active workspace and shows Workspace Selected
+      await controller.handleUpdate(
+        makeCallback('cfg:chat:multi-branch-ws', mockTg.lastSentOrEdited().message_id)
+      );
+      assert.equal(configStore.getUserSession(USER_ID).selectedWorkspaceId, 'multi-branch-ws');
+      assert.match(mockTg.lastSent().text, /Multi Repo App/);
+
+      // 7. When working, repo with branch checks out `feature/payments` and missing repo uses `master`
+      await runGit(createdB.cloneDir, ['checkout', 'feature/checkout']);
+      nextAgentBehavior = async () => ({
+        conversationId: 'conv-branch-run',
+        response: 'Checked branch behavior.'
+      });
+      await controller.handleUpdate(makeUserMsg('Verify working branch per repo'));
+      await controller.waitForBackgroundTasks();
+
+      const { stdout: curA } = await runGit(createdA.cloneDir, ['branch', '--show-current']);
+      const { stdout: curB } = await runGit(createdB.cloneDir, ['branch', '--show-current']);
+      assert.equal(curA.trim(), 'feature/payments');
+      assert.equal(curB.trim(), 'master');
+      assert.equal(branchWs.repos.find((r) => r.name === 'svc_core').branch, 'feature/payments');
+      assert.equal(branchWs.repos.find((r) => r.name === 'svc_web').branch, 'master');
+    } finally {
+      configStore.config.workspaces = configStore.config.workspaces.filter(
+        (w) => w.id !== 'multi-branch-ws'
+      );
+      await configStore.saveConfig();
+      await fsp.rm(tmpBranchRoot, { recursive: true, force: true });
     }
   });
 });

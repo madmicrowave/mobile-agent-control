@@ -524,6 +524,19 @@ export class ConfigStore {
       if (typeof ws.buildRules !== 'string') {
         ws.buildRules = ws.buildRules == null ? '' : String(ws.buildRules);
       }
+      if (typeof ws.branch !== 'string') {
+        ws.branch = ws.branch == null ? '' : String(ws.branch).trim();
+      } else {
+        ws.branch = ws.branch.trim();
+      }
+      if (ws.historyCount !== undefined && ws.historyCount !== null && ws.historyCount !== '') {
+        const parsedHc = Number(ws.historyCount);
+        ws.historyCount = Number.isFinite(parsedHc) && parsedHc >= 1
+          ? Math.max(1, Math.min(50, Math.round(parsedHc)))
+          : null;
+      } else {
+        ws.historyCount = null;
+      }
       if (typeof ws.model !== 'string') {
         ws.model = '';
       }

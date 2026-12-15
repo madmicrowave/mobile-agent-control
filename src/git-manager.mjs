@@ -200,6 +200,240 @@ export async function validateGitBranchName(branchName) {
   }
 }
 
+function levenshteinDistance(a, b) {
+  const s = String(a || '');
+  const t = String(b || '');
+  const m = s.length;
+  const n = t.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = [i];
+    for (let j = 1; j <= n; j++) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return prev[n];
+}
+
+export async function listRepoBranches(repoPath) {
+  const localBranches = new Set();
+  const remoteBranches = new Set();
+  let currentBranch = '';
+  try {
+    const { stdout } = await runGit(repoPath, ['branch', '--show-current']);
+    currentBranch = stdout.trim();
+    if (currentBranch) localBranches.add(currentBranch);
+  } catch {
+    // Ignore detached or unborn HEAD
+  }
+
+  try {
+    const { stdout } = await runGit(repoPath, [
+      'for-each-ref',
+      '--format=%(refname)',
+      'refs/heads',
+      'refs/remotes/origin'
+    ]);
+    for (const raw of stdout.split('\n')) {
+      const ref = raw.trim();
+      if (!ref) continue;
+      if (ref.startsWith('refs/heads/')) {
+        const name = ref.slice('refs/heads/'.length);
+        if (name) localBranches.add(name);
+      } else if (ref.startsWith('refs/remotes/origin/')) {
+        const name = ref.slice('refs/remotes/origin/'.length);
+        if (name && name !== 'HEAD') {
+          remoteBranches.add(name);
+        }
+      }
+    }
+  } catch {
+    // Ignore inaccessible repo
+  }
+
+  const allSet = new Set([...localBranches, ...remoteBranches]);
+  return {
+    currentBranch,
+    localBranches,
+    remoteBranches,
+    allBranches: [...allSet].sort()
+  };
+}
+
+export function suggestClosestBranches(query, availableBranches, { maxSuggestions = 5 } = {}) {
+  const rawQuery = String(query || '').trim();
+  if (!rawQuery || !Array.isArray(availableBranches) || availableBranches.length === 0) {
+    return [];
+  }
+  const lowerQuery = rawQuery.toLowerCase();
+  const queryTail = lowerQuery.split('/').pop() || lowerQuery;
+  const maxDist = Math.max(3, Math.ceil(lowerQuery.length * 0.45));
+
+  const scored = [];
+  for (const branch of new Set(availableBranches.map((b) => String(b || '').trim()).filter(Boolean))) {
+    if (branch === rawQuery) continue;
+    const lowerBranch = branch.toLowerCase();
+    const branchTail = lowerBranch.split('/').pop() || lowerBranch;
+
+    let score = Infinity;
+    if (lowerBranch === lowerQuery) {
+      score = 0;
+    } else if (lowerBranch.includes(lowerQuery) || lowerQuery.includes(lowerBranch)) {
+      score = 1 + Math.abs(lowerBranch.length - lowerQuery.length) * 0.05;
+    } else if (branchTail.includes(queryTail) || queryTail.includes(branchTail)) {
+      score = 2 + Math.abs(branchTail.length - queryTail.length) * 0.05;
+    } else {
+      const fullDist = levenshteinDistance(lowerQuery, lowerBranch);
+      const tailDist = levenshteinDistance(queryTail, branchTail);
+      const bestDist = Math.min(fullDist, tailDist);
+      if (bestDist <= maxDist) {
+        score = 3 + bestDist;
+      }
+    }
+
+    if (Number.isFinite(score)) {
+      scored.push({ branch, score });
+    }
+  }
+
+  scored.sort((a, b) => a.score - b.score || a.branch.localeCompare(b.branch));
+  return scored.slice(0, maxSuggestions).map((item) => item.branch);
+}
+
+/**
+ * Checks whether `candidateBranch` exists (locally or on `origin`) across all workspace repos,
+ * returning matched/missing repos and close branch-name suggestions if missing anywhere.
+ */
+export async function checkWorkspaceBranchAcrossRepos(ws, candidateBranch) {
+  const branch = String(candidateBranch || '').trim();
+  const repos = Array.isArray(ws?.repos) ? ws.repos : [];
+  const matchedRepos = [];
+  const missingRepos = [];
+  const repoDetails = [];
+  const freq = new Map();
+
+  for (const repo of repos) {
+    const info = await listRepoBranches(repo.path);
+    for (const b of info.allBranches) {
+      freq.set(b, (freq.get(b) || 0) + 1);
+    }
+    const hasBranch = Boolean(
+      branch && (info.localBranches.has(branch) || info.remoteBranches.has(branch))
+    );
+    const fallbackBranch =
+      info.localBranches.has('master') || info.remoteBranches.has('master')
+        ? 'master'
+        : info.localBranches.has('main') || info.remoteBranches.has('main')
+          ? 'main'
+          : info.currentBranch || 'master';
+
+    if (branch) {
+      if (hasBranch) {
+        matchedRepos.push(repo.name);
+      } else {
+        missingRepos.push(repo.name);
+      }
+    }
+    repoDetails.push({
+      name: repo.name,
+      path: repo.path,
+      hasBranch,
+      fallbackBranch,
+      currentBranch: info.currentBranch,
+      localBranches: info.localBranches,
+      remoteBranches: info.remoteBranches
+    });
+  }
+
+  const allBranches = [...freq.keys()].sort((a, b) => {
+    const diff = (freq.get(b) || 0) - (freq.get(a) || 0);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+
+  return {
+    branch,
+    totalRepos: repos.length,
+    matchedRepos,
+    missingRepos,
+    foundInAllRepos: Boolean(branch && repos.length > 0 && missingRepos.length === 0),
+    repoDetails,
+    allBranches,
+    suggestions: branch ? suggestClosestBranches(branch, allBranches) : allBranches.slice(0, 4)
+  };
+}
+
+/**
+ * Ensures each repo in `ws.repos` uses the workspace's configured branch if present in that repo,
+ * or falls back to `master` (then `main`) when absent. Only switches clean working trees so
+ * uncommitted changes are never clobbered.
+ */
+export async function ensureWorkspaceReposOnConfiguredBranch(ws) {
+  const wsBranch = String(ws?.branch || '').trim();
+  const repos = Array.isArray(ws?.repos) ? ws.repos : [];
+  const resolvedBranches = [];
+  const warnings = [];
+
+  for (const repo of repos) {
+    const desiredBranch = wsBranch || String(repo.branch || '').trim();
+    if (!desiredBranch) continue;
+
+    const info = await listRepoBranches(repo.path);
+    const hasDesired = info.localBranches.has(desiredBranch) || info.remoteBranches.has(desiredBranch);
+    const hasMaster = info.localBranches.has('master') || info.remoteBranches.has('master');
+    const hasMain = info.localBranches.has('main') || info.remoteBranches.has('main');
+
+    let targetBranch = desiredBranch;
+    let usedFallback = false;
+    if (!hasDesired) {
+      targetBranch = hasMaster ? 'master' : hasMain ? 'main' : info.currentBranch || 'master';
+      usedFallback = true;
+    }
+
+    const targetExists = info.localBranches.has(targetBranch) || info.remoteBranches.has(targetBranch);
+    if (!targetExists || info.currentBranch === targetBranch) {
+      repo.branch = targetBranch;
+      resolvedBranches.push({ repoName: repo.name, branch: targetBranch, usedFallback });
+      continue;
+    }
+
+    try {
+      const { stdoutBuf } = await runGit(repo.path, ['status', '--porcelain=v1', '-z']);
+      if (stdoutBuf.length > 0) {
+        if (info.currentBranch) repo.branch = info.currentBranch;
+        warnings.push({
+          repoName: repo.name,
+          currentBranch: info.currentBranch || '(detached)',
+          targetBranch,
+          reason: 'uncommitted_changes'
+        });
+        continue;
+      }
+
+      if (info.localBranches.has(targetBranch)) {
+        await runGit(repo.path, ['checkout', targetBranch]);
+      } else if (info.remoteBranches.has(targetBranch)) {
+        await runGit(repo.path, ['checkout', '-b', targetBranch, '--track', `origin/${targetBranch}`]);
+      }
+      repo.branch = targetBranch;
+      resolvedBranches.push({ repoName: repo.name, branch: targetBranch, usedFallback });
+    } catch (err) {
+      if (info.currentBranch) repo.branch = info.currentBranch;
+      warnings.push({
+        repoName: repo.name,
+        currentBranch: info.currentBranch || '(unknown)',
+        targetBranch,
+        reason: err?.message || 'checkout_failed'
+      });
+    }
+  }
+
+  return { resolvedBranches, warnings };
+}
+
 export function buildAutoCommitMessage(promptText) {
   const oneLine = String(promptText || '')
     .replace(/\s+/g, ' ')
