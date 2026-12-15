@@ -1880,13 +1880,13 @@ export class BotController {
           chatId,
           text: isLocalCmd
             ? `⏳ Running ${localPhraseHtml} in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
-              `You can queue this message to run with AI in parallel:`
+              `Start this message with AI in parallel?`
             : `⏳ Jenkins deployment is currently running in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
-              `You can queue this message to run with AI in parallel with Jenkins:`,
+              `Start this message with AI in parallel with Jenkins?`,
           replyMarkup: {
             inline_keyboard: [
               [
-                { text: '📥 Queue Message', callback_data: `agent:queue:${ws.id}:${candidateId}` }
+                { text: '✅ Yes, Start', callback_data: `agent:queue:${ws.id}:${candidateId}` }
               ]
             ]
           },

@@ -3853,14 +3853,16 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const userMsg = makeUserMsg('In dashboard overview disabled projects put as last services');
     await controller.handleUpdate(userMsg);
 
-    // Verify Jenkins running notification with Queue Message button
+    // Verify Jenkins running notification with "✅ Yes, Start" button
     const queuePromptMsg = mockTg.lastSent();
     assert.match(queuePromptMsg.text, /Jenkins deployment is currently running/);
+    assert.match(queuePromptMsg.text, /Start this message with AI in parallel with Jenkins\?/);
     assert.equal(queuePromptMsg.reply_to_message_id, userMsg.message.message_id);
-    const queueBtn = queuePromptMsg.reply_markup?.inline_keyboard?.flat()?.find((b) => b.text.includes('Queue Message'));
-    assert.ok(queueBtn, 'Must provide [ 📥 Queue Message ] button when Jenkins is running');
+    const queueBtn = queuePromptMsg.reply_markup?.inline_keyboard?.flat()?.find((b) => b.text.includes('Yes, Start'));
+    assert.ok(queueBtn, 'Must provide [ ✅ Yes, Start ] button when Jenkins is running');
+    assert.equal(queueBtn.text, '✅ Yes, Start');
 
-    // 3) User clicks "Queue Message" (starts immediately in parallel with Jenkins)
+    // 3) User clicks "✅ Yes, Start" (starts immediately in parallel with Jenkins)
     mockTg.clearSent();
     mockTg.deletedMessages.length = 0;
     await controller.handleUpdate(makeCallback(queueBtn.callback_data, queuePromptMsg.message_id));
