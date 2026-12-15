@@ -14,7 +14,13 @@ import {
   resolveDefaultAgyBrainDir,
   resolveLegacyDesktopBrainDir
 } from '../src/config.mjs';
-import { runGit, validateGitBranchName } from '../src/git-manager.mjs';
+import {
+  runGit,
+  validateGitBranchName,
+  getRepoSnapshot,
+  detectRepoChangesSinceSnapshot,
+  commitAndPushRepoChanges
+} from '../src/git-manager.mjs';
 import {
   JenkinsClient,
   normalizeJenkinsJobPath,
@@ -1188,6 +1194,71 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
         discovered.map((r) => r.name).sort(),
         ['billing-api', 'web-frontend']
       );
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-creates and pushes v<version> release tag on master when package.json version bumps', async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'agy-release-tag-'));
+    try {
+      const created = await createBareAndClonedRepo(tmpDir, 'mac-app-repo', '', {
+        branchName: 'master'
+      });
+      const repo = { name: 'mac-app-repo', path: created.cloneDir, branch: 'master' };
+      await fsp.writeFile(
+        path.join(repo.path, 'package.json'),
+        JSON.stringify({ name: 'mac-app-repo', version: '3.3.17' }, null, 2) + '\n',
+        'utf8'
+      );
+      await runGit(repo.path, ['add', 'package.json']);
+      await runGit(repo.path, [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '-m',
+        'init pkg'
+      ]);
+      await runGit(repo.path, ['push', 'origin', 'master']);
+
+      // 1. Commit without bumping package.json version -> no tag
+      const snap1 = await getRepoSnapshot(repo);
+      await fsp.writeFile(path.join(repo.path, 'notes.txt'), 'hello\n', 'utf8');
+      const delta1 = await detectRepoChangesSinceSnapshot(repo, snap1);
+      const rec1 = await commitAndPushRepoChanges(repo, delta1, 'feat: docs tweak', { push: true });
+      assert.equal(rec1.releaseTag, undefined);
+
+      // 2. Bump package.json patch version -> creates & pushes v3.3.18 tag on master
+      const snap2 = await getRepoSnapshot(repo);
+      await fsp.writeFile(
+        path.join(repo.path, 'package.json'),
+        JSON.stringify({ name: 'mac-app-repo', version: '3.3.18' }, null, 2) + '\n',
+        'utf8'
+      );
+      const delta2 = await detectRepoChangesSinceSnapshot(repo, snap2);
+      const rec2 = await commitAndPushRepoChanges(repo, delta2, 'chore: bump 3.3.18', { push: true });
+      assert.equal(rec2.releaseTag, 'v3.3.18');
+      assert.equal(rec2.releaseTagPushed, true);
+      const { stdout: remoteTags } = await runGit(repo.path, ['ls-remote', '--tags', 'origin', 'v3.3.18']);
+      assert.match(remoteTags, /refs\/tags\/v3\.3\.18/);
+
+      // 3. Bump package.json on custom non-master branch -> does not push release tag
+      const snap3 = await getRepoSnapshot(repo);
+      await fsp.writeFile(
+        path.join(repo.path, 'package.json'),
+        JSON.stringify({ name: 'mac-app-repo', version: '3.3.19' }, null, 2) + '\n',
+        'utf8'
+      );
+      const delta3 = await detectRepoChangesSinceSnapshot(repo, snap3);
+      const rec3 = await commitAndPushRepoChanges(repo, delta3, 'feat: branch work', {
+        push: true,
+        customBranch: 'feat/test-branch'
+      });
+      assert.equal(rec3.releaseTag, undefined);
+      const { stdout: noBranchTag } = await runGit(repo.path, ['ls-remote', '--tags', 'origin', 'v3.3.19']);
+      assert.equal(noBranchTag.trim(), '');
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true });
     }

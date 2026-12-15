@@ -237,6 +237,21 @@ export function parseMacAppControlIntent(rawText) {
   return null;
 }
 
+function formatCommitSummaryLine(c) {
+  const base =
+    c.noOrigin || !c.pushed
+      ? `• <code>${escapeHtml(c.repoName)}</code> @ <code>${escapeHtml(c.shortSha)}</code> (local commit, no origin) (${c.changedFiles.length} file${c.changedFiles.length === 1 ? '' : 's'})`
+      : `• <code>${escapeHtml(c.repoName)}</code> @ <code>${escapeHtml(c.shortSha)}</code> → <code>origin/${escapeHtml(c.branch)}</code> (${c.changedFiles.length} file${c.changedFiles.length === 1 ? '' : 's'})`;
+  if (!c.releaseTag) return base;
+  if (c.releaseTagPushed) {
+    return `${base}\n  🏷 Release tag <code>${escapeHtml(c.releaseTag)}</code> → <code>origin</code>`;
+  }
+  if (c.releaseTagError) {
+    return `${base}\n  ⚠️ Release tag <code>${escapeHtml(c.releaseTag)}</code> created locally (push failed: <code>${escapeHtml(c.releaseTagError)}</code>)`;
+  }
+  return `${base}\n  🏷 Release tag <code>${escapeHtml(c.releaseTag)}</code> (local tag)`;
+}
+
 export class BotController {
   constructor({
     configStore,
@@ -6709,12 +6724,7 @@ export class BotController {
       st.pendingDeltas = [];
       st.lastError = null;
 
-      const commitLines = commits.map(
-        (c) =>
-          c.noOrigin || !c.pushed
-            ? `• <code>${escapeHtml(c.repoName)}</code> @ <code>${escapeHtml(c.shortSha)}</code> (local commit, no origin) (${c.changedFiles.length} file${c.changedFiles.length === 1 ? '' : 's'})`
-            : `• <code>${escapeHtml(c.repoName)}</code> @ <code>${escapeHtml(c.shortSha)}</code> → <code>origin/${escapeHtml(c.branch)}</code> (${c.changedFiles.length} file${c.changedFiles.length === 1 ? '' : 's'})`
-      );
+      const commitLines = commits.map(formatCommitSummaryLine);
 
       const hasPushed = commits.some((c) => c.pushed);
       const title = hasPushed
@@ -7109,12 +7119,7 @@ export class BotController {
     st.lastError = null;
 
     // Output last action explicitly via message text!
-    const commitLines = commits.map(
-      (c) =>
-        c.noOrigin || !c.pushed
-          ? `• <code>${escapeHtml(c.repoName)}</code> @ <code>${escapeHtml(c.shortSha)}</code> (local commit, no origin) (${c.changedFiles.length} file${c.changedFiles.length === 1 ? '' : 's'})`
-          : `• <code>${escapeHtml(c.repoName)}</code> @ <code>${escapeHtml(c.shortSha)}</code> → <code>origin/${escapeHtml(c.branch)}</code> (${c.changedFiles.length} file${c.changedFiles.length === 1 ? '' : 's'})`
-    );
+    const commitLines = commits.map(formatCommitSummaryLine);
 
     const hasPushed = commits.some((c) => c.pushed);
     const titlePrefix = autoApproved ? '⚡ <b>Auto-approved — ' : '✅ <b>';

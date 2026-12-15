@@ -265,6 +265,76 @@ export async function pushRepoCommit(commitRecord) {
   return commitRecord;
 }
 
+function parseSemverVersion(rawJson) {
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson);
+    const rawVer = String(parsed?.version || '').trim().replace(/^v/i, '');
+    return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(rawVer) ? rawVer : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readPackageJsonVersionAtRev(repoPath, spec) {
+  try {
+    const { stdout } = await runGit(repoPath, ['show', `${spec}:package.json`]);
+    return parseSemverVersion(stdout);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * When a commit on `master` or `main` bumps `package.json` `"version"`, creates `v<version>`
+ * and pushes it to `origin` so `.github/workflows/release.yml` publishes a GitHub Release.
+ */
+async function maybeCreateAndPushReleaseTag(commitRecord, { push = true } = {}) {
+  if (!commitRecord || !commitRecord.commitSha) return commitRecord;
+  const branch = String(commitRecord.branch || '').trim();
+  if (branch !== 'master' && branch !== 'main') return commitRecord;
+  if (!Array.isArray(commitRecord.changedFiles) || !commitRecord.changedFiles.includes('package.json')) {
+    return commitRecord;
+  }
+
+  const nextVersion = await readPackageJsonVersionAtRev(commitRecord.repoPath, commitRecord.commitSha);
+  if (!nextVersion) return commitRecord;
+
+  const prevVersion = await readPackageJsonVersionAtRev(commitRecord.repoPath, `${commitRecord.commitSha}^`);
+  if (prevVersion === nextVersion) return commitRecord;
+
+  const tagName = `v${nextVersion}`;
+  try {
+    await runGit(commitRecord.repoPath, ['rev-parse', '--verify', '-q', `refs/tags/${tagName}`]);
+    // Tag already exists locally — skip overwriting
+    return commitRecord;
+  } catch {
+    // Expected when tag does not exist yet
+  }
+
+  try {
+    await runGit(commitRecord.repoPath, ['tag', tagName, commitRecord.commitSha]);
+    commitRecord.releaseTag = tagName;
+  } catch (tagErr) {
+    commitRecord.releaseTagError = tagErr?.message || String(tagErr);
+    return commitRecord;
+  }
+
+  if (push && commitRecord.pushed && !commitRecord.noOrigin) {
+    try {
+      await runGit(
+        commitRecord.repoPath,
+        ['push', 'origin', `refs/tags/${tagName}`],
+        { timeoutMs: 120_000 }
+      );
+      commitRecord.releaseTagPushed = true;
+    } catch (pushTagErr) {
+      commitRecord.releaseTagError = pushTagErr?.message || String(pushTagErr);
+    }
+  }
+  return commitRecord;
+}
+
 /**
  * Stages only the files modified during this turn, commits them, and pushes to `origin <branch>`.
  * If `git commit` succeeds locally before `git push` fails, attaches `err.commitRecord` so the
@@ -338,6 +408,7 @@ export async function commitAndPushRepoChanges(
     }
   }
 
+  await maybeCreateAndPushReleaseTag(commitRecord, { push: shouldPush });
   return commitRecord;
 }
 
@@ -394,6 +465,10 @@ export async function collectAgentCommitsAndPush(repo, delta, { push = true } = 
       pushErr.commitRecords = records;
       throw pushErr;
     }
+  }
+
+  for (const record of records) {
+    await maybeCreateAndPushReleaseTag(record, { push: shouldPush });
   }
 
   return records;
