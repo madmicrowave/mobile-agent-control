@@ -1122,6 +1122,10 @@ private struct MACAboutView: View {
 
             Divider()
 
+            Text(verbatim: "© 2027 DOMONK Factory. All rights reserved.")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+
             HStack {
                 Spacer()
                 Button("Close") {
@@ -1130,10 +1134,6 @@ private struct MACAboutView: View {
                 .keyboardShortcut(.cancelAction)
                 Spacer()
             }
-
-            Text(verbatim: "© 2027 DOMONK Factory. All rights reserved.")
-                .font(.system(size: 10.5))
-                .foregroundColor(.secondary)
         }
         .padding(22)
         .frame(width: 460, height: 595)
