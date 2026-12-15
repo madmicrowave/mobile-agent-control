@@ -1643,6 +1643,8 @@ private struct GeneralTabView: View {
                                 if case .checking = appState.appUpdateState {
                                     ProgressView()
                                         .controlSize(.small)
+                                        .scaleEffect(0.75)
+                                        .frame(width: 12, height: 12)
                                 } else {
                                     Image(systemName: "arrow.triangle.2.circlepath")
                                         .font(.system(size: 12, weight: .semibold))
@@ -1665,9 +1667,15 @@ private struct GeneralTabView: View {
 
                     switch appState.appUpdateState {
                     case .checking:
-                        Text("Checking for updates…")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.75)
+                                .frame(width: 12, height: 12)
+                            Text("Checking for updates…")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
                     case let .upToDate(version, _, _):
                         HStack(spacing: 5) {
                             Image(systemName: "checkmark.circle.fill")

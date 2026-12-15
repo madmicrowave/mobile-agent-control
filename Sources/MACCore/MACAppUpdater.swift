@@ -39,6 +39,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         string: "https://api.github.com/repos/madmicrowave/mobile-agent-control/releases/latest"
     )!
     public static let checkIntervalSeconds: TimeInterval = 3600
+    public static let defaultManualPreCheckDelaySeconds: TimeInterval = 3.0
     public static let lastCheckDefaultsKey = "MACLastUpdateCheckTimestamp"
     public static let manualBurstWindowSeconds: TimeInterval = 60
     public static let manualMaxClicksPerMinute: Int = 4
@@ -59,6 +60,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
     private let nowProvider: () -> Date
     private let bundleURLProvider: () -> URL
     private let isHeadlessTestMode: Bool
+    private let manualPreCheckDelaySeconds: TimeInterval
 
     public var onShowUpdateWindow: (() -> Void)?
     public var onBeforeRelaunchTerminate: (() -> Void)?
@@ -73,7 +75,8 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         releaseAPIURL: URL = MACAppUpdater.latestReleaseAPIURL,
         nowProvider: @escaping () -> Date = Date.init,
         bundleURLProvider: @escaping () -> URL = { Bundle.main.bundleURL },
-        isHeadlessTestMode: Bool = ProcessInfo.processInfo.environment["MAC_HEADLESS_TEST"] == "1"
+        isHeadlessTestMode: Bool = ProcessInfo.processInfo.environment["MAC_HEADLESS_TEST"] == "1",
+        manualPreCheckDelaySeconds: TimeInterval = 3.0
     ) {
         self.currentVersion = Self.normalizeVersion(currentVersion)
         self.userDefaults = userDefaults
@@ -82,6 +85,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
         self.nowProvider = nowProvider
         self.bundleURLProvider = bundleURLProvider
         self.isHeadlessTestMode = isHeadlessTestMode
+        self.manualPreCheckDelaySeconds = max(0, manualPreCheckDelaySeconds)
 
         let savedTs = userDefaults.double(forKey: Self.lastCheckDefaultsKey)
         if savedTs > 0 {
@@ -218,36 +222,66 @@ public final class MACAppUpdater: NSObject, ObservableObject {
     }
 
     public func checkForUpdatesFromMenu(force: Bool = false) {
-        onShowUpdateWindow?()
-        if case .downloading = state { return }
-        if case .installing = state { return }
-        if case .checking = state { return }
-
-        let now = nowProvider()
-        if !recordManualCheckAttempt(now: now) {
-            state = .upToDate(version: currentVersion, checkedAt: lastCheckedAt ?? now, fromCache: true)
-            return
-        }
-        if !force && !shouldPerformAutomaticCheck(now: now), let last = lastCheckedAt {
-            state = .upToDate(version: currentVersion, checkedAt: last, fromCache: true)
-            return
-        }
-        startUpdateCheck(isBackgroundLaunch: false, force: force)
+        performManualCheck(openWindow: true, force: force)
     }
 
     /// Runs an inline update check (used inside Settings -> General) without opening the modal
     /// update window unless a newer version is found and needs to be downloaded/installed.
     public func checkForUpdatesInline() {
+        performManualCheck(openWindow: false, force: true)
+    }
+
+    private func performManualCheck(openWindow: Bool, force: Bool) {
+        if openWindow {
+            onShowUpdateWindow?()
+        }
         if case .downloading = state { return }
         if case .installing = state { return }
         if case .checking = state { return }
 
         let now = nowProvider()
-        if !recordManualCheckAttempt(now: now) {
-            state = .upToDate(version: currentVersion, checkedAt: lastCheckedAt ?? now, fromCache: true)
+        let allowedByThrottle = recordManualCheckAttempt(now: now)
+        let blockedOrCached = !allowedByThrottle || (!force && !shouldPerformAutomaticCheck(now: now))
+        if blockedOrCached {
+            let cachedTime = lastCheckedAt ?? now
+            if manualPreCheckDelaySeconds > 0 {
+                startCachedManualCheck(cachedTime: cachedTime)
+            } else {
+                state = .upToDate(version: currentVersion, checkedAt: cachedTime, fromCache: true)
+            }
             return
         }
-        startUpdateCheck(isBackgroundLaunch: false, force: true)
+        startUpdateCheck(isBackgroundLaunch: false, force: force)
+    }
+
+    private func sleepManualPreCheckDelayIfNeeded() async throws {
+        guard manualPreCheckDelaySeconds > 0 else { return }
+        let nanos = UInt64(manualPreCheckDelaySeconds * 1_000_000_000)
+        try await Task.sleep(nanoseconds: nanos)
+    }
+
+    private func startCachedManualCheck(cachedTime: Date) {
+        activeTask?.cancel()
+        state = .checking
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sleepManualPreCheckDelayIfNeeded()
+                self.state = .upToDate(
+                    version: self.currentVersion,
+                    checkedAt: cachedTime,
+                    fromCache: true
+                )
+            } catch is CancellationError {
+                // Ignore cancelled task
+            } catch {
+                self.state = .upToDate(
+                    version: self.currentVersion,
+                    checkedAt: cachedTime,
+                    fromCache: true
+                )
+            }
+        }
     }
 
     private func startUpdateCheck(isBackgroundLaunch: Bool, force: Bool) {
@@ -258,8 +292,11 @@ public final class MACAppUpdater: NSObject, ObservableObject {
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let now = self.nowProvider()
             do {
+                if !isBackgroundLaunch {
+                    try await self.sleepManualPreCheckDelayIfNeeded()
+                }
+                let now = self.nowProvider()
                 let release = try await self.fetchLatestRelease()
                 self.recordCheckTime(now)
 

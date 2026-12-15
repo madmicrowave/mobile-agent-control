@@ -2727,6 +2727,49 @@ struct MACAppTests {
     }
 }
 
+private final class MockUpdateURLProtocol: URLProtocol {
+    static let lock = NSLock()
+    nonisolated(unsafe) static var requestCount: Int = 0
+    nonisolated(unsafe) static var responseData: Data = Data()
+
+    static func reset(responseJSON: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        requestCount = 0
+        responseData = responseJSON.data(using: .utf8) ?? Data()
+    }
+
+    static func currentRequestCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestCount
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let data: Data
+        Self.lock.lock()
+        Self.requestCount += 1
+        data = Self.responseData
+        Self.lock.unlock()
+
+        let url = request.url ?? URL(string: "https://api.github.com/repos/madmicrowave/mobile-agent-control/releases/latest")!
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 @MainActor
 private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     // 1. Version comparison & GitHub release JSON parsing
@@ -2790,7 +2833,8 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
         currentVersion: "3.3.1",
         userDefaults: defaults,
         nowProvider: { burstNow },
-        isHeadlessTestMode: false
+        isHeadlessTestMode: false,
+        manualPreCheckDelaySeconds: 0
     )
     expect(burstUpdater.recordManualCheckAttempt() == true, "Manual click 1/4 allowed")
     burstNow = burstNow.addingTimeInterval(5)
@@ -2824,6 +2868,102 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
         isHeadlessTestMode: false
     )
     expect(updatedAppUpdater.recordManualCheckAttempt() == true, "New app version resets manual throttle counters immediately")
+
+    // 2d. Manual check pre-API loader delay (default 3.0s) in both inline app settings & separate update window
+    expect(MACAppUpdater.defaultManualPreCheckDelaySeconds == 3.0, "Default manual pre-check await animation must be 3.0 seconds")
+    let upToDateJSON = """
+    {
+      "tag_name": "v3.3.5",
+      "html_url": "https://github.com/madmicrowave/mobile-agent-control/releases/tag/v3.3.5",
+      "body": "Latest release",
+      "assets": [
+        {
+          "name": "mac-macOS.zip",
+          "browser_download_url": "https://github.com/madmicrowave/mobile-agent-control/releases/download/v3.3.5/mac-macOS.zip"
+        }
+      ]
+    }
+    """
+    MockUpdateURLProtocol.reset(responseJSON: upToDateJSON)
+    let mockSessionConfig = URLSessionConfiguration.ephemeral
+    mockSessionConfig.protocolClasses = [MockUpdateURLProtocol.self]
+    let mockSession = URLSession(configuration: mockSessionConfig)
+    defer { mockSession.invalidateAndCancel() }
+
+    let delaySuite = "com.domonk.mac.delay.test.\(UUID().uuidString)"
+    let delayDefaults = UserDefaults(suiteName: delaySuite)!
+    defer { delayDefaults.removePersistentDomain(forName: delaySuite) }
+
+    var windowOpenedCount = 0
+    let delayedUpdater = MACAppUpdater(
+        currentVersion: "3.3.5",
+        userDefaults: delayDefaults,
+        session: mockSession,
+        nowProvider: { Date(timeIntervalSince1970: 1_700_020_000) },
+        isHeadlessTestMode: false,
+        manualPreCheckDelaySeconds: 0.35
+    )
+    delayedUpdater.onShowUpdateWindow = {
+        windowOpenedCount += 1
+    }
+
+    // Inline app check: shows .checking immediately and waits before hitting API
+    delayedUpdater.checkForUpdatesInline()
+    expect(delayedUpdater.state == .checking, "In-app check immediately enters .checking loader state")
+    expect(windowOpenedCount == 0, "In-app check stays inline while checking")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+    expect(MockUpdateURLProtocol.currentRequestCount() == 0, "API request must NOT start during in-app pre-check loader delay")
+    expect(delayedUpdater.state == .checking, "In-app check remains in .checking during await animation")
+
+    let inlineDeadline = Date().addingTimeInterval(2.0)
+    while Date() < inlineDeadline {
+        if case .upToDate = delayedUpdater.state { break }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    expect(MockUpdateURLProtocol.currentRequestCount() == 1, "API request executes once after in-app loader delay")
+    if case let .upToDate(ver, _, fromCache) = delayedUpdater.state {
+        expect(ver == "3.3.5" && !fromCache, "In-app check resolves from API after loader delay")
+    } else {
+        expect(false, "Expected .upToDate after delayed in-app check, got \(delayedUpdater.state)")
+    }
+
+    // Separate update window check: opens window, shows .checking, waits before API, then updates UI
+    delayedUpdater.checkForUpdatesFromMenu(force: true)
+    expect(windowOpenedCount == 1, "Menu/window check opens separate update window")
+    expect(delayedUpdater.state == .checking, "Separate window check immediately enters .checking loader state")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+    expect(MockUpdateURLProtocol.currentRequestCount() == 1, "API request must NOT start during separate-window pre-check loader delay")
+    expect(delayedUpdater.state == .checking, "Separate window remains in .checking during await animation")
+
+    let windowDeadline = Date().addingTimeInterval(2.0)
+    while Date() < windowDeadline {
+        if case .upToDate = delayedUpdater.state { break }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    expect(MockUpdateURLProtocol.currentRequestCount() == 2, "API request executes once after separate-window loader delay")
+    if case let .upToDate(ver, _, fromCache) = delayedUpdater.state {
+        expect(ver == "3.3.5" && !fromCache, "Separate-window check resolves from API after loader delay")
+    } else {
+        expect(false, "Expected .upToDate after delayed separate-window check, got \(delayedUpdater.state)")
+    }
+
+    // Throttled 5th click still animates .checking for delay and skips API call
+    expect(delayedUpdater.recordManualCheckAttempt() == true, "3rd click allowed")
+    expect(delayedUpdater.recordManualCheckAttempt() == true, "4th click allowed")
+    expect(delayedUpdater.recordManualCheckAttempt() == false, "5th click triggers manual burst block")
+    delayedUpdater.checkForUpdatesInline()
+    expect(delayedUpdater.state == .checking, "Blocked manual check still displays loader animation first")
+    let blockedDeadline = Date().addingTimeInterval(2.0)
+    while Date() < blockedDeadline {
+        if case .upToDate = delayedUpdater.state { break }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    expect(MockUpdateURLProtocol.currentRequestCount() == 2, "Blocked manual check does not perform extra API call")
+    if case let .upToDate(ver, _, fromCache) = delayedUpdater.state {
+        expect(ver == "3.3.5" && fromCache, "Blocked manual check resolves cleanly to cached upToDate after loader")
+    } else {
+        expect(false, "Expected cached .upToDate after blocked manual check loader")
+    }
 
     // 3. MACConfig.autoUpdateEnabled and preventSleepWhileRunning default to true and round-trip false
     let defaultCfg = MACConfig()
