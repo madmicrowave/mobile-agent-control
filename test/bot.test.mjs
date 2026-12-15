@@ -1499,7 +1499,16 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg('/settings'));
     const settingsMsg = mockTg.lastSent();
-    assert.match(settingsMsg.text, /⚙️ <b>Settings:<\/b>/);
+    const expectedPkgVersion = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+    ).version;
+    assert.match(settingsMsg.text, /⚙️ <b>Settings<\/b>\n/);
+    assert.doesNotMatch(settingsMsg.text, /⚙️ <b>Settings:<\/b>/);
+    assert.match(
+      settingsMsg.text,
+      new RegExp(`AI MAC <code>v${expectedPkgVersion.replace(/\./g, '\\.')}<\\/code>`)
+    );
+    assert.match(settingsMsg.text, /<a href="https:\/\/domonk\.com">DOMONK Factory<\/a>/);
     assert.doesNotMatch(settingsMsg.text, /AI Model Settings|Select a Workspace below to change its AI model|→ <code>/);
     assert.doesNotMatch(settingsMsg.text, /X=5|X=10/);
     const settingsRows = settingsMsg.reply_markup.inline_keyboard;
@@ -1694,7 +1703,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.deletedMessages.length = 0;
     await controller.handleUpdate(makeUserMsg('/settings'));
     const firstSettings = mockTg.lastSent();
-    assert.match(firstSettings.text, /⚙️ <b>Settings:<\/b>/);
+    assert.match(firstSettings.text, /⚙️ <b>Settings<\/b>/);
     const firstSettingsMsgId = firstSettings.message_id;
     assert.ok(firstSettingsMsgId);
 
@@ -1702,7 +1711,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg(REPLY_BTN_SETTINGS));
     const secondSettings = mockTg.lastSent();
-    assert.match(secondSettings.text, /⚙️ <b>Settings:<\/b>/);
+    assert.match(secondSettings.text, /⚙️ <b>Settings<\/b>/);
     const secondSettingsMsgId = secondSettings.message_id;
     assert.notEqual(firstSettingsMsgId, secondSettingsMsgId);
     assert.ok(
@@ -1725,7 +1734,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg(REPLY_BTN_SETTINGS));
     const thirdSettings = mockTg.lastSent();
-    assert.match(thirdSettings.text, /⚙️ <b>Settings:<\/b>/);
+    assert.match(thirdSettings.text, /⚙️ <b>Settings<\/b>/);
     assert.ok(
       mockTg.deletedMessages.some((d) => d.messageId === wsMenuMsgId),
       'Expected workspace menu to be deleted when switching to Settings'
@@ -2173,7 +2182,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg(REPLY_BTN_SETTINGS));
     const settingsMsg = mockTg.lastSent();
-    assert.match(settingsMsg.text, /⚙️ <b>Settings:<\/b>/);
+    assert.match(settingsMsg.text, /⚙️ <b>Settings<\/b>/);
     assert.doesNotMatch(settingsMsg.text, /Jenkins/i);
     assert.doesNotMatch(settingsMsg.text, /Register Available IDE/);
 
@@ -2490,7 +2499,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(mockTg.sentMessages.length, 0, 'Must not send a new message on « Back');
     assert.equal(mockTg.editedMessages.length, 1, 'Must replace current message in place on « Back');
     const backSettingsMsg = mockTg.lastEdited();
-    assert.match(backSettingsMsg.text, /⚙️ <b>Settings:<\/b>/);
+    assert.match(backSettingsMsg.text, /⚙️ <b>Settings<\/b>/);
     const settingsRows = backSettingsMsg.reply_markup.inline_keyboard;
     assert.deepEqual(settingsRows[settingsRows.length - 1], [{ text: '« Back', callback_data: 'ide:menu' }]);
 

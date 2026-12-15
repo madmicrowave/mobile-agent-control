@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { execSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { expandUserPath } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -237,6 +238,18 @@ export function parseMacAppControlIntent(rawText) {
     return 'update_app';
   }
   return null;
+}
+
+function readAppPackageVersion() {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const ver = String(parsed?.version || '').trim();
+    if (ver) return ver;
+  } catch {
+    // Fallback if package.json cannot be read
+  }
+  return '3.3.0';
 }
 
 function formatCommitSummaryLine(c) {
@@ -4799,10 +4812,15 @@ export class BotController {
       }
       rows.push([{ text: '« Back', callback_data: 'ide:menu' }]);
 
+      const appVersion = readAppPackageVersion();
+      const settingsHeader =
+        `⚙️ <b>Settings</b>\n` +
+        `AI MAC <code>v${escapeHtml(appVersion)}</code>\n` +
+        `<a href="https://domonk.com">DOMONK Factory</a>`;
       const text =
         allWorkspaces.length > 0
-          ? `⚙️ <b>Settings:</b>\n\nChoose a project:`
-          : `⚙️ <b>Settings:</b>\n\n<i>(No Workspaces configured — open <b>MAC → Settings</b> in your macOS menu bar)</i>`;
+          ? `${settingsHeader}\n\nChoose a project:`
+          : `${settingsHeader}\n\n<i>(No Workspaces configured — open <b>MAC → Settings</b> in your macOS menu bar)</i>`;
       const replyMarkup = { inline_keyboard: rows };
 
       if (editMessageId) {
