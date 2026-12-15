@@ -1804,7 +1804,7 @@ public enum MACWorkspaceTimelineQueueManager {
 
         if isAgentActive {
             let text =
-                "📥 <b>Message queued (#\(queuePos)) for \(escapeTelegramHTML(wsLabel))\(editedBadge):</b>\n" +
+                "📥 <b>Message queued (#\(queuePos)) for \(escapeTelegramHTML(wsLabel))\(editedBadge)</b>\n" +
                 "<i>\"\(escapeTelegramHTML(preview))\"</i>\n\n" +
                 "It will be executed before Jenkins deployment once the current agent finishes."
             let kb: [[[String: Any]]] = [[["text": "🗑 Remove from Queue", "callback_data": "agent:dequeue:\(wsId):\(itemId)"]]]
@@ -1817,7 +1817,7 @@ public enum MACWorkspaceTimelineQueueManager {
         }
         rows.append([["text": "🗑 Remove from Queue", "callback_data": "agent:dequeue:\(wsId):\(itemId)"]])
         let text =
-            "📥 <b>Message queued (#\(queuePos)) for \(escapeTelegramHTML(wsLabel))\(editedBadge):</b>\n" +
+            "📥 <b>Message queued (#\(queuePos)) for \(escapeTelegramHTML(wsLabel))\(editedBadge)</b>\n" +
             "<i>\"\(escapeTelegramHTML(preview))\"</i>\n\n" +
             "It will be executed once you complete or skip the current step."
         return (text, ["inline_keyboard": rows])
@@ -1907,7 +1907,7 @@ public enum MACWorkspaceTimelineQueueManager {
                 let rawText = (removedEntry["text"] as? String) ?? ""
                 let preview = rawText.isEmpty ? "(Message)" : (rawText.count > 70 ? String(rawText.prefix(67)) + "…" : rawText)
                 let fallbackText =
-                    "🗑 <b>Removed from queue for \(escapeTelegramHTML(wsLabel)):</b>\n" +
+                    "🗑 <b>Removed from queue for \(escapeTelegramHTML(wsLabel))</b>\n" +
                     "<i>\"\(escapeTelegramHTML(preview))\"</i>\n\n" +
                     "This message was removed and will not be executed."
                 _ = postTelegramMethodSync(

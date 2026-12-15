@@ -703,7 +703,7 @@ export class BotController {
       }
       return `${header}\n<pre><code>${escapeHtml(rawOutput)}</code></pre>`;
     });
-    return `⚙️ <b>CLI Commands:</b>\n${blocks.join('\n\n')}`;
+    return `⚙️ <b>CLI Commands</b>\n${blocks.join('\n\n')}`;
   }
 
   buildAllWorkspaceProdTargets(ws, sourceCommits = []) {
@@ -1142,7 +1142,7 @@ export class BotController {
     const sent = await this.telegram.sendMessage({
       chatId,
       text:
-        `🔐 <b>Mobile Agent Control (MAC):</b>\n\n` +
+        `🔐 <b>Mobile Agent Control (MAC)</b>\n\n` +
         `Session requires authentication.\n\n` +
         `Reply with the current session password (${remainingAttempts}/5 attempts remaining):`
     });
@@ -1185,7 +1185,7 @@ export class BotController {
       await this.telegram.sendMessage({
         chatId,
         text:
-          `🚫 <b>Access Restricted:</b>\n\n` +
+          `🚫 <b>Access Restricted</b>\n\n` +
           `Your Telegram User ID (<code>${escapeHtml(String(userId))}</code>) is not on the allowed users list for this bot.\n\n` +
           `Visit the project repository to host your own bot instance or learn more:\n` +
           `https://github.com/madmicrowave/mobile-agent-control`,
@@ -1299,7 +1299,7 @@ export class BotController {
 
         await this.sendOrEditAuthMessage(
           chatId,
-          `🚫 <b>Access Suspended:</b>\n\n` +
+          `🚫 <b>Access Suspended</b>\n\n` +
           `You have exceeded 5 failed password attempts. Your Telegram account (<code>${escapeHtml(String(userId))}</code>) is now blocked.\n\n` +
           `An administrator can unblock your account in <b>AI MAC → General → Telegram → Suspended Users</b>.`
         );
@@ -1450,7 +1450,7 @@ export class BotController {
 
     if (text === REPLY_BTN_LATEST_MSGS || text === '/history' || text.startsWith('/history ')) {
       if (!sess.selectedWorkspaceId || !this.getWorkspace(sess.selectedWorkspaceId)) {
-        await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first to view messages:</b>');
+        await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first to view messages</b>');
         return;
       }
       sess.currentView = 'HISTORY';
@@ -1464,7 +1464,7 @@ export class BotController {
 
     if (text === REPLY_BTN_NEW_CHAT || text === '/newchat') {
       if (!sess.selectedWorkspaceId || !this.getWorkspace(sess.selectedWorkspaceId)) {
-        await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first:</b>');
+        await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first</b>');
         return;
       }
       sess.currentView = 'NEW_CHAT';
@@ -1479,7 +1479,7 @@ export class BotController {
     if (text === '/stop') {
       this.pendingSettingsInputByChat.delete(chatKeyStr);
       if (!sess.selectedWorkspaceId || !this.getWorkspace(sess.selectedWorkspaceId)) {
-        await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first:</b>');
+        await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first</b>');
         return;
       }
       await this.#stopAgentForWorkspace(chatId, sess.selectedWorkspaceId, msg.message_id);
@@ -1516,7 +1516,7 @@ export class BotController {
     // ── Ensure a Workspace is selected ───────────────────────────────────────
     const ws = sess.selectedWorkspaceId ? this.getWorkspace(sess.selectedWorkspaceId) : null;
     if (!ws) {
-      await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first:</b>');
+      await this.sendIdeSelectorMenu(chatId, userId, '🗂 <b>Select a Workspace first</b>');
       return;
     }
     sess.currentView = 'CHAT';
@@ -2195,8 +2195,8 @@ export class BotController {
     const qInfo = st.activeTurn?.queueInfo;
     const qTag = qInfo?.queueTag || (qInfo?.queueNumber ? `#${qInfo.queueNumber}` : '');
     const reqHeader = qTag
-      ? `📥 <b>Queued Request (${qTag}):</b>`
-      : `💬 <b>Active Request:</b>`;
+      ? `📥 <b>Queued Request (${qTag})</b>`
+      : `💬 <b>Active Request</b>`;
     const promptSnippet = previewPrompt
       ? `\n\n${reqHeader}\n<i>"${escapeHtml(previewPrompt)}"</i>`
       : '';
@@ -2271,7 +2271,7 @@ export class BotController {
 
     const text =
       `${reasonHeader}\n\n` +
-      `📥 <b>Queued Request (${queueTag}):</b>\n` +
+      `📥 <b>Queued Request (${queueTag})</b>\n` +
       `<i>"${escapeHtml(previewText)}"</i>` +
       anchorLink;
 
@@ -2337,7 +2337,7 @@ export class BotController {
       return {
         preview,
         text:
-          `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}:</b>\n` +
+          `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
           `<i>"${escapeHtml(preview)}"</i>\n\n` +
           `It will be executed before Jenkins deployment once the current agent finishes.`,
         replyMarkup: {
@@ -2359,7 +2359,7 @@ export class BotController {
     return {
       preview,
       text:
-        `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}:</b>\n` +
+        `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
         `<i>"${escapeHtml(preview)}"</i>\n\n` +
         `It will be executed once you complete or skip the current step.`,
       replyMarkup: {
@@ -2440,7 +2440,7 @@ export class BotController {
             chatId: targetChatId,
             messageId: targetQueueMessageId,
             text:
-              `🗑 <b>Removed from queue for ${escapeHtml(wsLabel)}:</b>\n` +
+              `🗑 <b>Removed from queue for ${escapeHtml(wsLabel)}</b>\n` +
               `<i>"${escapeHtml(preview)}"</i>\n\n` +
               `This message was removed and will not be executed.`,
             replyMarkup: { inline_keyboard: [] }
@@ -2621,7 +2621,7 @@ export class BotController {
             .sendMessage({
               chatId,
               text:
-                `➕ <b>Fix added in ${escapeHtml(wsLabel)}:</b>\n` +
+                `➕ <b>Fix added in ${escapeHtml(wsLabel)}</b>\n` +
                 `<i>"${escapeHtml(preview)}"</i>`
             })
             .catch(() => {});
@@ -3575,7 +3575,7 @@ export class BotController {
     const sentQueueMsg = await this.telegram.sendMessage({
       chatId,
       text:
-        `📥 <b>Retry queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
+        `📥 <b>Retry queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
         `<i>"${escapeHtml(preview)}"</i>`,
       replyMarkup: {
         inline_keyboard: [
@@ -4273,7 +4273,7 @@ export class BotController {
             chatId,
             messageId,
             text:
-              `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
+              `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
               `<i>"${escapeHtml(preview)}"</i>\n\n` +
               `It will be executed before Jenkins deployment once the current agent finishes.`,
             replyMarkup: {
@@ -4298,7 +4298,7 @@ export class BotController {
           chatId,
           messageId,
           text:
-            `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}:</b>\n` +
+            `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
             `<i>"${escapeHtml(preview)}"</i>\n\n` +
             `It will be executed once you complete or skip the current step.`,
           replyMarkup: {
@@ -4464,7 +4464,7 @@ export class BotController {
             chatId: targetChatId,
             messageId: targetMessageId,
             text:
-              `🗑 <b>Removed from queue for ${escapeHtml(wsLabel)}:</b>\n` +
+              `🗑 <b>Removed from queue for ${escapeHtml(wsLabel)}</b>\n` +
               `<i>"${escapeHtml(preview)}"</i>\n\n` +
               `This message was removed and will not be executed.`,
             replyMarkup: { inline_keyboard: [] }
@@ -4701,7 +4701,7 @@ export class BotController {
   }
 
   // ── Menus: Select / Switch Workspaces & Per-Workspace AI Model Settings ────
-  async sendIdeSelectorMenu(chatId, userId, heading = '🗂 <b>Select a Workspace:</b>') {
+  async sendIdeSelectorMenu(chatId, userId, heading = '🗂 <b>Select a Workspace</b>') {
     return this.runWithMenuLock(chatId, async () => {
       const sess = this.configStore.getUserSession(userId);
       this.lastWorkspaceDetailByChat.delete(chatId);
@@ -5172,11 +5172,11 @@ export class BotController {
     });
 
     const text =
-      `🧠 <b>Select AI Engine — ${escapeHtml(wsLabel)}:</b>\n\n` +
+      `🧠 <b>Select AI Engine — ${escapeHtml(wsLabel)}</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
       `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.modelId || DEFAULT_AGY_MODEL_ID)}</code>\n` +
       `• <b>Model Level:</b> <code>${escapeHtml(modelInfo.effort || DEFAULT_AGY_MODEL_LEVEL)}</code>\n\n` +
-      `<b>Step 1 of 2: Select AI Engine:</b>\n\n` +
+      `<b>Step 1 of 2: Select AI Engine</b>\n\n` +
       `Choose an engine for this workspace:`;
 
     const backCallback = this.settingsBackTargetByChatWs.get(`${chatId}:${ws.id}`) || 'cfg:menu';
@@ -5477,7 +5477,7 @@ export class BotController {
 
     const suggestIntro =
       suggestions.length > 0
-        ? `\n💡 <b>Suggested fixes found in repos:</b>`
+        ? `\n💡 <b>Suggested fixes found in repos</b>`
         : `\nReply with another branch name, or confirm to use <code>${escapeHtml(branchName)}</code> where present and fall back to <code>master</code> in missing repos.`;
 
     const text =
@@ -5568,11 +5568,11 @@ export class BotController {
     });
 
     const text =
-      `🧠 <b>Select AI Model & Level — ${escapeHtml(wsLabel)}:</b>\n\n` +
+      `🧠 <b>Select AI Model & Level — ${escapeHtml(wsLabel)}</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
       `• <b>AI Model:</b> <code>${escapeHtml(updatedModelInfo.modelId || DEFAULT_AGY_MODEL_ID)}</code>\n` +
       `• <b>Model Level:</b> <code>${escapeHtml(updatedModelInfo.effort || DEFAULT_AGY_MODEL_LEVEL)}</code>\n\n` +
-      `<b>Step 2 of 2: Select Model & Level:</b>\n\n` +
+      `<b>Step 2 of 2: Select Model & Level</b>\n\n` +
       `Choose a model and effort level for <b>${escapeHtml(engineLabel)}</b>:`;
 
     const engineActionRow =
@@ -5733,7 +5733,7 @@ export class BotController {
     await this.telegram.sendMessage({
       chatId,
       text:
-        `✅ <b>Updated AI model for ${escapeHtml(wsLabel)}:</b>\n\n` +
+        `✅ <b>Updated AI model for ${escapeHtml(wsLabel)}</b>\n\n` +
         `• Model: <code>${escapeHtml(ws.model || DEFAULT_AGY_MODEL_ID)}</code>\n` +
         `• Level: <code>${escapeHtml(ws.modelLevel || DEFAULT_AGY_MODEL_LEVEL)}</code>`
     });
@@ -5768,7 +5768,7 @@ export class BotController {
       await this.sendCurrentWorkspaceGatePrompt(
         chatId,
         ws,
-        `🗂 <b>Switched to Workspace:</b>\n\n<b>${escapeHtml(wsLabel)}</b>\n\nResuming pending step:`
+        `🗂 <b>Switched to Workspace</b>\n\n<b>${escapeHtml(wsLabel)}</b>\n\nResuming pending step:`
       );
       return;
     }
@@ -5874,7 +5874,7 @@ export class BotController {
     const { liveUrl, stagingUrl } = this.resolveWorkspaceDisplayUrls(freshWs);
 
     const infoSections = [
-      `🗂 <b>Workspace Selected:</b>\n\n<b>${escapeHtml(wsLabel)}</b>\n<code>${escapeHtml(freshWs.path)}</code>`,
+      `🗂 <b>Workspace Selected</b>\n\n<b>${escapeHtml(wsLabel)}</b>\n<code>${escapeHtml(freshWs.path)}</code>`,
       `🧠 AI Model: <code>${escapeHtml(modelInfo.displayLabel)}</code> [${escapeHtml(engineTag)}]`
     ];
 
@@ -6020,7 +6020,7 @@ export class BotController {
     if (!desktopSession || !isDesktopSessionActive(desktopSession)) {
       await this.telegram.sendMessage({
         chatId,
-        text: `⚠️ <b>No Active Desktop Session Found:</b>\n\nCould not find an active desktop session for <b>${escapeHtml(wsLabel)}</b> on this Mac.`
+        text: `⚠️ <b>No Active Desktop Session Found</b>\n\nCould not find an active desktop session for <b>${escapeHtml(wsLabel)}</b> on this Mac.`
       });
       return;
     }
@@ -6029,7 +6029,7 @@ export class BotController {
     if (!hasDiff) {
       await this.telegram.sendMessage({
         chatId,
-        text: `⚠️ <b>No Uncommitted Diff Found:</b>\n\nThere is no uncommitted code diff in <b>${escapeHtml(wsLabel)}</b> to intercept.`
+        text: `⚠️ <b>No Uncommitted Diff Found</b>\n\nThere is no uncommitted code diff in <b>${escapeHtml(wsLabel)}</b> to intercept.`
       });
       return;
     }
@@ -6054,13 +6054,13 @@ export class BotController {
         : desktopSession.conversationId;
 
     const cardLines = [
-      `📥 <b>Intercepted Desktop Session in ${escapeHtml(wsLabel)}:</b>`,
+      `📥 <b>Intercepted Desktop Session in ${escapeHtml(wsLabel)}</b>`,
       `🖥 <b>Source:</b> ${escapeHtml(sourceLabel)} (<code>${escapeHtml(convIdShort)}</code>)`,
-      `💬 <b>Last Desktop Request:</b>\n<i>${escapeHtml(truncatedPrompt)}</i>`
+      `💬 <b>Last Desktop Request</b>\n<i>${escapeHtml(truncatedPrompt)}</i>`
     ];
 
     if (truncatedResponse) {
-      cardLines.push(`🤖 <b>Last Agent Response:</b>\n<i>${escapeHtml(truncatedResponse)}</i>`);
+      cardLines.push(`🤖 <b>Last Agent Response</b>\n<i>${escapeHtml(truncatedResponse)}</i>`);
     }
 
     cardLines.push(
@@ -6117,8 +6117,8 @@ export class BotController {
     await this.configStore.saveState();
 
     const sameChatHeader = st.conversationId
-      ? `✅ <b>Same Chat</b> (<code>${escapeHtml(st.conversationId.slice(0, 8))}</code>):`
-      : `✅ <b>Same Chat:</b>`;
+      ? `✅ <b>Same Chat</b> (<code>${escapeHtml(st.conversationId.slice(0, 8))}</code>)`
+      : `✅ <b>Same Chat</b>`;
 
     await this.telegram.sendMessage({
       chatId,
@@ -6167,7 +6167,7 @@ export class BotController {
     await this.telegram.sendMessage({
       chatId,
       text:
-        `🆕 <b>New Chat:</b>\n\n` +
+        `🆕 <b>New Chat</b>\n\n` +
         `<b>${escapeHtml(wsLabel)}</b>\n\n` +
         `Type your message or attach a photo (with or without caption):`,
       replyMarkup: {
@@ -6231,7 +6231,7 @@ export class BotController {
     await this.telegram.sendMessage({
       chatId,
       text:
-        `📜 <b>Latest ${messages.length} of ${total} message(s) in ${escapeHtml(wsLabel)}:</b>\n\n` +
+        `📜 <b>Latest ${messages.length} of ${total} message(s) in ${escapeHtml(wsLabel)}</b>\n\n` +
         formatted
     });
   }
@@ -6380,7 +6380,7 @@ export class BotController {
     const anchorSnippet = queueInfo?.anchorLink ? `\n${queueInfo.anchorLink}` : '';
     const queueTag = queueInfo?.queueTag || (queueInfo?.queueNumber ? `#${queueInfo.queueNumber}` : '');
     const queueSnippet = queueTag
-      ? `📥 <b>Queued Request (${queueTag}):</b>\n<i>"${escapeHtml(queueInfo.promptText)}"</i>${anchorSnippet}\n\n`
+      ? `📥 <b>Queued Request (${queueTag})</b>\n<i>"${escapeHtml(queueInfo.promptText)}"</i>${anchorSnippet}\n\n`
       : '';
 
     const statusText = isAddFix
@@ -6661,7 +6661,7 @@ export class BotController {
               : '';
             const anchorSnippet = qInfo?.anchorLink ? `\n${qInfo.anchorLink}` : '';
             const queueSnippet = qTag
-              ? `📥 <b>Queued Request (${qTag}):</b>\n<i>"${escapeHtml(qInfo.promptText)}"</i>${anchorSnippet}\n\n`
+              ? `📥 <b>Queued Request (${qTag})</b>\n<i>"${escapeHtml(qInfo.promptText)}"</i>${anchorSnippet}\n\n`
               : '';
             this.telegram
               .editMessageText({
@@ -6753,7 +6753,7 @@ export class BotController {
 
       await this.telegram.sendMessage({
         chatId,
-        text: `🤖 <b>${escapeHtml(wsLabel)} — Agent Response:</b>\n\n${markdownToTelegramHtml(replyText)}`
+        text: `🤖 <b>${escapeHtml(wsLabel)} — Agent Response</b>\n\n${markdownToTelegramHtml(replyText)}`
       });
       this.log('agent', `Turn execution finished in workspace "${wsLabel}".`, wsLabel);
       this.log('stage', 'Ready for Telegram requests');
@@ -6780,7 +6780,7 @@ export class BotController {
 
         await this.telegram.sendMessage({
           chatId,
-          text: `🤖 <b>${escapeHtml(wsLabel)} — Agent Response:</b>\n\n${markdownToTelegramHtml(replyText)}`
+          text: `🤖 <b>${escapeHtml(wsLabel)} — Agent Response</b>\n\n${markdownToTelegramHtml(replyText)}`
         });
         this.log('agent', `Turn execution finished in workspace "${wsLabel}".`, wsLabel);
       } else {
@@ -6900,7 +6900,7 @@ export class BotController {
           const sentWarn = await this.telegram.sendMessage({
             chatId,
             text:
-              `⚠️ <b>Agent failed in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `⚠️ <b>Agent failed in ${escapeHtml(wsLabel)}</b>\n\n` +
               `${escapeHtml(cleanErrorText)}\n\n` +
               `Code edits were made before stopping and have been preserved.`,
             replyMarkup: retryKeyboard
@@ -6930,7 +6930,7 @@ export class BotController {
           const sentFixErr = await this.telegram.sendMessage({
             chatId,
             text:
-              `❌ <b>Agent failed while fixing Jenkins build in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `❌ <b>Agent failed while fixing Jenkins build in ${escapeHtml(wsLabel)}</b>\n\n` +
               `${escapeHtml(cleanErrorText)}\n\n` +
               `Tap <b>Retry</b> to try fixing again.`,
             replyMarkup: retryKeyboard
@@ -6988,7 +6988,7 @@ export class BotController {
           const sentFailed = await this.telegram.sendMessage({
             chatId,
             text:
-              `❌ <b>Agent failed in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `❌ <b>Agent failed in ${escapeHtml(wsLabel)}</b>\n\n` +
               `${escapeHtml(cleanErrorText)}\n\n` +
               (remainingQueueCount > 0
                 ? `Continuing with ${remainingQueueCount} queued message${remainingQueueCount === 1 ? '' : 's'}…`
@@ -7022,7 +7022,7 @@ export class BotController {
           const sentAddFixErr = await this.telegram.sendMessage({
             chatId,
             text:
-              `❌ <b>Agent failed while applying fix in ${escapeHtml(wsLabel)}:</b>\n\n` +
+              `❌ <b>Agent failed while applying fix in ${escapeHtml(wsLabel)}</b>\n\n` +
               `${escapeHtml(cleanErrorText)}\n\n` +
               `Existing uncommitted edits are preserved.`,
             replyMarkup: retryKeyboard
@@ -7186,7 +7186,7 @@ export class BotController {
         await this.configStore.saveState();
         await this.telegram.sendMessage({
           chatId,
-          text: `❌ <b>Git commit/push failed during fix:</b>\n<code>${escapeHtml(gitErr.message)}</code>`
+          text: `❌ <b>Git commit/push failed during fix</b>\n<code>${escapeHtml(gitErr.message)}</code>`
         });
         await this.sendCommitPrompt(chatId, ws, deltas);
         return;
@@ -7200,8 +7200,8 @@ export class BotController {
 
       const hasPushed = commits.some((c) => c.pushed);
       const title = hasPushed
-        ? `✅ <b>Auto-committed &amp; pushed fix for Jenkins build failure:</b>\n\n`
-        : `✅ <b>Auto-committed fix locally for Jenkins build failure (no origin):</b>\n\n`;
+        ? `✅ <b>Auto-committed &amp; pushed fix for Jenkins build failure</b>\n\n`
+        : `✅ <b>Auto-committed fix locally for Jenkins build failure (no origin)</b>\n\n`;
 
       await this.telegram.sendMessage({
         chatId,
@@ -7280,12 +7280,12 @@ export class BotController {
         lines.push('  <i>(Local commit created during turn)</i>');
       }
       repoBlocks.push(
-        `📦 <b>${escapeHtml(d.repoName)}</b> (branch: <code>${escapeHtml(d.branch)}</code>):\n${lines.join('\n')}`
+        `📦 <b>${escapeHtml(d.repoName)}</b> (branch: <code>${escapeHtml(d.branch)}</code>)\n${lines.join('\n')}`
       );
     }
 
     return (
-      `📝 <b>Changes made in ${escapeHtml(wsLabel)}</b> (${totalFiles} file${totalFiles === 1 ? '' : 's'} in ${deltas.length} repo${deltas.length === 1 ? '' : 's'}):\n\n` +
+      `📝 <b>Changes made in ${escapeHtml(wsLabel)}</b> (${totalFiles} file${totalFiles === 1 ? '' : 's'} in ${deltas.length} repo${deltas.length === 1 ? '' : 's'})\n\n` +
       `${repoBlocks.join('\n\n')}\n\n` +
       `<b>Commit &amp; push these changes?</b>`
     );
@@ -7429,7 +7429,7 @@ export class BotController {
     const sent = await this.telegram.sendMessage({
       chatId,
       text:
-        `➕ <b>Add Fix in ${escapeHtml(wsLabel)}:</b>\n\n` +
+        `➕ <b>Add Fix in ${escapeHtml(wsLabel)}</b>\n\n` +
         `Reply with what to fix or modify in the current process (your uncommitted changes are preserved):`,
       replyMarkup: {
         inline_keyboard: [[{ text: '« Back', callback_data: `cmt:back:${ws.id}` }]]
@@ -7471,7 +7471,7 @@ export class BotController {
     const sent = await this.telegram.sendMessage({
       chatId,
       text:
-        `🌿 <b>Custom Branch for ${escapeHtml(wsLabel)}:</b>\n\n` +
+        `🌿 <b>Custom Branch for ${escapeHtml(wsLabel)}</b>\n\n` +
         `Reply with the branch name to commit &amp; push to (e.g. <code>feat/mobile-fix</code>):`,
       replyMarkup: {
         inline_keyboard: [[{ text: '« Back', callback_data: `cmt:back:${ws.id}` }]]
@@ -7558,7 +7558,7 @@ export class BotController {
         const sent = await this.telegram.sendMessage({
           chatId,
           text:
-            `⚠️ <b>Local commit created, but git push failed:</b>\n` +
+            `⚠️ <b>Local commit created, but git push failed</b>\n` +
             `<code>${escapeHtml(gitErr.message)}</code>`,
           replyMarkup: {
             inline_keyboard: [
@@ -7579,7 +7579,7 @@ export class BotController {
       await this.configStore.saveState();
       await this.telegram.sendMessage({
         chatId,
-        text: `❌ <b>Git commit failed:</b>\n<code>${escapeHtml(gitErr.message)}</code>`
+        text: `❌ <b>Git commit failed</b>\n<code>${escapeHtml(gitErr.message)}</code>`
       });
       await this.sendCommitPrompt(chatId, ws, st.pendingDeltas);
       return;
@@ -7596,8 +7596,8 @@ export class BotController {
     const hasPushed = commits.some((c) => c.pushed);
     const titlePrefix = autoApproved ? '⚡ <b>Auto-approved — ' : '✅ <b>';
     const title = hasPushed
-      ? `${titlePrefix}Committed &amp; pushed${customBranch ? ` to custom branch "${escapeHtml(customBranch)}"` : ''}:</b>\n\n`
-      : `${titlePrefix}Committed locally${customBranch ? ` to branch "${escapeHtml(customBranch)}"` : ''} (no origin):</b>\n\n`;
+      ? `${titlePrefix}Committed &amp; pushed${customBranch ? ` to custom branch "${escapeHtml(customBranch)}"` : ''}</b>\n\n`
+      : `${titlePrefix}Committed locally${customBranch ? ` to branch "${escapeHtml(customBranch)}"` : ''} (no origin)</b>\n\n`;
 
     await this.telegram.sendMessage({
       chatId,
@@ -7735,7 +7735,7 @@ export class BotController {
     } catch (err) {
       const sent = await this.telegram.sendMessage({
         chatId,
-        text: `❌ <b>Git push still failed:</b>\n<code>${escapeHtml(err.message)}</code>`,
+        text: `❌ <b>Git push still failed</b>\n<code>${escapeHtml(err.message)}</code>`,
         replyMarkup: {
           inline_keyboard: [
             [
@@ -7855,7 +7855,7 @@ export class BotController {
         const cmdsDesc = stagingCmdRepos
           .map((r) => ` - <b>${escapeHtml(r.name)}</b>: <code>${escapeHtml(r.stagingCommand.trim())}</code>`)
           .join('\n');
-        bodyText = `${heading}\n\n⚙️ <b>CLI Commands:</b>\n${cmdsDesc}\n\n${jobsDesc}`;
+        bodyText = `${heading}\n\n⚙️ <b>CLI Commands</b>\n${cmdsDesc}\n\n${jobsDesc}`;
       } else {
         bodyText = `${heading}\n\n${jobsDesc}`;
       }
@@ -8246,9 +8246,9 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
+            `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -8261,9 +8261,9 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
+          `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
           inline_keyboard: [
             [
@@ -8421,8 +8421,8 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Jenkins Build Failed:</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `❌ <b>Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -8435,8 +8435,8 @@ export class BotController {
         const sent = await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Rollback Jenkins Build Failed:</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>`,
+            `❌ <b>Rollback Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>`,
           replyMarkup: {
             inline_keyboard: [
               [
@@ -8658,9 +8658,9 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+            `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
+            `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -8672,9 +8672,9 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+          `❌ <b>Local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
+          `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>`,
         replyMarkup: {
           inline_keyboard: [
             [
@@ -8834,8 +8834,8 @@ export class BotController {
     const sent = await this.telegram.sendMessage({
       chatId,
       text:
-        `❌ <b>Jenkins Build Failed:</b> ${jobTitle}\n\n` +
-        `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+        `❌ <b>Jenkins Build Failed</b> ${jobTitle}\n\n` +
+        `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
         `<b>Revert commit or fix error with AI?</b>`,
       replyMarkup: {
         inline_keyboard: [
@@ -9196,9 +9196,9 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
+            `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -9210,9 +9210,9 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
+          `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
         replyMarkup: {
           inline_keyboard: [
@@ -9357,8 +9357,8 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production Jenkins Build Failed:</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-            `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -9370,8 +9370,8 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production Jenkins Build Failed:</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-          `<b>Error Log:</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+          `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+          `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
         replyMarkup: {
           inline_keyboard: [
@@ -9506,9 +9506,9 @@ export class BotController {
         await this.telegram.sendMessage({
           chatId,
           text:
-            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+            `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
             `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-            `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
+            `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
             `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
         });
         return;
@@ -9517,9 +9517,9 @@ export class BotController {
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
-          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed:</b>\n` +
+          `❌ <b>Production local ${escapeHtml(failedCmd.repoName)} command failed</b>\n` +
           `<code>${escapeHtml(failedCmd.command)}</code>\n\n` +
-          `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
+          `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>\n\n` +
           `<b>Retry production deploy, skip prod, or revert commit?</b>`,
         replyMarkup: {
           inline_keyboard: [
@@ -9642,7 +9642,7 @@ export class BotController {
       // Output revert action explicitly via message text!
       await this.telegram.sendMessage({
         chatId,
-        text: `↩️ <b>Reverted last commit(s) as bad:</b>\n\n${revLines.join('\n')}`
+        text: `↩️ <b>Reverted last commit(s) as bad</b>\n\n${revLines.join('\n')}`
       });
 
       const matchedRevTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: true });
@@ -9684,7 +9684,7 @@ export class BotController {
       await this.configStore.saveState();
       const sent = await this.telegram.sendMessage({
         chatId,
-        text: `❌ <b>Git revert error:</b>\n<code>${escapeHtml(revErr.message)}</code>`,
+        text: `❌ <b>Git revert error</b>\n<code>${escapeHtml(revErr.message)}</code>`,
         replyMarkup: {
           inline_keyboard: [[{ text: '🔄 Retry Revert', callback_data: `ok:rev:${ws.id}` }]]
         }
@@ -9882,9 +9882,9 @@ export class BotController {
           const sent = await this.telegram.sendMessage({
             chatId,
             text:
-              `${prefix}❌ <b>${isProdFail ? 'Production local' : 'Local'} ${escapeHtml(fc.repoName || '')} command failed:</b>\n` +
+              `${prefix}❌ <b>${isProdFail ? 'Production local' : 'Local'} ${escapeHtml(fc.repoName || '')} command failed</b>\n` +
               `<code>${escapeHtml(fc.command || '')}</code>\n\n` +
-              `<b>Output:</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>` +
+              `<b>Output</b>\n<pre><code>${escapeHtml(fullErrorOutput)}</code></pre>` +
               (isProdFail ? `\n\n<b>Retry production deploy, skip prod, or revert commit?</b>` : ''),
             replyMarkup: {
               inline_keyboard: isProdFail

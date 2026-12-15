@@ -1482,7 +1482,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const ideMenuMsg = mockTg.lastSent();
     assert.match(
       ideMenuMsg.text,
-      /🗂 <b>Select a Workspace:<\/b>\n\n🟢 <i>Ready<\/i>\n⏳ <i>Running<\/i>\n🟣 <i>Waiting for your Yes\/No<\/i>/
+      /🗂 <b>Select a Workspace<\/b>\n\n🟢 <i>Ready<\/i>\n⏳ <i>Running<\/i>\n🟣 <i>Waiting for your Yes\/No<\/i>/
     );
     // 2 workspaces (even) -> Row 1 has 2 workspaces, Row 2 has full-width ⚙️ Settings
     assert.equal(ideMenuMsg.reply_markup.inline_keyboard.length, 2);
@@ -1531,7 +1531,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(REPLY_BTN_SWITCH_IDE, '🔀 Workspace');
     assert.match(
       selectMsg.text,
-      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
+      /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
     );
     assert.doesNotMatch(selectMsg.text, /Staging URL:/);
     assert.doesNotMatch(selectMsg.text, /Production URL:/);
@@ -1597,7 +1597,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     );
     assert.match(
       mockTg.lastSent().text,
-      /🗂 <b>Workspace Selected:<\/b>\n\n<b>Payments Platform<\/b>/
+      /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b>/
     );
 
     // Without clicking ✅ Same Chat, typing a prompt immediately must auto-continue Same Chat!
@@ -1620,7 +1620,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('chat:new:payments'));
-    assert.match(mockTg.lastSent().text, /New Chat:[\s\S]*<b>Payments Platform<\/b>/);
+    assert.match(mockTg.lastSent().text, /New Chat<\/b>[\s\S]*<b>Payments Platform<\/b>/);
     assert.equal(configStore.getWorkspaceState('payments').conversationId, null);
     assert.deepEqual(mockTg.lastSent().reply_markup.inline_keyboard, [
       [{ text: '🧠 AI Model', callback_data: 'ide:cfg:payments' }]
@@ -1630,7 +1630,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('chat:same:payments'));
     assert.equal(mockTg.sentMessages.length, 1);
-    assert.match(mockTg.lastSent().text, /Same Chat.*:[\s\S]*<b>Payments Platform<\/b>/);
+    assert.match(mockTg.lastSent().text, /Same Chat<\/b>[\s\S]*<b>Payments Platform<\/b>/);
     const sameChatBtns = mockTg.lastSent().reply_markup.inline_keyboard.flat();
     const newChatBtnInSame = sameChatBtns.find((b) => b.callback_data === 'chat:new:payments');
     assert.equal(newChatBtnInSame.text, '🆕 New Chat');
@@ -2326,7 +2326,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('ide:sel:extra'));
     assert.equal(configStore.getUserSession(USER_ID).selectedWorkspaceId, 'extra');
-    assert.ok(mockTg.sentMessages.some((m) => /Switched to Workspace:<\/b>\n\n<b>Extra Service<\/b>/.test(m.text)));
+    assert.ok(mockTg.sentMessages.some((m) => /Switched to Workspace<\/b>\n\n<b>Extra Service<\/b>/.test(m.text)));
     assert.match(mockTg.lastSent().text, /Commit &amp; push these changes\?/);
 
     await controller.handleUpdate(makeCallback('cmt:no:extra'));
@@ -2724,7 +2724,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeUserMsg('Polish hero card markup'));
     await controller.waitForBackgroundTasks();
 
-    const agentMsg = mockTg.sentMessages.find((m) => /Agent Response:/.test(m.text));
+    const agentMsg = mockTg.sentMessages.find((m) => /Agent Response<\/b>/.test(m.text));
     assert.ok(agentMsg, 'expected Agent Response message');
     assert.equal(agentMsg.parse_mode, 'HTML');
     assert.match(agentMsg.text, /<b>Summary<\/b>/);
@@ -3023,7 +3023,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const interceptMsg = mockTg.lastSent();
     assert.match(
       interceptMsg.text,
-      /📥 <b>Intercepted Desktop Session in Payments Platform:<\/b>/
+      /📥 <b>Intercepted Desktop Session in Payments Platform<\/b>/
     );
     assert.match(interceptMsg.text, /🖥 <b>Source:<\/b> Antigravity Desktop IDE/);
     assert.match(interceptMsg.text, /Earlier desktop question 2/);
@@ -3073,7 +3073,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(strangerMsg);
     const sent = mockTg.lastSent();
-    assert.match(sent.text, /Access Restricted:/);
+    assert.match(sent.text, /Access Restricted<\/b>/);
     assert.match(sent.text, /https:\/\/github\.com\/madmicrowave\/mobile-agent-control/);
     assert.ok(
       sent.reply_markup.inline_keyboard.some((row) =>
@@ -3178,7 +3178,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Attempt 5 -> Exceeds 5 attempts -> Account Suspended! (replaces last message)
     mockTg.clearSent();
     await controller.handleUpdate(makeTestUserMsg('bad-5'));
-    assert.match(mockTg.lastSentOrEdited().text, /Access Suspended:/);
+    assert.match(mockTg.lastSentOrEdited().text, /Access Suspended<\/b>/);
     assert.match(mockTg.lastSentOrEdited().text, /exceeded 5 failed password attempts/);
     assert.match(mockTg.lastSentOrEdited().text, /account in <b>AI MAC → General → Telegram → Suspended Users<\/b>/);
     assert.equal(mockTg.sentMessages.length, 0);
@@ -3427,7 +3427,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Verify single combined message includes skipping notice, Antigravity working, and queue details
     assert.match(combinedWorkingMsg.text, /executing queued message \(#1\)/i);
     assert.match(combinedWorkingMsg.text, /Antigravity working…/i);
-    assert.match(combinedWorkingMsg.text, /Queued Request \(#1\):/i);
+    assert.match(combinedWorkingMsg.text, /Queued Request \(#1\)<\/b>/i);
     assert.match(combinedWorkingMsg.text, /Start turn 2 queued/);
     // Verify anchored to original user request via reply_to_message_id
     assert.equal(combinedWorkingMsg.reply_to_message_id, turn2UserMsg.message.message_id);
@@ -3639,7 +3639,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Verify reason header contains (#1/2 waiting)
     assert.match(combinedWorkingMsg.text, /executing queued message \(#1\/2 waiting\) next…/i);
     // Verify Queued Request header contains (#1/2 waiting)
-    assert.match(combinedWorkingMsg.text, /Queued Request \(#1\/2 waiting\):/i);
+    assert.match(combinedWorkingMsg.text, /Queued Request \(#1\/2 waiting\)<\/b>/i);
     assert.match(combinedWorkingMsg.text, /Queued request A/);
 
     // Remaining in queue: 2 messages (#2 and #3)
@@ -3727,7 +3727,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Verify response sent as normal agent response (NOT ❌ Agent stopped/failed)
     assert.ok(
       mockTg.sentMessages.some((m) =>
-        /Agent Response:.*All 4 requested changes have been implemented/s.test(m.text)
+        /Agent Response<\/b>[\s\S]*All 4 requested changes have been implemented/.test(m.text)
       ),
       'Normal agent response must be sent'
     );
@@ -3772,7 +3772,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       'Timeout must not send failure error message'
     );
     assert.ok(
-      mockTg.sentMessages.some((m) => /Agent Response:/i.test(m.text)),
+      mockTg.sentMessages.some((m) => /Agent Response<\/b>/i.test(m.text)),
       'Must send normal agent response on timeout'
     );
 
@@ -3999,7 +3999,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const gateMsg = mockTg.lastSent();
     assert.ok(gateMsg, 'Gate message must be sent');
     assert.match(gateMsg.text, /⏳ Antigravity agent is currently running in <b>/);
-    assert.match(gateMsg.text, /💬 <b>Active Request:<\/b>/);
+    assert.match(gateMsg.text, /💬 <b>Active Request<\/b>/);
     assert.match(gateMsg.text, /Refactor auth session handling and token validation/);
     assert.equal(gateMsg.reply_to_message_id, userMessageId);
 
@@ -4008,13 +4008,13 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.sendCurrentWorkspaceGatePrompt(
       CHAT_ID,
       ws,
-      `🗂 <b>Switched to Workspace:</b>\n\n<b>${ws.label || ws.id}</b>\n\nResuming pending step:`
+      `🗂 <b>Switched to Workspace</b>\n\n<b>${ws.label || ws.id}</b>\n\nResuming pending step:`
     );
     const switchedMsg = mockTg.lastSent();
     assert.ok(switchedMsg, 'Switched message must be sent');
     assert.match(
       switchedMsg.text,
-      /Switched to Workspace:[\s\S]*⏳ Antigravity agent is currently running\.\.\.[\s\S]*Resuming pending step:[\s\S]*Active Request:/
+      /Switched to Workspace<\/b>[\s\S]*⏳ Antigravity agent is currently running\.\.\.[\s\S]*Resuming pending step:[\s\S]*Active Request<\/b>/
     );
     assert.equal(switchedMsg.reply_to_message_id, userMessageId);
 
@@ -4025,7 +4025,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     const queuePrompt = mockTg.lastSent();
     assert.ok(queuePrompt, 'Queue prompt must be sent');
-    assert.match(queuePrompt.text, /💬 <b>Active Request:<\/b>/);
+    assert.match(queuePrompt.text, /💬 <b>Active Request<\/b>/);
     assert.match(queuePrompt.text, /Refactor auth session handling and token validation/);
     assert.equal(queuePrompt.reply_to_message_id, secondUserMsg.message.message_id);
 
@@ -4214,7 +4214,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
     assert.match(
       mockTg.lastSent().text,
-      /⚙️ <b>CLI Commands:<\/b>\n - <b>payments_gate<\/b>: <code>echo "staging:/
+      /⚙️ <b>CLI Commands<\/b>\n - <b>payments_gate<\/b>: <code>echo "staging:/
     );
 
     mockJenkins.triggeredBuilds.length = 0;
@@ -4225,7 +4225,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     // Staging command should have executed inside repo folder
     const stagingContent = await fsp.readFile(stagingMarker, 'utf8');
     assert.ok(stagingContent.includes(gateRepo.path));
-    assert.ok(mockTg.sentMessages.some((m) => /CLI Commands:/.test(m.text)));
+    assert.ok(mockTg.sentMessages.some((m) => /CLI Commands<\/b>/.test(m.text)));
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
 
     // Trigger Production deploy
@@ -4242,7 +4242,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
           /Production (local payments_gate command finished|.*Deploy Succeeded)!/i.test(m.text)
         )
       );
-      assert.ok(mockTg.sentMessages.some((m) => /CLI Commands:/.test(m.text)));
+      assert.ok(mockTg.sentMessages.some((m) => /CLI Commands<\/b>/.test(m.text)));
     } finally {
       // Cleanup markers and commands
       await fsp.rm(stagingMarker, { force: true });
@@ -5702,7 +5702,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(capturedRuns[0].imagePaths.length, 1);
 
     const firstFailMsg = mockTg.lastSent();
-    assert.match(firstFailMsg.text, /❌ <b>Agent failed in Payments Platform:<\/b>/);
+    assert.match(firstFailMsg.text, /❌ <b>Agent failed in Payments Platform<\/b>/);
     assert.match(
       firstFailMsg.text,
       /Our servers are experiencing high traffic right now, please try again in a minute\./
@@ -5755,7 +5755,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(capturedRuns[2].imagePaths.length, 1);
     assert.ok(
       mockTg.sentMessages.some((m) =>
-        /Agent Response:.*Portfolio hero animation updated successfully!/s.test(m.text)
+        /Agent Response<\/b>[\s\S]*Portfolio hero animation updated successfully!/.test(m.text)
       )
     );
     assert.equal(configStore.getWorkspaceState('payments').lastFailedRequest, null);
