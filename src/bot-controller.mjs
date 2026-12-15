@@ -4788,15 +4788,14 @@ export class BotController {
 
       const rows = [];
 
-      // Dedicated project settings button for each configured Workspace
-      for (const item of allWorkspaces) {
-        const itemLabel = this.getWorkspaceLabel(item);
-        rows.push([
-          {
-            text: `🛠️ ${itemLabel}`,
+      // Dedicated 2-column project settings buttons for each configured Workspace
+      for (let i = 0; i < allWorkspaces.length; i += 2) {
+        rows.push(
+          allWorkspaces.slice(i, i + 2).map((item) => ({
+            text: `🛠️ ${this.getWorkspaceLabel(item)}`,
             callback_data: `cfg:ws:${item.id}`
-          }
-        ]);
+          }))
+        );
       }
       rows.push([{ text: '« Back', callback_data: 'ide:menu' }]);
 

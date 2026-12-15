@@ -1502,7 +1502,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.match(settingsMsg.text, /⚙️ <b>Settings:<\/b>/);
     assert.doesNotMatch(settingsMsg.text, /AI Model Settings|Select a Workspace below to change its AI model|→ <code>/);
     assert.doesNotMatch(settingsMsg.text, /X=5|X=10/);
-    const settingsFlatBtns = settingsMsg.reply_markup.inline_keyboard.flat();
+    const settingsRows = settingsMsg.reply_markup.inline_keyboard;
+    assert.equal(settingsRows.length, 2, 'Two workspaces form 1 two-column row + 1 full-width Back row');
+    assert.equal(settingsRows[0].length, 2);
+    assert.deepEqual(settingsRows[1], [{ text: '« Back', callback_data: 'ide:menu' }]);
+    const settingsFlatBtns = settingsRows.flat();
     const settingsCbs = settingsFlatBtns.map((b) => b.callback_data);
     assert.ok(!settingsCbs.some((c) => c.startsWith('cfg:x:')));
     assert.ok(settingsCbs.includes('cfg:ws:payments'));
