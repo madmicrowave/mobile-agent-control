@@ -4504,6 +4504,23 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         doneTexts.includes(`<pre><code>${realJenkinsRoot}</code></pre>`),
         `Expected pwd output in <pre><code> to equal repo root ${realJenkinsRoot}, got:\n${doneTexts}`
       );
+
+      // Verify closed stdin (no hang on `read`) + ANSI stripping + clean exit code error message
+      const ansiAndStdinRes = await controller.executeRepoCliCommand(
+        localJenkinsRepo,
+        'printf "\\033[0;32mTarget: HS1 only\\033[0m\\n"; read -r ANSWER || true; echo "after-read:$ANSWER"',
+        { env: 'staging', wsLabel: 'Payments Platform', ws }
+      );
+      assert.equal(ansiAndStdinRes.success, true);
+      assert.equal(ansiAndStdinRes.output, 'Target: HS1 only\nafter-read:');
+
+      const failRes = await controller.executeRepoCliCommand(
+        localJenkinsRepo,
+        'printf "\\033[1;31mBad flag\\033[0m\\n"; exit 7',
+        { env: 'staging', wsLabel: 'Payments Platform', ws }
+      );
+      assert.equal(failRes.success, false);
+      assert.match(failRes.output, /^Bad flag[\s\S]*Command exited with code 7$/);
     } finally {
       ws.repos = ws.repos.filter((r) => r !== localJenkinsRepo);
       st.phase = 'IDLE';

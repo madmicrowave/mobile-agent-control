@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { execSync, execFile } from 'node:child_process';
+import { execSync, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { expandUserPath } from './config.mjs';
@@ -238,6 +238,82 @@ export function parseMacAppControlIntent(rawText) {
     return 'update_app';
   }
   return null;
+}
+
+function stripAnsiCodes(text) {
+  return String(text || '').replace(/\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*\x07)/g, '');
+}
+
+function runShellCommandDetachedStdin(command, { cwd, env, timeoutMs = 300_000, maxBuffer = 10 * 1024 * 1024 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn('/bin/bash', ['-c', command], {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let totalBytes = 0;
+    let timedOut = false;
+    let finished = false;
+
+    const timer = setTimeout(() => {
+      if (finished) return;
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (!finished) {
+          try {
+            child.kill('SIGKILL');
+          } catch {}
+        }
+      }, 2000);
+    }, timeoutMs);
+
+    const appendChunk = (arr, chunk) => {
+      if (totalBytes >= maxBuffer) return;
+      const slice = totalBytes + chunk.length > maxBuffer
+        ? chunk.subarray(0, maxBuffer - totalBytes)
+        : chunk;
+      totalBytes += slice.length;
+      arr.push(slice);
+    };
+
+    child.stdout?.on('data', (chunk) => appendChunk(stdoutChunks, chunk));
+    child.stderr?.on('data', (chunk) => appendChunk(stderrChunks, chunk));
+
+    child.on('error', (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({
+        ok: false,
+        code: null,
+        timedOut,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        errorMessage: err?.message || String(err)
+      });
+    });
+
+    child.on('close', (code, signal) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      if (code === 0 && !timedOut) {
+        resolve({ ok: true, code: 0, timedOut: false, stdout, stderr, errorMessage: '' });
+        return;
+      }
+      const reason = timedOut
+        ? `Command timed out after ${Math.round(timeoutMs / 1000)}s`
+        : signal
+          ? `Command terminated by signal ${signal}`
+          : `Command exited with code ${code ?? 'unknown'}`;
+      resolve({ ok: false, code, timedOut, stdout, stderr, errorMessage: reason });
+    });
+  });
 }
 
 function readAppPackageVersion() {
@@ -645,37 +721,41 @@ export class BotController {
       ])
     ].join(path.delimiter);
 
-    this.log('stage', `Running local ${repo.name} command (${env}) in ${repoPath}: ${trimmedCmd}`);
+    this.log('stage', `Running CLI command (${repo.name}, ${env}) in ${repoPath}: ${trimmedCmd}`);
     this.log('cli', `[${repo.name}] (${env}) (${repoPath}) $ ${trimmedCmd}`, wsLabel);
-    try {
-      const { stdout, stderr } = await execFileAsync('/bin/bash', ['-c', trimmedCmd], {
-        cwd: repoPath,
-        env: {
-          ...process.env,
-          PWD: repoPath,
-          PATH: mergedPath
-        },
-        timeout: 300_000,
-        maxBuffer: 10 * 1024 * 1024
-      });
-      const output = (stdout + (stderr ? `\n${stderr}` : '')).trim();
-      if (output) {
-        this.log('cli', `[${repo.name}] output:\n${output}`, wsLabel);
+    const res = await runShellCommandDetachedStdin(trimmedCmd, {
+      cwd: repoPath,
+      env: {
+        ...process.env,
+        PWD: repoPath,
+        PATH: mergedPath
+      },
+      timeoutMs: 300_000,
+      maxBuffer: 10 * 1024 * 1024
+    });
+
+    const cleanStdout = stripAnsiCodes(res.stdout);
+    const cleanStderr = stripAnsiCodes(res.stderr);
+    const combinedOutput = (cleanStdout + (cleanStderr ? `\n${cleanStderr}` : '')).trim();
+
+    if (res.ok) {
+      if (combinedOutput) {
+        this.log('cli', `[${repo.name}] output:\n${combinedOutput}`, wsLabel);
       }
-      return { success: true, output, repoName: repo.name, repoPath, command: trimmedCmd };
-    } catch (err) {
-      const errOutput = ((err.stdout || '') + '\n' + (err.stderr || '') + '\n' + (err.message || '')).trim();
-      this.log('cli', `[${repo.name}] command failed in ${repoPath}: ${err.message}`, wsLabel);
-      this.log('stage', `Local ${repo.name} command failed: ${err.message}`);
-      return {
-        success: false,
-        error: err.message,
-        output: errOutput,
-        repoName: repo.name,
-        repoPath,
-        command: trimmedCmd
-      };
+      return { success: true, output: combinedOutput, repoName: repo.name, repoPath, command: trimmedCmd };
     }
+
+    const errOutput = [combinedOutput, res.errorMessage].filter(Boolean).join('\n\n').trim();
+    this.log('cli', `[${repo.name}] command failed in ${repoPath}: ${res.errorMessage}`, wsLabel);
+    this.log('stage', `CLI command failed (${repo.name}): ${res.errorMessage}`);
+    return {
+      success: false,
+      error: res.errorMessage,
+      output: errOutput,
+      repoName: repo.name,
+      repoPath,
+      command: trimmedCmd
+    };
   }
 
   formatExecutedCliCommandsHtml(executedCmds = []) {
