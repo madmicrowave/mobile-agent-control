@@ -2445,31 +2445,18 @@ export class BotController {
           `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
           `<i>"${escapeHtml(preview)}"</i>\n\n` +
           `It will be executed before Jenkins deployment once the current agent finishes.`,
-        replyMarkup: {
-          inline_keyboard: [[{ text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${item.id}` }]]
-        }
+        replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, item.id, { includeRunAsFix: false })
       };
     }
 
-    const queueBtns = [];
-    if (st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT') {
-      queueBtns.push([
-        { text: '🔧 Run as Fix Now', callback_data: `agent:runfix:${ws.id}:${item.id}` }
-      ]);
-    }
-    queueBtns.push([
-      { text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${item.id}` }
-    ]);
-
+    const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
     return {
       preview,
       text:
         `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
         `<i>"${escapeHtml(preview)}"</i>\n\n` +
         `It will be executed once you complete or skip the current step.`,
-      replyMarkup: {
-        inline_keyboard: queueBtns
-      }
+      replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, item.id, { includeRunAsFix: showRunAsFix })
     };
   }
 
@@ -3684,11 +3671,7 @@ export class BotController {
       text:
         `📥 <b>Retry queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
         `<i>"${escapeHtml(preview)}"</i>`,
-      replyMarkup: {
-        inline_keyboard: [
-          [{ text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${candidateId}` }]
-        ]
-      }
+      replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, candidateId, { includeRunAsFix: false })
     });
 
     st.messageQueue.push({
@@ -4383,24 +4366,15 @@ export class BotController {
               `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
               `<i>"${escapeHtml(preview)}"</i>\n\n` +
               `It will be executed before Jenkins deployment once the current agent finishes.`,
-            replyMarkup: {
-              inline_keyboard: [[{ text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${candidateId}` }]]
-            }
+            replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, candidateId, {
+              includeRunAsFix: false
+            })
           });
           this.log('agent', `Message queued for workspace "${wsLabel}" (#${queuePos}): ${preview}`, wsLabel);
           return;
         }
 
-        const queueBtns = [];
-        if (st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT') {
-          queueBtns.push([
-            { text: '🔧 Run as Fix Now', callback_data: `agent:runfix:${ws.id}:${candidateId}` }
-          ]);
-        }
-        queueBtns.push([
-          { text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${candidateId}` }
-        ]);
-
+        const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
         await this.telegram.editMessageText({
           chatId,
           messageId,
@@ -4408,9 +4382,9 @@ export class BotController {
             `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
             `<i>"${escapeHtml(preview)}"</i>\n\n` +
             `It will be executed once you complete or skip the current step.`,
-          replyMarkup: {
-            inline_keyboard: queueBtns
-          }
+          replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, candidateId, {
+            includeRunAsFix: showRunAsFix
+          })
         });
         this.log('agent', `Message queued for workspace "${wsLabel}" (#${queuePos}): ${preview}`, wsLabel);
         return;
@@ -6349,24 +6323,72 @@ export class BotController {
     });
   }
 
-  #buildRunningAgentReplyMarkup(ws, st) {
+  #buildAutoContinueButton(ws, st) {
     const isArmed = Boolean(st?.autoContinue);
-    const autoBtn = isArmed
+    return isArmed
       ? { text: '✅ Auto Continue: ON', callback_data: `agent:autocont:${ws.id}` }
       : { text: '⚡ Auto Continue', callback_data: `agent:autocont:${ws.id}` };
+  }
+
+  #buildRunningAgentReplyMarkup(ws, st) {
     return {
       inline_keyboard: [
-        [autoBtn],
+        [this.#buildAutoContinueButton(ws, st)],
         [{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]
       ]
     };
+  }
+
+  #buildQueuedMessageReplyMarkup(ws, st, itemId, { includeRunAsFix = false } = {}) {
+    const rows = [[this.#buildAutoContinueButton(ws, st)]];
+    if (includeRunAsFix) {
+      rows.push([{ text: '🔧 Run as Fix Now', callback_data: `agent:runfix:${ws.id}:${itemId}` }]);
+    }
+    rows.push([{ text: '🗑 Remove from Queue', callback_data: `agent:dequeue:${ws.id}:${itemId}` }]);
+    return { inline_keyboard: rows };
+  }
+
+  async #syncAutoContinueKeyboards(ws, st, { chatId = null, clickedMessageId = null } = {}) {
+    const runningMarkup = this.#buildRunningAgentReplyMarkup(ws, st);
+    const updatedMsgIds = new Set();
+
+    const statusMsgId = st.activeTurn?.statusMessageId;
+    if (statusMsgId && st.phase === 'RUNNING_AGENT') {
+      await this.telegram.updateInlineKeyboard(
+        st.activeTurn?.chatId || chatId,
+        statusMsgId,
+        runningMarkup.inline_keyboard
+      );
+      updatedMsgIds.add(statusMsgId);
+    }
+
+    const showRunAsFix =
+      st.phase !== 'RUNNING_AGENT' &&
+      (st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT');
+    for (const qItem of st.messageQueue || []) {
+      if (!qItem?.queueMessageId) continue;
+      const qMarkup = this.#buildQueuedMessageReplyMarkup(ws, st, qItem.id, {
+        includeRunAsFix: showRunAsFix
+      });
+      await this.telegram.updateInlineKeyboard(
+        qItem.chatId || chatId,
+        qItem.queueMessageId,
+        qMarkup.inline_keyboard
+      );
+      updatedMsgIds.add(qItem.queueMessageId);
+    }
+
+    if (clickedMessageId && !updatedMsgIds.has(clickedMessageId)) {
+      await this.telegram.updateInlineKeyboard(chatId, clickedMessageId, runningMarkup.inline_keyboard);
+    }
   }
 
   async handleToggleAutoContinue(chatId, wsId, messageId = null) {
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
     const st = this.configStore.getWorkspaceState(ws.id);
-    if (st.phase !== 'RUNNING_AGENT') {
+    const hasQueue = Array.isArray(st.messageQueue) && st.messageQueue.length > 0;
+    if (st.phase !== 'RUNNING_AGENT' && !hasQueue) {
       if (messageId) {
         await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
       }
@@ -6379,24 +6401,24 @@ export class BotController {
     }
     await this.configStore.saveState();
 
-    const markup = this.#buildRunningAgentReplyMarkup(ws, st);
-    if (messageId) {
-      await this.telegram.updateInlineKeyboard(chatId, messageId, markup.inline_keyboard);
-    }
-    const statusMsgId = st.activeTurn?.statusMessageId;
-    if (statusMsgId && statusMsgId !== messageId) {
-      await this.telegram.updateInlineKeyboard(
-        st.activeTurn?.chatId || chatId,
-        statusMsgId,
-        markup.inline_keyboard
-      );
-    }
+    await this.#syncAutoContinueKeyboards(ws, st, {
+      chatId,
+      clickedMessageId: messageId
+    });
+
     const wsLabel = this.getWorkspaceLabel(ws);
     this.log(
       'agent',
-      `Auto Continue ${st.autoContinue ? 'enabled' : 'disabled'} for active run in "${wsLabel}"`,
+      `Auto Continue ${st.autoContinue ? 'enabled' : 'disabled'} for "${wsLabel}"`,
       wsLabel
     );
+
+    if (st.autoContinue && st.phase === 'AWAITING_COMMIT_CHOICE') {
+      await this.handleCommitYes(chatId, ws.id, '', {
+        autoApproved: true,
+        fromAutoContinue: true
+      });
+    }
   }
 
   // ── STEP 1: Run Antigravity Agent (Text + Up to 5 File/Photo Attachments) ──

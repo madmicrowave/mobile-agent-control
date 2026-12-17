@@ -3387,10 +3387,13 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const queuedEdited = mockTg.lastSentOrEdited();
     assert.match(queuedEdited.text, /Message queued \(#1\)/);
     assert.match(queuedEdited.text, /Start turn 2 queued/);
-    const queueButtons = queuedEdited.reply_markup?.inline_keyboard?.[0] || [];
-    assert.equal(queueButtons.length, 1);
-    assert.equal(queueButtons[0].text, '🗑 Remove from Queue');
-    assert.match(queueButtons[0].callback_data, /^agent:dequeue:payments:q_/);
+    const queueRows = queuedEdited.reply_markup?.inline_keyboard || [];
+    assert.equal(queueRows.length, 2);
+    assert.equal(queueRows[0].length, 1);
+    assert.equal(queueRows[0][0].text, '⚡ Auto Continue');
+    assert.equal(queueRows[1].length, 1);
+    assert.equal(queueRows[1][0].text, '🗑 Remove from Queue');
+    assert.match(queueRows[1][0].callback_data, /^agent:dequeue:payments:q_/);
 
     // 4) Finish Turn 1
     mockTg.clearSent();
@@ -3509,7 +3512,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     const queuedMsg = mockTg.lastSentOrEdited();
     assert.match(queuedMsg.text, /Message queued \(#1\)/);
-    const dequeueBtn = queuedMsg.reply_markup?.inline_keyboard?.[0]?.[0];
+    const dequeueBtn = (queuedMsg.reply_markup?.inline_keyboard || [])
+      .flat()
+      .find((b) => String(b.callback_data || '').startsWith('agent:dequeue:payments:'));
     assert.ok(dequeueBtn, 'Must have Remove from Queue button');
     assert.equal(dequeueBtn.text, '🗑 Remove from Queue');
     assert.match(dequeueBtn.callback_data, /^agent:dequeue:payments:/);
@@ -6800,8 +6805,12 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
           await fsp.writeFile(path.join(multiRepo.cloneDir, 'README.md'), 'step1\n', 'utf8');
           return { conversationId: 'conv-ac-1', response: 'Step 1 done.' };
         }
-        await fsp.writeFile(path.join(multiRepo.cloneDir, 'README.md'), 'step2\n', 'utf8');
-        return { conversationId: 'conv-ac-1', response: 'Step 2 done.' };
+        if (turnCallCount === 2) {
+          await fsp.writeFile(path.join(multiRepo.cloneDir, 'README.md'), 'step2\n', 'utf8');
+          return { conversationId: 'conv-ac-1', response: 'Step 2 done.' };
+        }
+        await fsp.writeFile(path.join(multiRepo.cloneDir, 'README.md'), 'step3\n', 'utf8');
+        return { conversationId: 'conv-ac-1', response: 'Step 3 done.' };
       };
 
       mockTg.clearSent();
@@ -6815,41 +6824,75 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         [['agent:autocont:autocont-multi-ws'], ['agent:stop:autocont-multi-ws']]
       );
 
-      // Queue Task 2 while Task 1 is running
+      // Queue Task 2 and Task 3 while Task 1 is running
       await controller.handleUpdate(makeUserMsg('Task 2 queued'));
-      const qPromptMsg = mockTg.lastSent();
-      const qBtn = qPromptMsg.reply_markup.inline_keyboard
+      const qPromptMsg2 = mockTg.lastSent();
+      const qBtn2 = qPromptMsg2.reply_markup.inline_keyboard
         .flat()
         .find((b) => String(b.callback_data || '').startsWith('agent:queue:autocont-multi-ws:'));
-      assert.ok(qBtn);
-      await controller.handleUpdate(makeCallback(qBtn.callback_data, qPromptMsg.message_id));
-      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').messageQueue.length, 1);
+      assert.ok(qBtn2);
+      await controller.handleUpdate(makeCallback(qBtn2.callback_data, qPromptMsg2.message_id));
+      const queuedCard2 = mockTg.lastSentOrEdited();
+      assert.match(queuedCard2.text, /Message queued \(#1\)/);
+      assert.deepEqual(
+        queuedCard2.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [
+          ['agent:autocont:autocont-multi-ws'],
+          [queuedCard2.reply_markup.inline_keyboard[1][0].callback_data]
+        ]
+      );
+      assert.equal(queuedCard2.reply_markup.inline_keyboard[0][0].text, '⚡ Auto Continue');
+      assert.equal(queuedCard2.reply_markup.inline_keyboard[1][0].text, '🗑 Remove from Queue');
 
-      // Tap Auto Continue button on working message -> toggles to ON
+      await controller.handleUpdate(makeUserMsg('Task 3 queued'));
+      const qPromptMsg3 = mockTg.lastSent();
+      const qBtn3 = qPromptMsg3.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => String(b.callback_data || '').startsWith('agent:queue:autocont-multi-ws:'));
+      assert.ok(qBtn3);
+      await controller.handleUpdate(makeCallback(qBtn3.callback_data, qPromptMsg3.message_id));
+      const queuedCard3 = mockTg.lastSentOrEdited();
+      assert.match(queuedCard3.text, /Message queued \(#2\)/);
+      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').messageQueue.length, 2);
+
+      // Tap Auto Continue directly on the queued message (#1) card -> syncs ALL cards to ON
       await controller.handleUpdate(
-        makeCallback('agent:autocont:autocont-multi-ws', workingMsg1.message_id)
+        makeCallback('agent:autocont:autocont-multi-ws', queuedCard2.message_id)
       );
       assert.equal(configStore.getWorkspaceState('autocont-multi-ws').autoContinue, true);
-      const updatedMarkupMsg = mockTg.clearedMarkupMessages.find(
+      const updatedWorkingMarkup = mockTg.clearedMarkupMessages.find(
         (m) => m.message_id === workingMsg1.message_id && m.reply_markup?.inline_keyboard?.length > 0
       );
-      assert.ok(updatedMarkupMsg);
-      assert.match(updatedMarkupMsg.reply_markup.inline_keyboard[0][0].text, /Auto Continue: ON/);
+      const updatedQueuedMarkup = mockTg.clearedMarkupMessages.find(
+        (m) => m.message_id === queuedCard2.message_id && m.reply_markup?.inline_keyboard?.length > 0
+      );
+      const updatedQueuedMarkup3 = mockTg.clearedMarkupMessages.find(
+        (m) => m.message_id === queuedCard3.message_id && m.reply_markup?.inline_keyboard?.length > 0
+      );
+      assert.ok(updatedWorkingMarkup);
+      assert.ok(updatedQueuedMarkup);
+      assert.ok(updatedQueuedMarkup3);
+      assert.match(updatedWorkingMarkup.reply_markup.inline_keyboard[0][0].text, /Auto Continue: ON/);
+      assert.match(updatedQueuedMarkup.reply_markup.inline_keyboard[0][0].text, /Auto Continue: ON/);
+      assert.match(updatedQueuedMarkup3.reply_markup.inline_keyboard[0][0].text, /Auto Continue: ON/);
 
       mockJenkins.triggeredBuilds.length = 0;
       mockJenkins.setNextOutcome('SUCCESS', 'Staging OK!\nFinished: SUCCESS');
       releaseTurn1();
       await controller.waitForBackgroundTasks();
 
-      // Queued message status card ALSO showed Auto Continue before Stop Agent
-      const queuedWorkingMsg = mockTg.sentMessages.find((m) => /Queued Request \(#1\)/.test(m.text));
-      assert.ok(queuedWorkingMsg);
-      assert.deepEqual(
-        queuedWorkingMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
-        [['agent:autocont:autocont-multi-ws'], ['agent:stop:autocont-multi-ws']]
-      );
+      // Both queued runs executed, and each queued status card showed Auto Continue before Stop Agent
+      const queuedWorkingMsgs = mockTg.sentMessages.filter((m) => /Queued Request \(#/.test(m.text));
+      assert.equal(queuedWorkingMsgs.length, 2);
+      for (const qwm of queuedWorkingMsgs) {
+        assert.deepEqual(
+          qwm.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+          [['agent:autocont:autocont-multi-ws'], ['agent:stop:autocont-multi-ws']]
+        );
+      }
 
-      // Automatically ran Staging Jenkins (and did NOT run Production automatically)
+      // After last queued task finished & committed, automatically ran Staging Jenkins (NOT Production)
+      assert.equal(turnCallCount, 3);
       assert.deepEqual(
         mockJenkins.triggeredBuilds.map((b) => b.jobName),
         ['job-ac-staging']
