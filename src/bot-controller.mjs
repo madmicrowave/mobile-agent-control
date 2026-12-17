@@ -17,6 +17,9 @@ import {
   checkWorkspaceBranchAcrossRepos,
   ensureWorkspaceReposOnConfiguredBranch,
   syncWorkspaceDeployBranches,
+  isCustomNonDefaultBranch,
+  buildWorkspaceComposerBranchPromptContext,
+  syncWorkspaceComposerBranchRequirements,
   buildAutoCommitMessage,
   pushRepoCommit,
   commitAndPushRepoChanges,
@@ -612,6 +615,27 @@ export class BotController {
       return ws.repos.some((r) => r.deployEnabled !== false && Boolean(r.prodCommand && String(r.prodCommand).trim()));
     }
     return false;
+  }
+
+  /**
+   * Returns true when work is targeting a custom branch (anything other than `master`/`main`),
+   * in which case Production deployments must be skipped while Staging deployments still proceed.
+   */
+  isProductionDeploySkippedByBranch(ws, st = null) {
+    if (isCustomNonDefaultBranch(ws?.branch)) return true;
+    const turn = st?.deployingTurn || st?.activeTurn;
+    if (isCustomNonDefaultBranch(turn?.targetBranch)) return true;
+    const commits = [...(st?.accumulatedCommits || []), ...(turn?.commits || [])];
+    return commits.some((c) => isCustomNonDefaultBranch(c?.branch));
+  }
+
+  getCustomNonProdBranchLabel(ws, st = null) {
+    if (isCustomNonDefaultBranch(ws?.branch)) return String(ws.branch).trim();
+    const turn = st?.deployingTurn || st?.activeTurn;
+    if (isCustomNonDefaultBranch(turn?.targetBranch)) return String(turn.targetBranch).trim();
+    const commits = [...(st?.accumulatedCommits || []), ...(turn?.commits || [])];
+    const found = commits.find((c) => isCustomNonDefaultBranch(c?.branch));
+    return found ? String(found.branch).trim() : '';
   }
 
   resolveDeployedRepos(ws, st, { isAfterRevert = false, mode = 'matched' } = {}) {
@@ -6600,6 +6624,13 @@ export class BotController {
       await this.configStore.saveState();
     }
 
+    const composerBranchRules = await buildWorkspaceComposerBranchPromptContext(ws);
+    if (composerBranchRules) {
+      effectivePrompt = effectivePrompt
+        ? `${composerBranchRules}\n\n${effectivePrompt}`
+        : composerBranchRules;
+    }
+
     const workspaceBuildRules = typeof ws?.buildRules === 'string' ? ws.buildRules.trim() : '';
     if (workspaceBuildRules) {
       effectivePrompt = effectivePrompt
@@ -7120,6 +7151,20 @@ export class BotController {
       }
     }
 
+    // ── Sync Composer Child Branch Requirements Before Inspecting Deltas ─────
+    if (isCustomNonDefaultBranch(ws?.branch)) {
+      const changedRepoNames = new Set(
+        (st.accumulatedCommits || []).map((c) => c?.repoName).filter(Boolean)
+      );
+      for (const repo of ws.repos || []) {
+        const preDelta = await detectRepoChangesSinceSnapshot(repo, st.baselineSnapshots?.[repo.name]);
+        if (preDelta.changedFiles.length > 0 || preDelta.headAdvanced) {
+          changedRepoNames.add(repo.name);
+        }
+      }
+      await syncWorkspaceComposerBranchRequirements(ws, { changedRepoNames });
+    }
+
     // ── Inspect Changed Files Across Workspace Sub-Repos ─────────────────────
     const deltas = [];
     for (const repo of ws.repos || []) {
@@ -7622,6 +7667,22 @@ export class BotController {
     const targetCommitBranch = explicitCustomBranch || configuredWsBranch;
     if (st.activeTurn && targetCommitBranch) {
       st.activeTurn.targetBranch = targetCommitBranch;
+    }
+
+    if (targetCommitBranch && isCustomNonDefaultBranch(targetCommitBranch)) {
+      const changedRepoNames = new Set(
+        (st.accumulatedCommits || []).map((c) => c?.repoName).filter(Boolean)
+      );
+      for (const repo of ws.repos || []) {
+        const preDelta = await detectRepoChangesSinceSnapshot(repo, st.baselineSnapshots?.[repo.name]);
+        if (preDelta.changedFiles.length > 0 || preDelta.headAdvanced) {
+          changedRepoNames.add(repo.name);
+        }
+      }
+      await syncWorkspaceComposerBranchRequirements(ws, {
+        changedRepoNames,
+        customBranch: targetCommitBranch
+      });
     }
 
     const commitMessage = buildAutoCommitMessage(st.activeTurn?.prompt || 'workspace update');
@@ -8675,7 +8736,14 @@ export class BotController {
     const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
     const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
 
-    if (!hasProd && st.messageQueue && st.messageQueue.length > 0) {
+    const skipProdForBranch = hasProd && this.isProductionDeploySkippedByBranch(liveWs, st);
+    const skipProdNote = skipProdForBranch
+      ? `\n\n⏭ <i>Production deploy skipped (custom branch: <code>${escapeHtml(
+          this.getCustomNonProdBranchLabel(liveWs, st)
+        )}</code>).</i>`
+      : '';
+
+    if ((!hasProd || skipProdForBranch) && st.messageQueue && st.messageQueue.length > 0) {
       if (targetTurn) {
         this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
         this.#recordHistory(st, {
@@ -8698,7 +8766,7 @@ export class BotController {
 
       await this.telegram.sendMessage({
         chatId,
-        text: `${deployHeading}\n\n${buildSummary}${liveLinkLine}`
+        text: `${deployHeading}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
       });
       await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
       return;
@@ -8709,7 +8777,7 @@ export class BotController {
     await this.configStore.saveState();
 
     if (liveWs.autoApproveCommits) {
-      if (hasProd) {
+      if (hasProd && !skipProdForBranch) {
         await this.telegram.sendMessage({
           chatId,
           text: `${deployHeading}\n\n${buildSummary}${liveLinkLine}`
@@ -8718,7 +8786,7 @@ export class BotController {
         return;
       }
       await this.#autoCompleteConfirmedTurn(chatId, liveWs, st, {
-        summaryHtml: `${deployHeading}\n\n${buildSummary}${liveLinkLine}`
+        summaryHtml: `${deployHeading}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
       });
       return;
     }
@@ -8880,7 +8948,14 @@ export class BotController {
       return;
     }
 
-    if (!hasProd && st.messageQueue && st.messageQueue.length > 0) {
+    const skipProdForBranch = hasProd && this.isProductionDeploySkippedByBranch(liveWs, st);
+    const skipProdNote = skipProdForBranch
+      ? `\n\n⏭ <i>Production deploy skipped (custom branch: <code>${escapeHtml(
+          this.getCustomNonProdBranchLabel(liveWs, st)
+        )}</code>).</i>`
+      : '';
+
+    if ((!hasProd || skipProdForBranch) && st.messageQueue && st.messageQueue.length > 0) {
       if (targetTurn) {
         this.#removeDeployedCommitsFromAccumulated(st, targetTurn);
         this.#recordHistory(st, {
@@ -8902,7 +8977,7 @@ export class BotController {
 
       await this.telegram.sendMessage({
         chatId,
-        text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
+        text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}${skipProdNote}`
       });
       await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
       return;
@@ -8913,7 +8988,7 @@ export class BotController {
     await this.configStore.saveState();
 
     if (liveWs.autoApproveCommits) {
-      if (hasProd) {
+      if (hasProd && !skipProdForBranch) {
         await this.telegram.sendMessage({
           chatId,
           text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
@@ -8922,7 +8997,7 @@ export class BotController {
         return;
       }
       await this.#autoCompleteConfirmedTurn(chatId, liveWs, st, {
-        summaryHtml: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
+        summaryHtml: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}${skipProdNote}`
       });
       return;
     }
@@ -8966,8 +9041,9 @@ export class BotController {
     const st = this.configStore.getWorkspaceState(ws.id);
     const hasProd = this.hasWorkspaceProdDeploy(ws);
     const cleanPrefix = String(prefixHtml || '').trim();
+    const skipProdForBranch = hasProd && this.isProductionDeploySkippedByBranch(ws, st);
 
-    if (hasProd) {
+    if (hasProd && !skipProdForBranch) {
       await syncWorkspaceDeployBranches(ws);
       const prodTargets = this.resolveProdJenkinsTargets(ws, st);
       const prodCmdRepos = this.resolveDeployedRepos(ws, st).filter((r) =>
@@ -9028,9 +9104,17 @@ export class BotController {
       }
     }
 
+    const skipProdNotice = skipProdForBranch
+      ? `⏭ <i>Production deploy skipped (custom branch: <code>${escapeHtml(
+          this.getCustomNonProdBranchLabel(ws, st)
+        )}</code>).</i>`
+      : '';
+    const promptText = [cleanPrefix, skipProdNotice, '<b>Is it okay?</b>']
+      .filter(Boolean)
+      .join('\n\n');
     const sent = await this.telegram.sendMessage({
       chatId,
-      text: cleanPrefix ? `${cleanPrefix}\n\n<b>Is it okay?</b>` : '<b>Is it okay?</b>',
+      text: promptText,
       replyMarkup: {
         inline_keyboard: [
           [
@@ -9052,7 +9136,7 @@ export class BotController {
     await this.clearWorkspacePromptButtons(ws.id);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
-    const hasProd = this.hasWorkspaceProdJenkins(ws);
+    const hasProd = this.hasWorkspaceProdDeploy(ws);
 
     if (st.phase !== 'AWAITING_OK_OR_REVERT') {
       await this.sendCurrentWorkspaceGatePrompt(chatId, ws);
@@ -9102,6 +9186,11 @@ export class BotController {
 
     if (st.phase !== 'AWAITING_OK_OR_REVERT') {
       await this.sendCurrentWorkspaceGatePrompt(chatId, ws);
+      return;
+    }
+
+    if (this.isProductionDeploySkippedByBranch(ws, st)) {
+      await this.handleOkConfirm(chatId, wsId);
       return;
     }
 

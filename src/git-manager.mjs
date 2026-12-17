@@ -465,6 +465,218 @@ export async function syncWorkspaceDeployBranches(ws) {
   }
 }
 
+export function isCustomNonDefaultBranch(branchName) {
+  const b = String(branchName || '').trim();
+  return Boolean(b && b !== 'master' && b !== 'main');
+}
+
+export function formatComposerBranchConstraint(branchName) {
+  const b = String(branchName || '').trim().replace(/^dev-/, '');
+  if (!b) return '';
+  if (/^v?\d+(?:\.\d+)*\.x$/i.test(b)) {
+    return `${b}-dev`;
+  }
+  return `dev-${b}`;
+}
+
+async function readRepoComposerJson(repoPath) {
+  if (!repoPath) return null;
+  const composerPath = path.join(repoPath, 'composer.json');
+  try {
+    const rawText = await fsp.readFile(composerPath, 'utf8');
+    const data = JSON.parse(rawText);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return null;
+    }
+    return { composerPath, rawText, data };
+  } catch {
+    return null;
+  }
+}
+
+async function inspectWorkspaceComposerDependencies(ws) {
+  const repos = Array.isArray(ws?.repos) ? ws.repos : [];
+  const entries = [];
+  const packageOwners = new Map();
+
+  for (const repo of repos) {
+    const parsed = await readRepoComposerJson(repo?.path);
+    if (!parsed) continue;
+    entries.push({ repo, ...parsed });
+    const ownName = typeof parsed.data.name === 'string' ? parsed.data.name.trim() : '';
+    if (ownName) {
+      packageOwners.set(ownName.toLowerCase(), { repo, packageName: ownName });
+    }
+  }
+
+  const parents = [];
+  for (const entry of entries) {
+    const matchedDeps = [];
+    for (const section of ['require', 'require-dev']) {
+      const depsObj = entry.data?.[section];
+      if (!depsObj || typeof depsObj !== 'object' || Array.isArray(depsObj)) continue;
+      for (const [depKey, currentConstraint] of Object.entries(depsObj)) {
+        const owner = packageOwners.get(String(depKey || '').trim().toLowerCase());
+        if (!owner || owner.repo.name === entry.repo.name) continue;
+        matchedDeps.push({
+          section,
+          depKey,
+          currentConstraint: String(currentConstraint ?? ''),
+          childRepo: owner.repo,
+          childPackageName: owner.packageName
+        });
+      }
+    }
+    if (matchedDeps.length > 0) {
+      parents.push({
+        ...entry,
+        matchedDeps
+      });
+    }
+  }
+
+  return { entries, packageOwners, parents };
+}
+
+/**
+ * Builds Composer branch instructions for the AI agent when working on a custom (non-master/main)
+ * branch so parent repositories require `dev-<branch>` for workspace child libraries that have it.
+ */
+export async function buildWorkspaceComposerBranchPromptContext(ws) {
+  const targetBranch = String(ws?.branch || '').trim();
+  if (!isCustomNonDefaultBranch(targetBranch)) return '';
+
+  const { parents } = await inspectWorkspaceComposerDependencies(ws);
+  if (parents.length === 0) return '';
+
+  const branchCache = new Map();
+  const repoHasBranch = async (repo) => {
+    if (!repo?.path) return false;
+    if (branchCache.has(repo.name)) return branchCache.get(repo.name);
+    const info = await listRepoBranches(repo.path);
+    const has = Boolean(
+      info.localBranches.has(targetBranch) ||
+        info.remoteBranches.has(targetBranch) ||
+        info.currentBranch === targetBranch
+    );
+    branchCache.set(repo.name, has);
+    return has;
+  };
+
+  const constraint = formatComposerBranchConstraint(targetBranch);
+  const lines = [];
+  for (const parent of parents) {
+    for (const dep of parent.matchedDeps) {
+      const childHasBranch = await repoHasBranch(dep.childRepo);
+      const statusNote = childHasBranch
+        ? `child repo "${dep.childRepo.name}" ALREADY HAS branch "${targetBranch}" (currently "${dep.currentConstraint}") -> require "${constraint}" in "${parent.repo.name}/composer.json"`
+        : `if child repo "${dep.childRepo.name}" gets branch "${targetBranch}" during this task -> require "${constraint}" in "${parent.repo.name}/composer.json"`;
+      lines.push(`- ${parent.repo.name} (${dep.section} "${dep.depKey}"): ${statusNote}`);
+    }
+  }
+
+  if (lines.length === 0) return '';
+  return (
+    `[Composer Workspace Branch Dependencies]:\n` +
+    `Workspace is targeting custom branch "${targetBranch}". Any repository working on/creating "${targetBranch}" that requires another workspace Composer library having branch "${targetBranch}" MUST require "${constraint}" in its composer.json:\n` +
+    lines.join('\n')
+  );
+}
+
+/**
+ * Ensures any workspace repository active on or creating custom `targetBranch` requires
+ * `dev-<targetBranch>` in `composer.json` for child workspace libraries that also have `targetBranch`.
+ */
+export async function syncWorkspaceComposerBranchRequirements(
+  ws,
+  { changedRepoNames = new Set(), customBranch = '' } = {}
+) {
+  const targetBranch = String(customBranch || ws?.branch || '').trim();
+  if (!isCustomNonDefaultBranch(targetBranch)) {
+    return { updatedRepos: [] };
+  }
+
+  const repos = Array.isArray(ws?.repos) ? ws.repos : [];
+  if (repos.length === 0) {
+    return { updatedRepos: [] };
+  }
+
+  const changedSet =
+    changedRepoNames instanceof Set ? changedRepoNames : new Set(changedRepoNames || []);
+  const { parents } = await inspectWorkspaceComposerDependencies(ws);
+  if (parents.length === 0) {
+    return { updatedRepos: [] };
+  }
+
+  const activeInTargetBranch = new Map();
+  for (const repo of repos) {
+    if (!repo?.name) continue;
+    if (changedSet.has(repo.name)) {
+      activeInTargetBranch.set(repo.name, true);
+      continue;
+    }
+    if (!repo.path) {
+      activeInTargetBranch.set(repo.name, repo.branch === targetBranch);
+      continue;
+    }
+    const info = await listRepoBranches(repo.path);
+    const hasBranch = Boolean(
+      info.localBranches.has(targetBranch) ||
+        info.remoteBranches.has(targetBranch) ||
+        info.currentBranch === targetBranch
+    );
+    activeInTargetBranch.set(repo.name, hasBranch);
+  }
+
+  const desiredConstraint = formatComposerBranchConstraint(targetBranch);
+  const updatedRepos = [];
+
+  for (const parent of parents) {
+    if (!activeInTargetBranch.get(parent.repo.name)) continue;
+
+    let changedAnyDep = false;
+    const updatedDeps = [];
+
+    for (const dep of parent.matchedDeps) {
+      if (!activeInTargetBranch.get(dep.childRepo.name)) continue;
+      const cur = String(parent.data?.[dep.section]?.[dep.depKey] || '').trim();
+      if (cur === desiredConstraint || cur.startsWith(`${desiredConstraint} as `)) continue;
+
+      parent.data[dep.section][dep.depKey] = desiredConstraint;
+      changedAnyDep = true;
+      updatedDeps.push({
+        section: dep.section,
+        packageName: dep.depKey,
+        previousConstraint: cur,
+        constraint: desiredConstraint,
+        childRepo: dep.childRepo.name
+      });
+    }
+
+    if (changedAnyDep) {
+      const eol = parent.rawText.includes('\r\n') ? '\r\n' : '\n';
+      const indentMatch = parent.rawText.match(/\r?\n([ \t]+)"/);
+      const indent = indentMatch ? indentMatch[1] : '    ';
+      const hasTrailingNewline = /\r?\n$/.test(parent.rawText);
+      let nextText = JSON.stringify(parent.data, null, indent);
+      if (eol !== '\n') {
+        nextText = nextText.replace(/\n/g, eol);
+      }
+      if (hasTrailingNewline) {
+        nextText += eol;
+      }
+      await fsp.writeFile(parent.composerPath, nextText, 'utf8');
+      updatedRepos.push({
+        repoName: parent.repo.name,
+        composerPath: parent.composerPath,
+        updatedDeps
+      });
+    }
+  }
+
+  return { updatedRepos };
+}
+
 export function buildAutoCommitMessage(promptText) {
   const oneLine = String(promptText || '')
     .replace(/\s+/g, ' ')

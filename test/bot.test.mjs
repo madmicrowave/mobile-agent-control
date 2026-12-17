@@ -6518,37 +6518,208 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         'job-unchanged-staging': 'master'
       });
 
-      // Production deploy uses feature/payments for repos where branch exists and master where it does not
+      // Working in custom branch (`feature/payments` != master/main) MUST skip Production deploy
       const okPrompt = mockTg.lastSent();
-      assert.match(okPrompt.text, /job-core-prod \(feature\/payments\)/);
-      assert.match(okPrompt.text, /job-web-prod \(feature\/payments\)/);
-      assert.match(okPrompt.text, /job-unchanged-prod \(master\)/);
-
-      const prodBtn = okPrompt.reply_markup.inline_keyboard
-        .flat()
-        .find((b) => b.callback_data === 'ok:prod:custom-br-deploy-ws');
-      assert.ok(prodBtn);
+      assert.match(okPrompt.text, /Staging Jenkins Deploy Succeeded!/);
+      assert.match(okPrompt.text, /Production deploy skipped \(custom branch: <code>feature\/payments<\/code>\)/);
+      const okButtons = okPrompt.reply_markup.inline_keyboard.flat();
+      assert.equal(
+        okButtons.find((b) => String(b.callback_data || '').startsWith('ok:prod')),
+        undefined,
+        'Production deploy button must NOT be shown on custom branch'
+      );
+      const confirmBtn = okButtons.find((b) => b.callback_data === 'ok:yes:custom-br-deploy-ws');
+      assert.ok(confirmBtn);
 
       mockJenkins.triggeredBuilds.length = 0;
-      await controller.handleUpdate(makeCallback(prodBtn.callback_data, okPrompt.message_id));
+      await controller.handleUpdate(makeCallback(confirmBtn.callback_data, okPrompt.message_id));
       await controller.waitForBackgroundTasks();
 
-      const prodByJob = Object.fromEntries(
-        mockJenkins.triggeredBuilds
-          .filter((t) => t.jobName.endsWith('-prod'))
-          .map((t) => [t.jobName, t.version])
+      assert.equal(
+        mockJenkins.triggeredBuilds.length,
+        0,
+        'No production Jenkins builds may run when working in custom branch'
       );
-      assert.deepEqual(prodByJob, {
-        'job-core-prod': 'feature/payments',
-        'job-web-prod': 'feature/payments',
-        'job-unchanged-prod': 'master'
-      });
+      assert.match(mockTg.lastSent().text, /Confirmed changes.*skipped production deploy/);
     } finally {
       configStore.config.workspaces = configStore.config.workspaces.filter(
         (w) => w.id !== 'custom-br-deploy-ws'
       );
       await configStore.saveConfig();
       await fsp.rm(tmpCustomRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('composer child branch dependencies: updates require/require-dev to child dev-<branch>, preserves unrelated/master packages, and skips prod on autoApprove', async () => {
+    const tmpComposerRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-composer-branch-'));
+    try {
+      const repoLibA = await createBareAndClonedRepo(tmpComposerRoot, 'pkg_lib_a', '', {
+        branchName: 'master'
+      });
+      const repoLibB = await createBareAndClonedRepo(tmpComposerRoot, 'pkg_lib_b', '', {
+        branchName: 'master'
+      });
+      const repoApp = await createBareAndClonedRepo(tmpComposerRoot, 'pkg_app', '', {
+        branchName: 'master'
+      });
+      const repoLegacy = await createBareAndClonedRepo(tmpComposerRoot, 'pkg_legacy', '', {
+        branchName: 'master'
+      });
+
+      const writeAndCommitComposer = async (dir, jsonObj, msg) => {
+        await fsp.writeFile(
+          path.join(dir, 'composer.json'),
+          JSON.stringify(jsonObj, null, 4) + '\n',
+          'utf8'
+        );
+        await runGit(dir, ['add', 'composer.json']);
+        await runGit(dir, [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.com',
+          'commit',
+          '-m',
+          msg
+        ]);
+        await runGit(dir, ['push', 'origin', 'HEAD']);
+      };
+
+      await writeAndCommitComposer(repoLibA.cloneDir, { name: 'domonk/lib-a' }, 'add composer lib-a');
+      await writeAndCommitComposer(repoLibB.cloneDir, { name: 'domonk/lib-b' }, 'add composer lib-b');
+      await writeAndCommitComposer(
+        repoApp.cloneDir,
+        {
+          name: 'domonk/app',
+          require: {
+            php: '^8.3',
+            'domonk/lib-a': 'dev-master',
+            'domonk/lib-b': '^1.0'
+          }
+        },
+        'add composer app'
+      );
+      await writeAndCommitComposer(
+        repoLegacy.cloneDir,
+        {
+          name: 'domonk/legacy',
+          require: {
+            'domonk/lib-a': '^2.0'
+          }
+        },
+        'add composer legacy'
+      );
+
+      // Only lib-a has `feature/payments` initially
+      await runGit(repoLibA.cloneDir, ['checkout', '-b', 'feature/payments']);
+      await runGit(repoLibA.cloneDir, ['push', '-u', 'origin', 'feature/payments']);
+      await runGit(repoLibA.cloneDir, ['checkout', 'master']);
+
+      const composerWs = {
+        id: 'composer-branch-ws',
+        name: 'Composer Multi App',
+        label: 'Composer Multi App',
+        path: repoApp.workRoot,
+        branch: 'feature/payments',
+        model: 'gemini-4-carbon-high',
+        modelLevel: 'high',
+        engine: 'agy',
+        ciProvider: 'jenkins',
+        environmentMode: 'multi',
+        jenkinsJobs: ['job-composer-app-staging'],
+        prodJenkinsJobs: ['job-composer-app-prod'],
+        autoApproveCommits: true,
+        repos: [
+          {
+            name: 'pkg_lib_a',
+            path: repoLibA.cloneDir,
+            branch: 'master',
+            deployEnabled: false
+          },
+          {
+            name: 'pkg_lib_b',
+            path: repoLibB.cloneDir,
+            branch: 'master',
+            deployEnabled: false
+          },
+          {
+            name: 'pkg_app',
+            path: repoApp.cloneDir,
+            branch: 'master',
+            deployEnabled: true,
+            jenkinsJobs: ['job-composer-app-staging'],
+            prodJenkinsJobs: ['job-composer-app-prod']
+          },
+          {
+            name: 'pkg_legacy',
+            path: repoLegacy.cloneDir,
+            branch: 'master',
+            deployEnabled: false
+          }
+        ]
+      };
+      configStore.config.workspaces.push(composerWs);
+      await configStore.saveConfig();
+
+      await controller.handleUpdate(makeCallback('cfg:chat:composer-branch-ws'));
+
+      let seenPrompt = '';
+      nextAgentBehavior = async ({ prompt }) => {
+        seenPrompt = prompt;
+        // AI edits only README.md in pkg_app (which lacked feature/payments initially)
+        await fsp.writeFile(path.join(repoApp.cloneDir, 'README.md'), 'app-change\n', 'utf8');
+        return {
+          conversationId: 'conv-composer-branch',
+          response: 'Updated pkg_app.'
+        };
+      };
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockJenkins.setNextOutcome('SUCCESS', 'Staging built cleanly!\nFinished: SUCCESS');
+      await controller.handleUpdate(makeUserMsg('Update app using new lib-a feature'));
+      await controller.waitForBackgroundTasks();
+
+      // Prompt included Composer workspace child branch dependency instruction
+      assert.match(seenPrompt, /\[Composer Workspace Branch Dependencies\]:/);
+      assert.match(seenPrompt, /domonk\/lib-a.*dev-feature\/payments/);
+
+      // pkg_app moved onto created branch `feature/payments` and updated composer.json automatically
+      assert.equal(
+        (await runGit(repoApp.cloneDir, ['branch', '--show-current'])).stdout.trim(),
+        'feature/payments'
+      );
+      const updatedAppComposer = JSON.parse(
+        await fsp.readFile(path.join(repoApp.cloneDir, 'composer.json'), 'utf8')
+      );
+      assert.equal(updatedAppComposer.require['domonk/lib-a'], 'dev-feature/payments');
+      assert.equal(updatedAppComposer.require['domonk/lib-b'], '^1.0');
+      assert.equal(updatedAppComposer.require.php, '^8.3');
+
+      // pkg_legacy (no branch, no edits) stayed on master with untouched composer.json
+      assert.equal(
+        (await runGit(repoLegacy.cloneDir, ['branch', '--show-current'])).stdout.trim(),
+        'master'
+      );
+      const legacyComposer = JSON.parse(
+        await fsp.readFile(path.join(repoLegacy.cloneDir, 'composer.json'), 'utf8')
+      );
+      assert.equal(legacyComposer.require['domonk/lib-a'], '^2.0');
+
+      // Auto-approve triggered Staging on `feature/payments` and SKIPPED Production!
+      assert.deepEqual(
+        mockJenkins.triggeredBuilds.map((b) => ({ jobName: b.jobName, version: b.version })),
+        [{ jobName: 'job-composer-app-staging', version: 'feature/payments' }]
+      );
+      assert.match(
+        mockTg.lastSent().text,
+        /Production deploy skipped \(custom branch: <code>feature\/payments<\/code>\)/
+      );
+    } finally {
+      configStore.config.workspaces = configStore.config.workspaces.filter(
+        (w) => w.id !== 'composer-branch-ws'
+      );
+      await configStore.saveConfig();
+      await fsp.rm(tmpComposerRoot, { recursive: true, force: true });
     }
   });
 });
