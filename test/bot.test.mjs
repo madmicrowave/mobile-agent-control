@@ -6722,4 +6722,184 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await fsp.rm(tmpComposerRoot, { recursive: true, force: true });
     }
   });
+
+  it('Auto Continue button before Stop Agent auto-commits through queue and auto-triggers Staging Jenkins (multi) and Jenkins (single)', async () => {
+    const tmpAutoContRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-autocont-'));
+    try {
+      const multiRepo = await createBareAndClonedRepo(tmpAutoContRoot, 'ac_multi', '', {
+        branchName: 'master'
+      });
+      const singleRepo = await createBareAndClonedRepo(tmpAutoContRoot, 'ac_single', '', {
+        branchName: 'master'
+      });
+
+      const multiWs = {
+        id: 'autocont-multi-ws',
+        name: 'AutoContinue Multi',
+        label: 'AutoContinue Multi',
+        path: multiRepo.workRoot,
+        branch: 'master',
+        model: 'gemini-4-carbon-high',
+        modelLevel: 'high',
+        engine: 'agy',
+        ciProvider: 'jenkins',
+        environmentMode: 'multi',
+        jenkinsJobs: ['job-ac-staging'],
+        prodJenkinsJobs: ['job-ac-prod'],
+        autoApproveCommits: false,
+        repos: [
+          {
+            name: 'ac_multi',
+            path: multiRepo.cloneDir,
+            branch: 'master',
+            deployEnabled: true,
+            jenkinsJobs: ['job-ac-staging'],
+            prodJenkinsJobs: ['job-ac-prod']
+          }
+        ]
+      };
+      const singleWs = {
+        id: 'autocont-single-ws',
+        name: 'AutoContinue Single',
+        label: 'AutoContinue Single',
+        path: singleRepo.workRoot,
+        branch: 'master',
+        model: 'gemini-4-carbon-high',
+        modelLevel: 'high',
+        engine: 'agy',
+        ciProvider: 'jenkins',
+        environmentMode: 'single',
+        jenkinsJobs: ['job-ac-single'],
+        autoApproveCommits: false,
+        repos: [
+          {
+            name: 'ac_single',
+            path: singleRepo.cloneDir,
+            branch: 'master',
+            deployEnabled: true,
+            jenkinsJobs: ['job-ac-single']
+          }
+        ]
+      };
+      configStore.config.workspaces.push(multiWs, singleWs);
+      await configStore.saveConfig();
+
+      // ── Part 1: Multi-environment with queued message ──
+      await controller.handleUpdate(makeCallback('cfg:chat:autocont-multi-ws'));
+
+      let releaseTurn1;
+      const turn1Gate = new Promise((res) => {
+        releaseTurn1 = res;
+      });
+      let turnCallCount = 0;
+
+      nextAgentBehavior = async () => {
+        turnCallCount += 1;
+        if (turnCallCount === 1) {
+          await turn1Gate;
+          await fsp.writeFile(path.join(multiRepo.cloneDir, 'README.md'), 'step1\n', 'utf8');
+          return { conversationId: 'conv-ac-1', response: 'Step 1 done.' };
+        }
+        await fsp.writeFile(path.join(multiRepo.cloneDir, 'README.md'), 'step2\n', 'utf8');
+        return { conversationId: 'conv-ac-1', response: 'Step 2 done.' };
+      };
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('Task 1'));
+      await new Promise((r) => setTimeout(r, 40));
+
+      const workingMsg1 = mockTg.sentMessages.find((m) => /Antigravity working/.test(m.text));
+      assert.ok(workingMsg1);
+      assert.deepEqual(
+        workingMsg1.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [['agent:autocont:autocont-multi-ws'], ['agent:stop:autocont-multi-ws']]
+      );
+
+      // Queue Task 2 while Task 1 is running
+      await controller.handleUpdate(makeUserMsg('Task 2 queued'));
+      const qPromptMsg = mockTg.lastSent();
+      const qBtn = qPromptMsg.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => String(b.callback_data || '').startsWith('agent:queue:autocont-multi-ws:'));
+      assert.ok(qBtn);
+      await controller.handleUpdate(makeCallback(qBtn.callback_data, qPromptMsg.message_id));
+      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').messageQueue.length, 1);
+
+      // Tap Auto Continue button on working message -> toggles to ON
+      await controller.handleUpdate(
+        makeCallback('agent:autocont:autocont-multi-ws', workingMsg1.message_id)
+      );
+      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').autoContinue, true);
+      const updatedMarkupMsg = mockTg.clearedMarkupMessages.find(
+        (m) => m.message_id === workingMsg1.message_id && m.reply_markup?.inline_keyboard?.length > 0
+      );
+      assert.ok(updatedMarkupMsg);
+      assert.match(updatedMarkupMsg.reply_markup.inline_keyboard[0][0].text, /Auto Continue: ON/);
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockJenkins.setNextOutcome('SUCCESS', 'Staging OK!\nFinished: SUCCESS');
+      releaseTurn1();
+      await controller.waitForBackgroundTasks();
+
+      // Queued message status card ALSO showed Auto Continue before Stop Agent
+      const queuedWorkingMsg = mockTg.sentMessages.find((m) => /Queued Request \(#1\)/.test(m.text));
+      assert.ok(queuedWorkingMsg);
+      assert.deepEqual(
+        queuedWorkingMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [['agent:autocont:autocont-multi-ws'], ['agent:stop:autocont-multi-ws']]
+      );
+
+      // Automatically ran Staging Jenkins (and did NOT run Production automatically)
+      assert.deepEqual(
+        mockJenkins.triggeredBuilds.map((b) => b.jobName),
+        ['job-ac-staging']
+      );
+      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').phase, 'AWAITING_OK_OR_REVERT');
+      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').autoContinue, false);
+
+      // Clean up multi workspace back to IDLE
+      await controller.handleUpdate(makeCallback('ok:yes:autocont-multi-ws'));
+      assert.equal(configStore.getWorkspaceState('autocont-multi-ws').phase, 'IDLE');
+
+      // ── Part 2: Single-environment without queued messages ──
+      await controller.handleUpdate(makeCallback('cfg:chat:autocont-single-ws'));
+      let releaseSingleTurn;
+      const singleGate = new Promise((res) => {
+        releaseSingleTurn = res;
+      });
+      nextAgentBehavior = async () => {
+        await singleGate;
+        await fsp.writeFile(path.join(singleRepo.cloneDir, 'README.md'), 'single-ac\n', 'utf8');
+        return { conversationId: 'conv-ac-single', response: 'Single step done.' };
+      };
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('Single env task'));
+      await new Promise((r) => setTimeout(r, 40));
+
+      const singleWorking = mockTg.sentMessages.find((m) => /Antigravity working/.test(m.text));
+      assert.ok(singleWorking);
+      await controller.handleUpdate(
+        makeCallback('agent:autocont:autocont-single-ws', singleWorking.message_id)
+      );
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockJenkins.setNextOutcome('SUCCESS', 'Single Jenkins OK!\nFinished: SUCCESS');
+      releaseSingleTurn();
+      await controller.waitForBackgroundTasks();
+
+      assert.deepEqual(
+        mockJenkins.triggeredBuilds.map((b) => b.jobName),
+        ['job-ac-single']
+      );
+      assert.equal(configStore.getWorkspaceState('autocont-single-ws').phase, 'AWAITING_OK_OR_REVERT');
+      await controller.handleUpdate(makeCallback('ok:yes:autocont-single-ws'));
+    } finally {
+      configStore.config.workspaces = configStore.config.workspaces.filter(
+        (w) => w.id !== 'autocont-multi-ws' && w.id !== 'autocont-single-ws'
+      );
+      await configStore.saveConfig();
+      await fsp.rm(tmpAutoContRoot, { recursive: true, force: true });
+    }
+  });
 });

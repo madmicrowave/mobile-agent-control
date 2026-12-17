@@ -1692,9 +1692,7 @@ export class BotController {
           await this.telegram.sendMessage({
             chatId,
             text: agentText,
-            replyMarkup: {
-              inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-            },
+            replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st),
             replyToMessageId
           });
         } else if (
@@ -3010,6 +3008,7 @@ export class BotController {
       replyToMessageId: notice.anchorMsgId || null,
       user: nextItem.user || '',
       existingStatusMessageId,
+      preserveAutoContinue: Boolean(st.autoContinue),
       queueInfo: {
         queueNumber: notice.queueNum,
         waitingCount,
@@ -3499,6 +3498,7 @@ export class BotController {
 
     const queuedWaitingCount = stopSt.messageQueue?.length || 0;
     stopSt.accumulatedCommits = [];
+    stopSt.autoContinue = false;
 
     const rt = this.runtime.get(wsId);
     if (rt?.abortAgent) {
@@ -4578,6 +4578,12 @@ export class BotController {
           });
         }
         this.log('agent', `Message removed from queue for workspace "${wsLabel}": ${preview}`, wsLabel);
+        return;
+      }
+
+      if (data.startsWith('agent:autocont:')) {
+        const wsId = data.slice('agent:autocont:'.length);
+        await this.handleToggleAutoContinue(chatId, wsId, messageId);
         return;
       }
 
@@ -6343,6 +6349,56 @@ export class BotController {
     });
   }
 
+  #buildRunningAgentReplyMarkup(ws, st) {
+    const isArmed = Boolean(st?.autoContinue);
+    const autoBtn = isArmed
+      ? { text: '✅ Auto Continue: ON', callback_data: `agent:autocont:${ws.id}` }
+      : { text: '⚡ Auto Continue', callback_data: `agent:autocont:${ws.id}` };
+    return {
+      inline_keyboard: [
+        [autoBtn],
+        [{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]
+      ]
+    };
+  }
+
+  async handleToggleAutoContinue(chatId, wsId, messageId = null) {
+    const ws = this.getWorkspace(wsId);
+    if (!ws) return;
+    const st = this.configStore.getWorkspaceState(ws.id);
+    if (st.phase !== 'RUNNING_AGENT') {
+      if (messageId) {
+        await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+      }
+      return;
+    }
+
+    st.autoContinue = !st.autoContinue;
+    if (st.activeTurn) {
+      st.activeTurn.autoContinue = st.autoContinue;
+    }
+    await this.configStore.saveState();
+
+    const markup = this.#buildRunningAgentReplyMarkup(ws, st);
+    if (messageId) {
+      await this.telegram.updateInlineKeyboard(chatId, messageId, markup.inline_keyboard);
+    }
+    const statusMsgId = st.activeTurn?.statusMessageId;
+    if (statusMsgId && statusMsgId !== messageId) {
+      await this.telegram.updateInlineKeyboard(
+        st.activeTurn?.chatId || chatId,
+        statusMsgId,
+        markup.inline_keyboard
+      );
+    }
+    const wsLabel = this.getWorkspaceLabel(ws);
+    this.log(
+      'agent',
+      `Auto Continue ${st.autoContinue ? 'enabled' : 'disabled'} for active run in "${wsLabel}"`,
+      wsLabel
+    );
+  }
+
   // ── STEP 1: Run Antigravity Agent (Text + Up to 5 File/Photo Attachments) ──
   async startAgentTurn(
     chatId,
@@ -6355,10 +6411,14 @@ export class BotController {
       replyToMessageId = null,
       queueInfo = null,
       user = '',
-      existingStatusMessageId = null
+      existingStatusMessageId = null,
+      preserveAutoContinue = false
     } = {}
   ) {
     const st = this.configStore.getWorkspaceState(ws.id);
+    if (!preserveAutoContinue && !isAddFix) {
+      st.autoContinue = false;
+    }
     const allQueuedFiles = [...(st.pendingPhotos || [])];
     const attachedPhotos = allQueuedFiles.slice(0, MAX_FILES_PER_TURN);
     const droppedFromQueue = Math.max(0, allQueuedFiles.length - attachedPhotos.length);
@@ -6507,9 +6567,7 @@ export class BotController {
         (combinedNotice
           ? `\n\n${extraNoticeRawHtml ? combinedNotice : escapeHtml(combinedNotice)}`
           : '');
-    const statusMarkup = {
-      inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-    };
+    const statusMarkup = this.#buildRunningAgentReplyMarkup(ws, st);
 
     let statusMsg = null;
     if (existingStatusMessageId) {
@@ -6787,9 +6845,7 @@ export class BotController {
                   `<b>${escapeHtml(wsLabel)}</b>\n\n` +
                   queueSnippet +
                   `⚙️ <code>${escapeHtml(stepLabel)}</code>`,
-                replyMarkup: {
-                  inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-                }
+                replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st)
               })
               .catch(() => {});
           }
@@ -7081,6 +7137,7 @@ export class BotController {
           if (st.messages && st.messages.length > 0 && st.messages[st.messages.length - 1].role === 'user') {
             st.messages.pop();
           }
+          st.autoContinue = false;
           st.phase = st.runningJenkins ? st.runningJenkins.phase : 'IDLE';
           st.activeTurn = st.deployingTurn || null;
           st.deployingTurn = null;
@@ -7230,9 +7287,11 @@ export class BotController {
           text: `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)} for this message.</b>\n\nProceeding to Jenkins deploy for previous message(s)…`
         });
 
+        await this.configStore.reloadConfigIfChanged().catch(() => {});
+        const liveWs = this.getWorkspace(ws.id) || ws;
+
         if (matchedTargets.length === 0 && stagingCmdRepos.length === 0) {
-          await this.configStore.reloadConfigIfChanged().catch(() => {});
-          const liveWs = this.getWorkspace(ws.id) || ws;
+          st.autoContinue = false;
           if (liveWs.autoApproveCommits) {
             await this.#autoCompleteConfirmedTurn(chatId, liveWs, st);
             return;
@@ -7247,9 +7306,9 @@ export class BotController {
           return;
         }
 
-        await this.configStore.reloadConfigIfChanged().catch(() => {});
-        const liveWs = this.getWorkspace(ws.id) || ws;
-        if (liveWs.autoApproveCommits && !st.runningJenkins) {
+        if ((liveWs.autoApproveCommits || st.autoContinue) && !st.runningJenkins) {
+          st.autoContinue = false;
+          await this.configStore.saveState();
           await this.handleRunJenkinsChoice(chatId, liveWs.id, true, {
             isAfterRevert: false,
             mode: 'matched'
@@ -7257,12 +7316,14 @@ export class BotController {
           return;
         }
 
+        st.autoContinue = false;
         st.phase = 'AWAITING_JENKINS_CHOICE';
         await this.configStore.saveState();
         await this.sendRunJenkinsPrompt(chatId, ws, matchedTargets, { isAfterRevert: false });
         return;
       }
 
+      st.autoContinue = false;
       st.phase = st.runningJenkins ? st.runningJenkins.phase : 'IDLE';
       st.activeTurn = st.deployingTurn || null;
       st.deployingTurn = null;
@@ -7390,8 +7451,12 @@ export class BotController {
     st.phase = 'AWAITING_COMMIT_CHOICE';
     await this.configStore.saveState();
 
-    if (liveWs.autoApproveCommits) {
-      await this.handleCommitYes(chatId, liveWs.id, '', { autoApproved: true });
+    const shouldAutoContinue = Boolean(liveWs.autoApproveCommits || st.autoContinue);
+    if (shouldAutoContinue) {
+      await this.handleCommitYes(chatId, liveWs.id, '', {
+        autoApproved: true,
+        fromAutoContinue: Boolean(st.autoContinue && !liveWs.autoApproveCommits)
+      });
       return;
     }
 
@@ -7644,7 +7709,12 @@ export class BotController {
     await this.handleCommitYes(chatId, ws.id, branchName);
   }
 
-  async handleCommitYes(chatId, wsId, customBranch = '', { autoApproved = false } = {}) {
+  async handleCommitYes(
+    chatId,
+    wsId,
+    customBranch = '',
+    { autoApproved = false, fromAutoContinue = false } = {}
+  ) {
     await this.configStore.reloadConfigIfChanged().catch(() => {});
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
@@ -7718,6 +7788,7 @@ export class BotController {
       if (st.activeTurn) {
         st.activeTurn.commits = commits;
       }
+      st.autoContinue = false;
       st.lastError = gitErr.message;
 
       if (commits.length > 0) {
@@ -7762,7 +7833,9 @@ export class BotController {
     const commitLines = commits.map(formatCommitSummaryLine);
 
     const hasPushed = commits.some((c) => c.pushed);
-    const titlePrefix = autoApproved ? '⚡ <b>Auto-approved — ' : '✅ <b>';
+    const titlePrefix = autoApproved
+      ? `⚡ <b>${fromAutoContinue ? 'Auto-continue' : 'Auto-approved'} — `
+      : '✅ <b>';
     const title = hasPushed
       ? `${titlePrefix}Committed &amp; pushed${explicitCustomBranch ? ` to custom branch "${escapeHtml(explicitCustomBranch)}"` : ''}</b>\n\n`
       : `${titlePrefix}Committed locally${explicitCustomBranch ? ` to branch "${escapeHtml(explicitCustomBranch)}"` : ''} (no origin)</b>\n\n`;
@@ -7803,6 +7876,7 @@ export class BotController {
     );
 
     if (matchedTargets.length === 0 && stagingReposWithCmd.length === 0) {
+      st.autoContinue = false;
       if (ws.autoApproveCommits) {
         await this.#autoCompleteConfirmedTurn(chatId, ws, st);
         return;
@@ -7818,6 +7892,7 @@ export class BotController {
     }
 
     if (st.runningJenkins) {
+      st.autoContinue = false;
       st.phase = 'AWAITING_JENKINS_CHOICE';
       await this.configStore.saveState();
       const isLocalCmd = this.isRunningLocalCommandState(st);
@@ -7852,7 +7927,10 @@ export class BotController {
       return;
     }
 
-    if (ws.autoApproveCommits) {
+    const shouldAutoRunJenkins = Boolean(ws.autoApproveCommits || st.autoContinue || fromAutoContinue);
+    if (shouldAutoRunJenkins) {
+      st.autoContinue = false;
+      await this.configStore.saveState();
       await this.handleRunJenkinsChoice(chatId, ws.id, true, {
         isAfterRevert: false,
         mode: 'matched'
@@ -9945,9 +10023,7 @@ export class BotController {
         `🔧 <b>Fixing Jenkins build error with AI…</b>\n\n` +
         `<b>${escapeHtml(wsLabel)}</b>\n\n` +
         `<i>Analyzing failure log and applying fixes…</i>`,
-      replyMarkup: {
-        inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-      }
+      replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st)
     });
 
     if (st.activeTurn && statusMsg?.message_id) {
@@ -10001,9 +10077,7 @@ export class BotController {
         const sent = await this.telegram.sendMessage({
           chatId,
           text: messageText,
-          replyMarkup: {
-            inline_keyboard: [[{ text: '🛑 Stop Agent', callback_data: `agent:stop:${ws.id}` }]]
-          },
+          replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st),
           replyToMessageId
         });
         if (sent?.message_id) {
