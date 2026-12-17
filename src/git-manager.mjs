@@ -434,6 +434,37 @@ export async function ensureWorkspaceReposOnConfiguredBranch(ws) {
   return { resolvedBranches, warnings };
 }
 
+/**
+ * Syncs each repo's `branch` field for deploy parameter resolution when a workspace custom branch
+ * (`ws.branch`) is configured: uses `ws.branch` for repos where that branch already exists (or was
+ * created during commit), and falls back to `master`/`main` for repos where it does not exist.
+ */
+export async function syncWorkspaceDeployBranches(ws) {
+  const wsBranch = String(ws?.branch || '').trim();
+  const repos = Array.isArray(ws?.repos) ? ws.repos : [];
+  if (!wsBranch || repos.length === 0) return;
+
+  for (const repo of repos) {
+    if (!repo?.path) continue;
+    try {
+      const info = await listRepoBranches(repo.path);
+      if (!info.currentBranch && info.localBranches.size === 0 && info.remoteBranches.size === 0) {
+        continue;
+      }
+      const hasWsBranch = info.localBranches.has(wsBranch) || info.remoteBranches.has(wsBranch);
+      if (hasWsBranch) {
+        repo.branch = wsBranch;
+      } else {
+        const hasMaster = info.localBranches.has('master') || info.remoteBranches.has('master');
+        const hasMain = info.localBranches.has('main') || info.remoteBranches.has('main');
+        repo.branch = hasMaster ? 'master' : hasMain ? 'main' : (info.currentBranch || 'master');
+      }
+    } catch {
+      // Preserve existing repo.branch if git inspection fails
+    }
+  }
+}
+
 export function buildAutoCommitMessage(promptText) {
   const oneLine = String(promptText || '')
     .replace(/\s+/g, ' ')
@@ -585,7 +616,7 @@ export async function commitAndPushRepoChanges(
   }
 
   const targetBranch = String(customBranch || '').trim() || delta.branch || 'master';
-  if (customBranch && String(customBranch).trim()) {
+  if (customBranch && String(customBranch).trim() && delta.branch !== targetBranch) {
     await runGit(repo.path, ['checkout', '-B', targetBranch]);
   }
 
@@ -649,9 +680,17 @@ export async function commitAndPushRepoChanges(
 /**
  * Fallback collector if the agent itself created local git commit(s) during the turn.
  */
-export async function collectAgentCommitsAndPush(repo, delta, { push = true } = {}) {
+export async function collectAgentCommitsAndPush(repo, delta, { push = true, customBranch = '' } = {}) {
   if (!delta.headAdvanced || !delta.preHeadSha || !delta.currentHeadSha) {
     return [];
+  }
+  const desiredBranch = String(customBranch || '').trim();
+  const targetBranch = desiredBranch || delta.branch || 'master';
+  if (desiredBranch && delta.branch && delta.branch !== desiredBranch) {
+    await runGit(repo.path, ['checkout', '-B', desiredBranch, delta.currentHeadSha]);
+    if (delta.branch !== 'HEAD') {
+      await runGit(repo.path, ['branch', '-f', delta.branch, delta.preHeadSha]).catch(() => {});
+    }
   }
   const { stdout } = await runGit(repo.path, [
     'rev-list',
@@ -676,7 +715,7 @@ export async function collectAgentCommitsAndPush(repo, delta, { push = true } = 
     records.push({
       repoName: repo.name,
       repoPath: repo.path,
-      branch: delta.branch,
+      branch: targetBranch,
       preHeadSha: delta.preHeadSha,
       commitSha: sha,
       shortSha: sha.slice(0, 7),

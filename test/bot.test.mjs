@@ -6374,4 +6374,181 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await fsp.rm(tmpBranchRoot, { recursive: true, force: true });
     }
   });
+
+  it('custom workspace branch: creates branch on edited missing repo, leaves untouched repo on master, and deploys matching VERSION per repo', async () => {
+    const tmpCustomRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-custom-branch-deploy-'));
+    try {
+      const repoCore = await createBareAndClonedRepo(tmpCustomRoot, 'svc_core', '', {
+        branchName: 'master'
+      });
+      const repoWeb = await createBareAndClonedRepo(tmpCustomRoot, 'svc_web', '', {
+        branchName: 'master'
+      });
+      const repoUnchanged = await createBareAndClonedRepo(tmpCustomRoot, 'svc_unchanged', '', {
+        branchName: 'master'
+      });
+
+      // Only svc_core has `feature/payments` initially
+      await runGit(repoCore.cloneDir, ['checkout', '-b', 'feature/payments']);
+      await fsp.writeFile(path.join(repoCore.cloneDir, 'core.txt'), 'init-core-feature\n', 'utf8');
+      await runGit(repoCore.cloneDir, ['add', 'core.txt']);
+      await runGit(repoCore.cloneDir, [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '-m',
+        'init feature/payments in core'
+      ]);
+      await runGit(repoCore.cloneDir, ['push', '-u', 'origin', 'feature/payments']);
+      await runGit(repoCore.cloneDir, ['checkout', 'master']);
+
+      const webMasterShaBefore = (await runGit(repoWeb.cloneDir, ['rev-parse', 'master'])).stdout.trim();
+
+      const customWs = {
+        id: 'custom-br-deploy-ws',
+        name: 'Custom Branch Deploy App',
+        label: 'Custom Branch Deploy App',
+        path: repoCore.workRoot,
+        branch: 'feature/payments',
+        model: 'gemini-4-carbon-high',
+        modelLevel: 'high',
+        engine: 'agy',
+        ciProvider: 'jenkins',
+        environmentMode: 'multi',
+        jenkinsJobs: ['job-core-staging', 'job-web-staging', 'job-unchanged-staging'],
+        prodJenkinsJobs: ['job-core-prod', 'job-web-prod', 'job-unchanged-prod'],
+        autoApproveCommits: false,
+        repos: [
+          {
+            name: 'svc_core',
+            path: repoCore.cloneDir,
+            branch: 'master',
+            deployEnabled: true,
+            jenkinsJobs: ['job-core-staging'],
+            prodJenkinsJobs: ['job-core-prod']
+          },
+          {
+            name: 'svc_web',
+            path: repoWeb.cloneDir,
+            branch: 'master',
+            deployEnabled: true,
+            jenkinsJobs: ['job-web-staging'],
+            prodJenkinsJobs: ['job-web-prod']
+          },
+          {
+            name: 'svc_unchanged',
+            path: repoUnchanged.cloneDir,
+            branch: 'master',
+            deployEnabled: true,
+            jenkinsJobs: ['job-unchanged-staging'],
+            prodJenkinsJobs: ['job-unchanged-prod']
+          }
+        ]
+      };
+      configStore.config.workspaces.push(customWs);
+      await configStore.saveConfig();
+
+      await controller.handleUpdate(makeCallback('cfg:chat:custom-br-deploy-ws'));
+
+      // AI modifies svc_core and svc_web, leaving svc_unchanged clean
+      mockTg.clearSent();
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(repoCore.cloneDir, 'core.txt'), 'updated-core\n', 'utf8');
+        await fsp.writeFile(path.join(repoWeb.cloneDir, 'README.md'), 'updated-web-for-feature\n', 'utf8');
+        return {
+          conversationId: 'conv-custom-br-deploy',
+          response: 'Updated svc_core and svc_web.'
+        };
+      };
+
+      await controller.handleUpdate(makeUserMsg('Implement payments change across needed repos'));
+      await controller.waitForBackgroundTasks();
+
+      // Untouched repo remained on master, core switched to feature/payments
+      assert.equal((await runGit(repoCore.cloneDir, ['branch', '--show-current'])).stdout.trim(), 'feature/payments');
+      assert.equal((await runGit(repoUnchanged.cloneDir, ['branch', '--show-current'])).stdout.trim(), 'master');
+
+      const commitPrompt = mockTg.lastSent();
+      assert.match(commitPrompt.text, /svc_core.*feature\/payments/);
+      assert.match(commitPrompt.text, /svc_web.*feature\/payments.*new branch/);
+      const yesBtn = commitPrompt.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'cmt:yes:custom-br-deploy-ws');
+      assert.ok(yesBtn);
+      assert.equal(yesBtn.text, '✅ Yes (feature/payments)');
+
+      // Confirm commit -> creates feature/payments on svc_web while preserving svc_web master; leaves svc_unchanged without branch
+      mockJenkins.triggeredBuilds.length = 0;
+      await controller.handleUpdate(makeCallback(yesBtn.callback_data, commitPrompt.message_id));
+
+      assert.equal((await runGit(repoWeb.cloneDir, ['branch', '--show-current'])).stdout.trim(), 'feature/payments');
+      assert.equal((await runGit(repoWeb.cloneDir, ['rev-parse', 'master'])).stdout.trim(), webMasterShaBefore);
+      assert.ok(
+        (await runGit(repoWeb.bareDir, ['branch'])).stdout.includes('feature/payments'),
+        'feature/payments must be pushed to svc_web origin'
+      );
+      assert.ok(
+        !(await runGit(repoUnchanged.cloneDir, ['branch', '-a'])).stdout.includes('feature/payments'),
+        'feature/payments must NOT be created in untouched svc_unchanged repo'
+      );
+
+      // Staging prompt shows Run Matched (both on feature/payments) and Run All (mixes feature/payments + master for svc_unchanged)
+      const jnkPrompt = mockTg.lastSent();
+      assert.match(jnkPrompt.text, /job-core-staging.*VERSION=<code>feature\/payments<\/code>/);
+      assert.match(jnkPrompt.text, /job-web-staging.*VERSION=<code>feature\/payments<\/code>/);
+
+      const runAllBtn = jnkPrompt.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'jnk:all:custom-br-deploy-ws');
+      assert.ok(runAllBtn);
+
+      await controller.handleUpdate(makeCallback(runAllBtn.callback_data, jnkPrompt.message_id));
+      await controller.waitForBackgroundTasks();
+
+      const stagingByJob = Object.fromEntries(
+        mockJenkins.triggeredBuilds
+          .filter((t) => t.jobName.endsWith('-staging'))
+          .map((t) => [t.jobName, t.version])
+      );
+      assert.deepEqual(stagingByJob, {
+        'job-core-staging': 'feature/payments',
+        'job-web-staging': 'feature/payments',
+        'job-unchanged-staging': 'master'
+      });
+
+      // Production deploy uses feature/payments for repos where branch exists and master where it does not
+      const okPrompt = mockTg.lastSent();
+      assert.match(okPrompt.text, /job-core-prod \(feature\/payments\)/);
+      assert.match(okPrompt.text, /job-web-prod \(feature\/payments\)/);
+      assert.match(okPrompt.text, /job-unchanged-prod \(master\)/);
+
+      const prodBtn = okPrompt.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'ok:prod:custom-br-deploy-ws');
+      assert.ok(prodBtn);
+
+      mockJenkins.triggeredBuilds.length = 0;
+      await controller.handleUpdate(makeCallback(prodBtn.callback_data, okPrompt.message_id));
+      await controller.waitForBackgroundTasks();
+
+      const prodByJob = Object.fromEntries(
+        mockJenkins.triggeredBuilds
+          .filter((t) => t.jobName.endsWith('-prod'))
+          .map((t) => [t.jobName, t.version])
+      );
+      assert.deepEqual(prodByJob, {
+        'job-core-prod': 'feature/payments',
+        'job-web-prod': 'feature/payments',
+        'job-unchanged-prod': 'master'
+      });
+    } finally {
+      configStore.config.workspaces = configStore.config.workspaces.filter(
+        (w) => w.id !== 'custom-br-deploy-ws'
+      );
+      await configStore.saveConfig();
+      await fsp.rm(tmpCustomRoot, { recursive: true, force: true });
+    }
+  });
 });

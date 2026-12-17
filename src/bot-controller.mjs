@@ -16,6 +16,7 @@ import {
   validateGitBranchName,
   checkWorkspaceBranchAcrossRepos,
   ensureWorkspaceReposOnConfiguredBranch,
+  syncWorkspaceDeployBranches,
   buildAutoCommitMessage,
   pushRepoCommit,
   commitAndPushRepoChanges,
@@ -554,7 +555,11 @@ export class BotController {
   buildAllWorkspaceTargets(ws, sourceCommits = []) {
     const allJobs = this.getWorkspaceJenkinsJobs(ws);
     return allJobs.map((jobName) => {
-      const repoForJob = (ws?.repos || []).find((r) => r.jenkinsJob === jobName);
+      const repoForJob = (ws?.repos || []).find(
+        (r) =>
+          (Array.isArray(r.jenkinsJobs) && r.jenkinsJobs.includes(jobName)) ||
+          r.jenkinsJob === jobName
+      );
       const matchedCommit = (sourceCommits || []).find(
         (c) => c.jenkinsJob === jobName || (repoForJob && c.repoName === repoForJob.name)
       );
@@ -579,7 +584,16 @@ export class BotController {
       }
     }
     for (const r of ws.repos || []) {
-      if (r.deployEnabled && r.prodJenkinsJob && !seen.has(r.prodJenkinsJob)) {
+      if (!r.deployEnabled) continue;
+      if (Array.isArray(r.prodJenkinsJobs)) {
+        for (const pj of r.prodJenkinsJobs) {
+          if (pj && !seen.has(pj)) {
+            seen.add(pj);
+            list.push(pj);
+          }
+        }
+      }
+      if (r.prodJenkinsJob && !seen.has(r.prodJenkinsJob)) {
         seen.add(r.prodJenkinsJob);
         list.push(r.prodJenkinsJob);
       }
@@ -774,7 +788,11 @@ export class BotController {
   buildAllWorkspaceProdTargets(ws, sourceCommits = []) {
     const prodJobs = this.getWorkspaceProdJenkinsJobs(ws);
     return prodJobs.map((prodJob) => {
-      const repoForJob = (ws?.repos || []).find((r) => r.prodJenkinsJob === prodJob);
+      const repoForJob = (ws?.repos || []).find(
+        (r) =>
+          (Array.isArray(r.prodJenkinsJobs) && r.prodJenkinsJobs.includes(prodJob)) ||
+          r.prodJenkinsJob === prodJob
+      );
       const matchedCommit = (sourceCommits || []).find(
         (c) => repoForJob && c.repoName === repoForJob.name
       );
@@ -7218,8 +7236,12 @@ export class BotController {
     if (isAutoCommitFix) {
       const commitMessage = buildAutoCommitMessage(`fix Jenkins build error in ${wsLabel}`);
       const commits = [];
+      const configuredWsBranch = String(ws?.branch || '').trim();
       const branchToPush =
-        st.activeTurn?.targetBranch || st.activeTurn?.commits?.[0]?.branch || '';
+        st.activeTurn?.targetBranch ||
+        configuredWsBranch ||
+        st.activeTurn?.commits?.[0]?.branch ||
+        '';
 
       try {
         for (const repo of ws.repos || []) {
@@ -7235,7 +7257,10 @@ export class BotController {
             });
             if (rec) commits.push(rec);
           } else if (freshDelta.headAdvanced) {
-            const recs = await collectAgentCommitsAndPush(repo, freshDelta, { push: this.gitPush });
+            const recs = await collectAgentCommitsAndPush(repo, freshDelta, {
+              push: this.gitPush,
+              customBranch: branchToPush
+            });
             commits.push(...recs);
           }
         }
@@ -7330,6 +7355,7 @@ export class BotController {
 
   formatChangedFilesSummary(ws, deltas) {
     const wsLabel = this.getWorkspaceLabel(ws);
+    const wsBranch = String(ws?.branch || '').trim();
     let totalFiles = 0;
     const repoBlocks = [];
 
@@ -7344,8 +7370,13 @@ export class BotController {
       } else if (lines.length === 0 && d.headAdvanced) {
         lines.push('  <i>(Local commit created during turn)</i>');
       }
+      const effectiveBranch = wsBranch || d.branch || 'master';
+      const isNewBranch = Boolean(wsBranch && d.branch && d.branch !== wsBranch);
+      const branchLabel = isNewBranch
+        ? `<code>${escapeHtml(effectiveBranch)}</code> · new branch`
+        : `<code>${escapeHtml(effectiveBranch)}</code>`;
       repoBlocks.push(
-        `📦 <b>${escapeHtml(d.repoName)}</b> (branch: <code>${escapeHtml(d.branch)}</code>)\n${lines.join('\n')}`
+        `📦 <b>${escapeHtml(d.repoName)}</b> (branch: ${branchLabel})\n${lines.join('\n')}`
       );
     }
 
@@ -7357,7 +7388,8 @@ export class BotController {
   }
 
   async sendCommitPrompt(chatId, ws, deltas) {
-    const defaultBranches = [...new Set(deltas.map((d) => d.branch || 'master'))].join(', ');
+    const wsBranch = String(ws?.branch || '').trim();
+    const defaultBranches = [...new Set(deltas.map((d) => wsBranch || d.branch || 'master'))].join(', ');
     const sent = await this.telegram.sendMessage({
       chatId,
       text: this.formatChangedFilesSummary(ws, deltas),
@@ -7585,6 +7617,13 @@ export class BotController {
       return;
     }
 
+    const explicitCustomBranch = String(customBranch || '').trim();
+    const configuredWsBranch = String(ws.branch || '').trim();
+    const targetCommitBranch = explicitCustomBranch || configuredWsBranch;
+    if (st.activeTurn && targetCommitBranch) {
+      st.activeTurn.targetBranch = targetCommitBranch;
+    }
+
     const commitMessage = buildAutoCommitMessage(st.activeTurn?.prompt || 'workspace update');
     const commits = [];
 
@@ -7598,11 +7637,14 @@ export class BotController {
         if (freshDelta.changedFiles.length > 0) {
           const rec = await commitAndPushRepoChanges(repo, freshDelta, commitMessage, {
             push: this.gitPush,
-            customBranch
+            customBranch: targetCommitBranch
           });
           if (rec) commits.push(rec);
         } else if (freshDelta.headAdvanced) {
-          const recs = await collectAgentCommitsAndPush(repo, freshDelta, { push: this.gitPush });
+          const recs = await collectAgentCommitsAndPush(repo, freshDelta, {
+            push: this.gitPush,
+            customBranch: targetCommitBranch
+          });
           commits.push(...recs);
         }
       }
@@ -7661,8 +7703,8 @@ export class BotController {
     const hasPushed = commits.some((c) => c.pushed);
     const titlePrefix = autoApproved ? '⚡ <b>Auto-approved — ' : '✅ <b>';
     const title = hasPushed
-      ? `${titlePrefix}Committed &amp; pushed${customBranch ? ` to custom branch "${escapeHtml(customBranch)}"` : ''}</b>\n\n`
-      : `${titlePrefix}Committed locally${customBranch ? ` to branch "${escapeHtml(customBranch)}"` : ''} (no origin)</b>\n\n`;
+      ? `${titlePrefix}Committed &amp; pushed${explicitCustomBranch ? ` to custom branch "${escapeHtml(explicitCustomBranch)}"` : ''}</b>\n\n`
+      : `${titlePrefix}Committed locally${explicitCustomBranch ? ` to branch "${escapeHtml(explicitCustomBranch)}"` : ''} (no origin)</b>\n\n`;
 
     await this.telegram.sendMessage({
       chatId,
@@ -7887,6 +7929,7 @@ export class BotController {
 
   // ── STEP 3: Run Jenkins? Yes / No / All / Single Job ───────────────────────
   async sendRunJenkinsPrompt(chatId, ws, targets, { isAfterRevert = false } = {}) {
+    await syncWorkspaceDeployBranches(ws);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
     const sourceCommits = isAfterRevert
@@ -8069,6 +8112,7 @@ export class BotController {
     }
 
     // Resolve target job(s) to trigger
+    await syncWorkspaceDeployBranches(ws);
     const sourceCommits = isAfterRevert
       ? st.activeTurn?.revertCommits || []
       : [...(st.accumulatedCommits || []), ...(st.activeTurn?.commits || [])];
@@ -8924,6 +8968,7 @@ export class BotController {
     const cleanPrefix = String(prefixHtml || '').trim();
 
     if (hasProd) {
+      await syncWorkspaceDeployBranches(ws);
       const prodTargets = this.resolveProdJenkinsTargets(ws, st);
       const prodCmdRepos = this.resolveDeployedRepos(ws, st).filter((r) =>
         Boolean(r.prodCommand && String(r.prodCommand).trim())
@@ -9060,6 +9105,7 @@ export class BotController {
       return;
     }
 
+    await syncWorkspaceDeployBranches(ws);
     const prodTargets =
       mode === 'all'
         ? this.dedupeJenkinsTargets(
