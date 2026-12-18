@@ -5329,6 +5329,13 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       // 1) Start Turn 1 and queue Turn 2 while Turn 1 is running
       await controller.handleUpdate(makeUserMsg('Auto turn 1 feature'));
       assert.equal(st.phase, 'RUNNING_AGENT');
+      const autoWorkingMsg = mockTg.sentMessages.find((m) => /Antigravity working/.test(m.text));
+      assert.ok(autoWorkingMsg);
+      assert.equal(
+        autoWorkingMsg.reply_markup?.inline_keyboard?.[0]?.[0]?.text,
+        '✅ Auto Continue: ON',
+        'Auto Continue button must start ON when workspace autoApproveCommits is checked'
+      );
 
       mockTg.clearSent();
       await controller.handleUpdate(makeUserMsg('Auto turn 2 queued feature'));
@@ -5336,6 +5343,12 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       const queueBtn = queueNotice.reply_markup.inline_keyboard[0][0];
       await controller.handleUpdate(makeCallback(queueBtn.callback_data, queueNotice.message_id));
       assert.equal(st.messageQueue.length, 1);
+      const autoQueuedCard = mockTg.lastSentOrEdited();
+      assert.equal(
+        autoQueuedCard.reply_markup?.inline_keyboard?.[0]?.[0]?.text,
+        '✅ Auto Continue: ON',
+        'Queued card must also show Auto Continue: ON when workspace autoApproveCommits is checked'
+      );
 
       // 2) Release Turn 1 -> without ANY manual click, Turn 1 auto-commits, runs queued Turn 2,
       //    Turn 2 auto-commits, Jenkins auto-starts, and upon SUCCESS finishes to IDLE!

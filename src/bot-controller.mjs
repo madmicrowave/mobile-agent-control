@@ -3486,6 +3486,7 @@ export class BotController {
     const queuedWaitingCount = stopSt.messageQueue?.length || 0;
     stopSt.accumulatedCommits = [];
     stopSt.autoContinue = false;
+    stopSt.autoContinueDisabledForTurn = false;
 
     const rt = this.runtime.get(wsId);
     if (rt?.abortAgent) {
@@ -6323,8 +6324,16 @@ export class BotController {
     });
   }
 
+  #isWorkspaceAutoContinueActive(ws, st) {
+    return Boolean(st?.autoContinue || (ws?.autoApproveCommits && !st?.autoContinueDisabledForTurn));
+  }
+
+  #isEffectiveAutoApproveEnabled(ws, st) {
+    return Boolean(ws?.autoApproveCommits && !st?.autoContinueDisabledForTurn);
+  }
+
   #buildAutoContinueButton(ws, st) {
-    const isArmed = Boolean(st?.autoContinue);
+    const isArmed = this.#isWorkspaceAutoContinueActive(ws, st);
     return isArmed
       ? { text: '✅ Auto Continue: ON', callback_data: `agent:autocont:${ws.id}` }
       : { text: '⚡ Auto Continue', callback_data: `agent:autocont:${ws.id}` };
@@ -6395,7 +6404,10 @@ export class BotController {
       return;
     }
 
-    st.autoContinue = !st.autoContinue;
+    const wasArmed = this.#isWorkspaceAutoContinueActive(ws, st);
+    const nextArmed = !wasArmed;
+    st.autoContinue = nextArmed;
+    st.autoContinueDisabledForTurn = Boolean(ws?.autoApproveCommits && !nextArmed);
     if (st.activeTurn) {
       st.activeTurn.autoContinue = st.autoContinue;
     }
@@ -6439,7 +6451,8 @@ export class BotController {
   ) {
     const st = this.configStore.getWorkspaceState(ws.id);
     if (!preserveAutoContinue && !isAddFix) {
-      st.autoContinue = false;
+      st.autoContinueDisabledForTurn = false;
+      st.autoContinue = Boolean(ws?.autoApproveCommits);
     }
     const allQueuedFiles = [...(st.pendingPhotos || [])];
     const attachedPhotos = allQueuedFiles.slice(0, MAX_FILES_PER_TURN);
@@ -7161,6 +7174,7 @@ export class BotController {
             st.messages.pop();
           }
           st.autoContinue = false;
+          st.autoContinueDisabledForTurn = false;
           st.phase = st.runningJenkins ? st.runningJenkins.phase : 'IDLE';
           st.activeTurn = st.deployingTurn || null;
           st.deployingTurn = null;
@@ -7313,9 +7327,11 @@ export class BotController {
         await this.configStore.reloadConfigIfChanged().catch(() => {});
         const liveWs = this.getWorkspace(ws.id) || ws;
 
+        const autoApproveActive = this.#isEffectiveAutoApproveEnabled(liveWs, st);
         if (matchedTargets.length === 0 && stagingCmdRepos.length === 0) {
           st.autoContinue = false;
-          if (liveWs.autoApproveCommits) {
+          st.autoContinueDisabledForTurn = false;
+          if (autoApproveActive) {
             await this.#autoCompleteConfirmedTurn(chatId, liveWs, st);
             return;
           }
@@ -7329,8 +7345,9 @@ export class BotController {
           return;
         }
 
-        if ((liveWs.autoApproveCommits || st.autoContinue) && !st.runningJenkins) {
+        if ((autoApproveActive || st.autoContinue) && !st.runningJenkins) {
           st.autoContinue = false;
+          st.autoContinueDisabledForTurn = false;
           await this.configStore.saveState();
           await this.handleRunJenkinsChoice(chatId, liveWs.id, true, {
             isAfterRevert: false,
@@ -7340,6 +7357,7 @@ export class BotController {
         }
 
         st.autoContinue = false;
+        st.autoContinueDisabledForTurn = false;
         st.phase = 'AWAITING_JENKINS_CHOICE';
         await this.configStore.saveState();
         await this.sendRunJenkinsPrompt(chatId, ws, matchedTargets, { isAfterRevert: false });
@@ -7347,6 +7365,7 @@ export class BotController {
       }
 
       st.autoContinue = false;
+      st.autoContinueDisabledForTurn = false;
       st.phase = st.runningJenkins ? st.runningJenkins.phase : 'IDLE';
       st.activeTurn = st.deployingTurn || null;
       st.deployingTurn = null;
@@ -7437,9 +7456,10 @@ export class BotController {
 
       await this.configStore.reloadConfigIfChanged().catch(() => {});
       const liveFixWs = this.getWorkspace(ws.id) || ws;
+      const fixAutoApprove = this.#isEffectiveAutoApproveEnabled(liveFixWs, st);
 
       if (matchedTargets.length === 0 && stagingCmdRepos.length === 0) {
-        if (liveFixWs.autoApproveCommits) {
+        if (fixAutoApprove) {
           await this.#autoCompleteConfirmedTurn(chatId, liveFixWs, st);
           return;
         }
@@ -7453,7 +7473,7 @@ export class BotController {
         return;
       }
 
-      if (liveFixWs.autoApproveCommits && !st.runningJenkins) {
+      if (fixAutoApprove && !st.runningJenkins) {
         await this.handleRunJenkinsChoice(chatId, liveFixWs.id, true, {
           isAfterRevert: false,
           mode: 'matched'
@@ -7474,11 +7494,12 @@ export class BotController {
     st.phase = 'AWAITING_COMMIT_CHOICE';
     await this.configStore.saveState();
 
-    const shouldAutoContinue = Boolean(liveWs.autoApproveCommits || st.autoContinue);
+    const autoApproveActive = this.#isEffectiveAutoApproveEnabled(liveWs, st);
+    const shouldAutoContinue = Boolean(autoApproveActive || st.autoContinue);
     if (shouldAutoContinue) {
       await this.handleCommitYes(chatId, liveWs.id, '', {
         autoApproved: true,
-        fromAutoContinue: Boolean(st.autoContinue && !liveWs.autoApproveCommits)
+        fromAutoContinue: Boolean(st.autoContinue && !autoApproveActive)
       });
       return;
     }
@@ -7898,9 +7919,11 @@ export class BotController {
       Boolean(r.stagingCommand && String(r.stagingCommand).trim())
     );
 
+    const autoApproveActive = this.#isEffectiveAutoApproveEnabled(ws, st);
     if (matchedTargets.length === 0 && stagingReposWithCmd.length === 0) {
       st.autoContinue = false;
-      if (ws.autoApproveCommits) {
+      st.autoContinueDisabledForTurn = false;
+      if (autoApproveActive) {
         await this.#autoCompleteConfirmedTurn(chatId, ws, st);
         return;
       }
@@ -7916,6 +7939,7 @@ export class BotController {
 
     if (st.runningJenkins) {
       st.autoContinue = false;
+      st.autoContinueDisabledForTurn = false;
       st.phase = 'AWAITING_JENKINS_CHOICE';
       await this.configStore.saveState();
       const isLocalCmd = this.isRunningLocalCommandState(st);
@@ -7950,7 +7974,7 @@ export class BotController {
       return;
     }
 
-    const shouldAutoRunJenkins = Boolean(ws.autoApproveCommits || st.autoContinue || fromAutoContinue);
+    const shouldAutoRunJenkins = Boolean(autoApproveActive || st.autoContinue || fromAutoContinue);
     if (shouldAutoRunJenkins) {
       st.autoContinue = false;
       await this.configStore.saveState();
@@ -8357,7 +8381,7 @@ export class BotController {
         return;
       }
 
-      if (!isAfterRevert && ws.autoApproveCommits) {
+      if (!isAfterRevert && this.#isEffectiveAutoApproveEnabled(ws, st)) {
         await this.#autoCompleteConfirmedTurn(chatId, ws, st);
         return;
       }
@@ -8893,7 +8917,7 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
-    if (liveWs.autoApproveCommits) {
+    if (this.#isEffectiveAutoApproveEnabled(liveWs, st)) {
       if (hasProd && !skipProdForBranch) {
         await this.telegram.sendMessage({
           chatId,
@@ -9104,7 +9128,7 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
-    if (liveWs.autoApproveCommits) {
+    if (this.#isEffectiveAutoApproveEnabled(liveWs, st)) {
       if (hasProd && !skipProdForBranch) {
         await this.telegram.sendMessage({
           chatId,
