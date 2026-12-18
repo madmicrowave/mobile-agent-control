@@ -56,6 +56,8 @@ import {
   resolveDefaultCloudCodeBin
 } from './agent-runner.mjs';
 import {
+  cleanUserPromptText,
+  readTranscriptMessages,
   getLatestConversationMessages,
   discoverRecentWorkspaceConversations,
   findLatestDesktopSession,
@@ -72,6 +74,7 @@ export const REPLY_BTN_NEW_CHAT = '🆕 New Chat';
 export const REPLY_BTN_SETTINGS = '⚙️ Settings';
 const LEGACY_REPLY_BTN_SETTINGS = '➕ Register / Settings';
 
+export const FIXED_HISTORY_COUNT = 20;
 export const MAX_FILES_PER_TURN = 10;
 export const BIG_MESSAGE_SPLIT_THRESHOLD = 3800;
 
@@ -246,6 +249,333 @@ export function parseMacAppControlIntent(rawText) {
 
 function stripAnsiCodes(text) {
   return String(text || '').replace(/\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*\x07)/g, '');
+}
+
+const SHORT_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function compressHistoryText(rawText, maxLen = 140) {
+  let text = cleanUserPromptText(String(rawText || ''));
+  text = text
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function splitPromptAndFollowups(rawPrompt) {
+  const cleaned = cleanUserPromptText(String(rawPrompt || ''));
+  const parts = cleaned
+    .split(/\n\s*(?=\[(?:Follow-up\s+Fix|Fix(?:\s*#\d+)?)\b)/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) {
+    return { main: cleaned, fixCount: 0, followups: [] };
+  }
+  return {
+    main: parts[0],
+    fixCount: parts.length - 1,
+    followups: parts.slice(1)
+  };
+}
+
+function formatHistoryDateShort(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
+  const mon = SHORT_MONTH_NAMES[d.getMonth()] || '';
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${mon} ${day}, ${hh}:${mm}`;
+}
+
+function formatHistoryDurationShort(startIso, endIso) {
+  if (!startIso || !endIso) return '';
+  const ms = new Date(endIso).getTime() - new Date(startIso).getTime();
+  if (!Number.isFinite(ms) || ms < 1000) return '';
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}
+
+function formatHistoryOutcomeBadge(outcome) {
+  const upper = String(outcome || '').toUpperCase();
+  if (upper === 'CONFIRMED_PROD_DEPLOYED') return '✅ Prod';
+  if (upper === 'CONFIRMED_SKIPPED_PROD') return '✅ Staging';
+  if (upper === 'CONFIRMED' || upper === 'DEPLOYED_IN_PARALLEL') return '✅ Success';
+  if (upper === 'NO_CHANGES') return '⏭ No Changes';
+  if (upper.includes('REVERT')) return '↩️ Reverted';
+  if (upper.includes('DISCARD')) return '🗑 Discarded';
+  if (upper.includes('FAIL') || upper.includes('ERR')) return '❌ Failed';
+  if (upper === 'ACTIVE' || upper === 'WORKING') return '⏳ Active';
+  if (upper === 'CHAT') return '💬 Chat';
+  return `✅ ${upper ? upper.charAt(0) + upper.slice(1).toLowerCase() : 'Done'}`;
+}
+
+function normalizePromptCompareKey(text) {
+  return cleanUserPromptText(String(text || ''))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function groupRawMessagesIntoTurns(rawMsgs = []) {
+  const turns = [];
+  let pendingUser = null;
+
+  for (const m of rawMsgs) {
+    if (!m || !m.text) continue;
+    if (m.role === 'user') {
+      if (pendingUser) {
+        turns.push({
+          kind: 'chat',
+          prompt: pendingUser.text,
+          agentResponse: '',
+          createdAt: pendingUser.createdAt || pendingUser.at || null,
+          finishedAt: pendingUser.createdAt || pendingUser.at || null,
+          outcome: 'CHAT'
+        });
+      }
+      pendingUser = m;
+    } else if (m.role === 'assistant') {
+      if (pendingUser) {
+        turns.push({
+          kind: 'chat',
+          prompt: pendingUser.text,
+          agentResponse: m.text,
+          createdAt: pendingUser.createdAt || pendingUser.at || m.createdAt || m.at || null,
+          finishedAt: m.createdAt || m.at || pendingUser.createdAt || pendingUser.at || null,
+          outcome: 'CHAT'
+        });
+        pendingUser = null;
+      } else {
+        turns.push({
+          kind: 'chat',
+          prompt: '',
+          agentResponse: m.text,
+          createdAt: m.createdAt || m.at || null,
+          finishedAt: m.createdAt || m.at || null,
+          outcome: 'CHAT'
+        });
+      }
+    }
+  }
+
+  if (pendingUser) {
+    turns.push({
+      kind: 'chat',
+      prompt: pendingUser.text,
+      agentResponse: '',
+      createdAt: pendingUser.createdAt || pendingUser.at || null,
+      finishedAt: pendingUser.createdAt || pendingUser.at || null,
+      outcome: 'CHAT'
+    });
+  }
+
+  return turns;
+}
+
+function formatCommitSummaryLineHtml(c) {
+  if (!c) return '';
+  const sha = c.shortSha || (c.commitSha ? String(c.commitSha).slice(0, 7) : '');
+  const repo = c.repoName ? String(c.repoName).trim() : '';
+  const branch = c.branch ? String(c.branch).trim() : '';
+  const fileCount = Array.isArray(c.changedFiles) ? c.changedFiles.length : 0;
+  const metaParts = [];
+  if (repo) metaParts.push(`<code>${escapeHtml(repo)}</code>`);
+  if (branch) metaParts.push(`<code>${escapeHtml(branch)}</code>`);
+  if (fileCount > 0) metaParts.push(`${fileCount} ${fileCount === 1 ? 'file' : 'files'}`);
+  const metaStr = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+  const msg = compressHistoryText(c.commitMessage || '', 60);
+  const shaTag = sha ? `<code>${escapeHtml(sha)}</code>` : '';
+  const head = [shaTag, metaStr.trim()].filter(Boolean).join(' ');
+  return `${head}${msg ? ` — <i>${escapeHtml(msg)}</i>` : ''}`;
+}
+
+export function formatCompressedHistoryEntryHtml(entry, idxNum) {
+  const badge = formatHistoryOutcomeBadge(entry.outcome);
+  const dateLabel = formatHistoryDateShort(entry.finishedAt || entry.createdAt);
+  const durLabel = formatHistoryDurationShort(entry.createdAt, entry.finishedAt);
+  const userLabel = entry.user && entry.user !== 'User' ? String(entry.user).trim() : '';
+
+  const headerParts = [`<b>${idxNum}.</b> ${badge}`];
+  if (dateLabel) headerParts.push(`<code>${escapeHtml(dateLabel)}</code>`);
+  if (userLabel) headerParts.push(`<i>${escapeHtml(userLabel)}</i>`);
+  if (durLabel) headerParts.push(`<code>${escapeHtml(durLabel)}</code>`);
+
+  const lines = [headerParts.join(' · ')];
+
+  const { main, fixCount } = splitPromptAndFollowups(entry.prompt || '');
+  const promptCompact = compressHistoryText(main, 120);
+  if (promptCompact) {
+    const fixTag = fixCount > 0 ? ` <i>(+${fixCount} fix)</i>` : '';
+    const promptPrefix = entry.kind === 'chat' ? '👤' : '💬';
+    lines.push(`${promptPrefix} ${escapeHtml(promptCompact)}${fixTag}`);
+  }
+
+  const replyCompact = compressHistoryText(entry.agentResponse || '', 130);
+  if (replyCompact) {
+    lines.push(`🤖 ${escapeHtml(replyCompact)}`);
+  }
+
+  const commits = Array.isArray(entry.commits) ? entry.commits.filter(Boolean) : [];
+  const revertCommits = Array.isArray(entry.revertCommits) ? entry.revertCommits.filter(Boolean) : [];
+  const files = Array.isArray(entry.files)
+    ? entry.files.filter(Boolean)
+    : Array.isArray(entry.changedFiles)
+      ? entry.changedFiles.filter(Boolean)
+      : [];
+
+  if (commits.length > 0) {
+    const shown = commits.slice(0, 2).map(formatCommitSummaryLineHtml).filter(Boolean);
+    const extra = commits.length > 2 ? ` <i>(+${commits.length - 2} more)</i>` : '';
+    lines.push(`📦 ${shown.join('; ')}${extra}`);
+  } else if (files.length > 0) {
+    const topNames = files.slice(0, 3).map((f) => `<code>${escapeHtml(path.basename(f))}</code>`);
+    const extraFiles = files.length > 3 ? ` +${files.length - 3} more` : '';
+    lines.push(`📁 ${topNames.join(', ')}${extraFiles}`);
+  }
+
+  if (revertCommits.length > 0) {
+    const revStr = revertCommits.slice(0, 2).map(formatCommitSummaryLineHtml).filter(Boolean).join('; ');
+    if (revStr) lines.push(`↩️ ${revStr}`);
+  }
+
+  const attachments = Array.isArray(entry.attachments) ? entry.attachments.filter(Boolean) : [];
+  if (attachments.length > 0) {
+    lines.push(`📎 ${attachments.length} ${attachments.length === 1 ? 'file' : 'files'} attached`);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildWorkspaceHistoryChunks(wsLabel, total, entries, { maxLen = 3450 } = {}) {
+  const renderedEntries = entries.map((e, i) => formatCompressedHistoryEntryHtml(e, i + 1));
+  const sep = '\n\n';
+  const baseTitle = `📜 <b>Message History — ${escapeHtml(wsLabel)} (Latest ${entries.length} of ${total})</b>\n\n`;
+
+  const rawGroups = [];
+  let currentGroup = [];
+  let currentLen = baseTitle.length + 32;
+
+  for (const block of renderedEntries) {
+    const addLen = (currentGroup.length > 0 ? sep.length : 0) + block.length;
+    if (currentGroup.length > 0 && currentLen + addLen > maxLen) {
+      rawGroups.push(currentGroup);
+      currentGroup = [block];
+      currentLen = baseTitle.length + 32 + block.length;
+    } else {
+      currentGroup.push(block);
+      currentLen += addLen;
+    }
+  }
+  if (currentGroup.length > 0) {
+    rawGroups.push(currentGroup);
+  }
+
+  if (rawGroups.length <= 1) {
+    return [`${baseTitle}${rawGroups[0]?.join(sep) || ''}`];
+  }
+
+  return rawGroups.map((group, idx) => {
+    const header =
+      idx === 0
+        ? `📜 <b>Message History — ${escapeHtml(wsLabel)} (Latest ${entries.length} of ${total} · Part 1/${rawGroups.length})</b>\n\n`
+        : `📜 <b>Message History — ${escapeHtml(wsLabel)} (Part ${idx + 1}/${rawGroups.length})</b>\n\n`;
+    return `${header}${group.join(sep)}`;
+  });
+}
+
+export function buildWorkspaceHistoryDocumentMarkdown(wsLabel, total, entries) {
+  const lines = [
+    `# Message History — ${wsLabel}`,
+    `Showing latest ${entries.length} of ${total} messages.`,
+    ''
+  ];
+
+  entries.forEach((entry, i) => {
+    const idx = i + 1;
+    const badge = formatHistoryOutcomeBadge(entry.outcome);
+    const when = entry.finishedAt || entry.createdAt || 'unknown';
+    const dur = formatHistoryDurationShort(entry.createdAt, entry.finishedAt);
+    lines.push(`## ${idx}. ${badge} — ${when}${entry.user ? ` (${entry.user})` : ''}${dur ? ` [${dur}]` : ''}`);
+    lines.push('');
+
+    if (entry.prompt) {
+      lines.push('### Prompt');
+      lines.push(cleanUserPromptText(entry.prompt));
+      lines.push('');
+    }
+
+    if (entry.agentResponse) {
+      lines.push('### Agent Response');
+      lines.push(String(entry.agentResponse).trim());
+      lines.push('');
+    }
+
+    const commits = Array.isArray(entry.commits) ? entry.commits.filter(Boolean) : [];
+    if (commits.length > 0) {
+      lines.push('### Commits');
+      for (const c of commits) {
+        const sha = c.commitSha || c.shortSha || '';
+        const head = [c.repoName, c.branch, sha].filter(Boolean).join(' · ');
+        lines.push(`- **${head}**${c.commitMessage ? `: ${c.commitMessage}` : ''}`);
+        if (Array.isArray(c.changedFiles) && c.changedFiles.length > 0) {
+          for (const f of c.changedFiles) {
+            lines.push(`  - \`${f}\``);
+          }
+        }
+      }
+      lines.push('');
+    }
+
+    const revertCommits = Array.isArray(entry.revertCommits) ? entry.revertCommits.filter(Boolean) : [];
+    if (revertCommits.length > 0) {
+      lines.push('### Revert Commits');
+      for (const c of revertCommits) {
+        const sha = c.commitSha || c.shortSha || '';
+        lines.push(`- **${[c.repoName, c.branch, sha].filter(Boolean).join(' · ')}**`);
+      }
+      lines.push('');
+    }
+
+    const files = Array.isArray(entry.files)
+      ? entry.files.filter(Boolean)
+      : Array.isArray(entry.changedFiles)
+        ? entry.changedFiles.filter(Boolean)
+        : [];
+    if (files.length > 0 && commits.length === 0) {
+      lines.push('### Changed Files');
+      for (const f of files) {
+        lines.push(`- \`${f}\``);
+      }
+      lines.push('');
+    }
+
+    const attachments = Array.isArray(entry.attachments) ? entry.attachments.filter(Boolean) : [];
+    if (attachments.length > 0) {
+      lines.push('### Attached Files');
+      for (const a of attachments) {
+        lines.push(`- ${a.originalName || a.fileName || a.path}`);
+      }
+      lines.push('');
+    }
+  });
+
+  return lines.join('\n');
 }
 
 function runShellCommandDetachedStdin(command, { cwd, env, timeoutMs = 300_000, maxBuffer = 10 * 1024 * 1024 } = {}) {
@@ -497,14 +827,8 @@ export class BotController {
     return String(ws.label || ws.id || 'Workspace').trim();
   }
 
-  getConfiguredHistoryCount(ws = null) {
-    if (ws && ws.historyCount != null) {
-      const parsed = Number(ws.historyCount);
-      if (Number.isFinite(parsed) && parsed >= 1) {
-        return Math.max(1, Math.min(50, Math.round(parsed)));
-      }
-    }
-    return Math.max(1, Math.min(50, Number(this.configStore.config.defaultHistoryCount) || 6));
+  getConfiguredHistoryCount(_ws = null) {
+    return FIXED_HISTORY_COUNT;
   }
 
   getWorkspaceBranchLabel(ws) {
@@ -1593,7 +1917,7 @@ export class BotController {
       return;
     }
 
-    // ── Pending Project Settings Input (Branch / Message History) ───────────
+    // ── Pending Project Settings Input (Branch) ────────────────────────────
     const pendingSettings = this.pendingSettingsInputByChat.get(chatKeyStr);
     if (pendingSettings && text) {
       const targetWs = this.getWorkspace(pendingSettings.wsId);
@@ -1601,15 +1925,6 @@ export class BotController {
         this.pendingSettingsInputByChat.delete(chatKeyStr);
       } else if (pendingSettings.type === 'BRANCH') {
         await this.handleProjectBranchSubmitted(
-          chatId,
-          userId,
-          targetWs,
-          text,
-          pendingSettings.messageId
-        );
-        return;
-      } else if (pendingSettings.type === 'HISTORY') {
-        await this.handleProjectHistorySubmitted(
           chatId,
           userId,
           targetWs,
@@ -3213,6 +3528,10 @@ export class BotController {
     entry.attachments = normalizedAttachments;
     entry.photos = normalizedAttachments;
 
+    if (!entry.agentResponse && matchingTurn?.agentResponse) {
+      entry.agentResponse = String(matchingTurn.agentResponse).trim();
+    }
+
     st.history.push(entry);
     if (st.history.length > 3000) {
       st.history = st.history.slice(-3000);
@@ -3825,27 +4144,31 @@ export class BotController {
       if (data.startsWith('cfg:histset:')) {
         const parts = data.split(':');
         const wsId = parts[2];
-        const nextCount = Number(parts[3]);
-        const ws = this.getWorkspace(wsId);
-        if (ws && Number.isFinite(nextCount) && nextCount >= 1) {
-          ws.historyCount = Math.max(1, Math.min(50, Math.round(nextCount)));
-          await this.configStore.saveConfig();
-        }
-        await this.sendProjectHistoryMenu(chatId, wsId, userId, messageId);
-        return;
-      }
-
-      if (data.startsWith('cfg:histview:')) {
-        const wsId = data.slice('cfg:histview:'.length);
         this.pendingSettingsInputByChat.delete(String(chatId));
+        if (messageId) {
+          await this.telegram.deleteMessage(chatId, messageId).catch(() => {});
+        }
         await this.sendLatestMessagesForWorkspace(chatId, wsId);
         await this.sendProjectSettingsMenu(chatId, wsId);
         return;
       }
 
-      if (data.startsWith('cfg:hist:')) {
-        const wsId = data.slice('cfg:hist:'.length);
-        await this.sendProjectHistoryMenu(chatId, wsId, userId, messageId);
+      if (data.startsWith('cfg:histview:') || data.startsWith('cfg:hist:')) {
+        const wsId = data.startsWith('cfg:histview:')
+          ? data.slice('cfg:histview:'.length)
+          : data.slice('cfg:hist:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        if (messageId) {
+          await this.telegram.deleteMessage(chatId, messageId).catch(() => {});
+        }
+        await this.sendLatestMessagesForWorkspace(chatId, wsId);
+        await this.sendProjectSettingsMenu(chatId, wsId);
+        return;
+      }
+
+      if (data.startsWith('hist:file:')) {
+        const wsId = data.slice('hist:file:'.length);
+        await this.sendWorkspaceHistoryDocument(chatId, wsId);
         return;
       }
 
@@ -5333,14 +5656,13 @@ export class BotController {
     const wsLabel = this.getWorkspaceLabel(ws);
     const engineLabel = this.getEngineLabel(ws.engine || 'agy');
     const modelInfo = this.resolveWorkspaceModel(ws);
-    const historyCount = this.getConfiguredHistoryCount(ws);
     const branchLabel = this.getWorkspaceBranchLabel(ws);
 
     const text =
       `🛠️ <b>${escapeHtml(wsLabel)} — Settings</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
       `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.displayLabel)}</code>\n` +
-      `• <b>Message History:</b> <code>${historyCount} message(s)</code>\n` +
+      `• <b>Message History:</b> <code>${FIXED_HISTORY_COUNT} messages</code>\n` +
       `• <b>Branch:</b> <code>${escapeHtml(branchLabel)}</code>`;
 
     const replyMarkup = {
@@ -5364,65 +5686,6 @@ export class BotController {
         userId: this.lastSettingsMenuByChat.get(chatId)?.userId || chatId
       });
     }
-  }
-
-  async sendProjectHistoryMenu(chatId, wsId, userId, editMessageId = null) {
-    await this.configStore.reloadConfigIfChanged().catch(() => {});
-    const ws = this.getWorkspace(wsId);
-    if (!ws) return;
-
-    const wsLabel = this.getWorkspaceLabel(ws);
-    const currentCount = this.getConfiguredHistoryCount(ws);
-    const presets = [2, 5, 10, 15, 20, 30];
-    const presetRows = [presets.slice(0, 3), presets.slice(3, 6)].map((group) =>
-      group.map((n) => ({
-        text: `${currentCount === n ? '✅ ' : ''}${n}`,
-        callback_data: `cfg:histset:${ws.id}:${n}`
-      }))
-    );
-
-    const text =
-      `📜 <b>Message History — ${escapeHtml(wsLabel)}</b>\n\n` +
-      `• <b>Current Limit:</b> <code>${currentCount} message(s)</code>\n\n` +
-      `Choose a preset or reply with a number (<code>1–50</code>):`;
-
-    const replyMarkup = {
-      inline_keyboard: [
-        ...presetRows,
-        [{ text: '📜 View Last Messages', callback_data: `cfg:histview:${ws.id}` }],
-        [{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]
-      ]
-    };
-
-    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
-    this.pendingSettingsInputByChat.set(String(chatId), {
-      type: 'HISTORY',
-      wsId: ws.id,
-      userId,
-      messageId: sent?.message_id || editMessageId || null
-    });
-  }
-
-  async handleProjectHistorySubmitted(chatId, userId, ws, rawInput, promptMessageId = null) {
-    const num = Number(String(rawInput || '').trim());
-    if (!Number.isInteger(num) || num < 1 || num > 50) {
-      await this.telegram.sendMessage({
-        chatId,
-        text: `⚠️ Enter a whole number between <code>1</code> and <code>50</code> for message history.`,
-        replyMarkup: {
-          inline_keyboard: [[{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]]
-        }
-      });
-      return;
-    }
-
-    ws.historyCount = num;
-    await this.configStore.saveConfig();
-    this.pendingSettingsInputByChat.delete(String(chatId));
-    if (promptMessageId) {
-      await this.telegram.deleteMessage(chatId, promptMessageId).catch(() => {});
-    }
-    await this.sendProjectHistoryMenu(chatId, ws.id, userId, null);
   }
 
   async sendProjectBranchPrompt(chatId, wsId, userId, editMessageId = null) {
@@ -6266,61 +6529,158 @@ export class BotController {
     });
   }
 
+  async #collectWorkspaceHistoryEntries(ws, st) {
+    const brainDir = this.configStore.config.antigravityBrainDir;
+    const historyList = Array.isArray(st.history) ? st.history : [];
+
+    let effectiveConvId = st.conversationId;
+    if (!effectiveConvId && (st.continueLatest || historyList.length === 0) && ws.path) {
+      const discovered = await discoverRecentWorkspaceConversations(brainDir, ws.path, {
+        maxResults: 1
+      });
+      if (discovered.length > 0) {
+        effectiveConvId = discovered[0].conversationId;
+      }
+    }
+
+    let rawConvMessages = [];
+    if (effectiveConvId) {
+      rawConvMessages = await readTranscriptMessages(brainDir, effectiveConvId);
+    }
+    if (rawConvMessages.length === 0 && Array.isArray(st.messages) && st.messages.length > 0) {
+      rawConvMessages = effectiveConvId
+        ? st.messages.filter((m) => !m.conversationId || m.conversationId === effectiveConvId)
+        : st.messages;
+    }
+
+    const chatTurns = groupRawMessagesIntoTurns(rawConvMessages);
+    const chatReplyByPromptKey = new Map();
+    for (const ct of chatTurns) {
+      const key = normalizePromptCompareKey(ct.prompt);
+      if (key && ct.agentResponse) {
+        if (!chatReplyByPromptKey.has(key)) chatReplyByPromptKey.set(key, []);
+        chatReplyByPromptKey.get(key).push(ct);
+      }
+    }
+
+    const mergedEntries = [];
+    const matchedChatTurns = new Set();
+
+    historyList.forEach((h, seqIdx) => {
+      if (!h) return;
+      const item = { ...h, kind: 'turn', _seq: seqIdx };
+      const key = normalizePromptCompareKey(item.prompt);
+      const candidates = key ? chatReplyByPromptKey.get(key) : null;
+      if (candidates && candidates.length > 0) {
+        const match = candidates.find((c) => !matchedChatTurns.has(c)) || candidates[0];
+        if (match) {
+          matchedChatTurns.add(match);
+          if (!item.agentResponse && match.agentResponse) {
+            item.agentResponse = match.agentResponse;
+          }
+        }
+      }
+      mergedEntries.push(item);
+    });
+
+    if (st.activeTurn && st.activeTurn.prompt) {
+      const activeKey = normalizePromptCompareKey(st.activeTurn.prompt);
+      const activeMatch = activeKey
+        ? (chatReplyByPromptKey.get(activeKey) || []).find((c) => !matchedChatTurns.has(c))
+        : null;
+      if (activeMatch) matchedChatTurns.add(activeMatch);
+      mergedEntries.push({
+        ...st.activeTurn,
+        kind: 'turn',
+        outcome: 'ACTIVE',
+        agentResponse: st.activeTurn.agentResponse || activeMatch?.agentResponse || '',
+        _seq: historyList.length + 1
+      });
+    }
+
+    const unmatchedChatEntries = [];
+    chatTurns.forEach((ct, idx) => {
+      if (matchedChatTurns.has(ct)) return;
+      unmatchedChatEntries.push({
+        ...ct,
+        _seq: -(chatTurns.length - idx)
+      });
+    });
+
+    const allCombined = [...unmatchedChatEntries, ...mergedEntries].map((item, idx) => ({
+      item,
+      ts: new Date(item.finishedAt || item.createdAt || 0).getTime() || 0,
+      order: idx
+    }));
+
+    allCombined.sort((a, b) => {
+      if (a.ts && b.ts && a.ts !== b.ts) return a.ts - b.ts;
+      return a.order - b.order;
+    });
+
+    const sorted = allCombined.map((x) => x.item);
+    return {
+      total: sorted.length,
+      entries: sorted.slice(-FIXED_HISTORY_COUNT)
+    };
+  }
+
   async sendLatestMessagesForWorkspace(chatId, wsId) {
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
     await this.clearWorkspacePromptButtons(ws.id);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
-    const count = this.getConfiguredHistoryCount(ws);
 
-    if (!st.conversationId && !st.continueLatest) {
+    const { total, entries } = await this.#collectWorkspaceHistoryEntries(ws, st);
+    if (entries.length === 0) {
       await this.telegram.sendMessage({
         chatId,
-        text: `📭 No messages in the current new chat for <b>${escapeHtml(wsLabel)}</b> yet.`
+        text: `📭 No messages found in <b>${escapeHtml(wsLabel)}</b> yet.`
       });
       return;
     }
 
-    let effectiveConvId = st.conversationId;
-    if (!effectiveConvId) {
-      const discovered = await discoverRecentWorkspaceConversations(
-        this.configStore.config.antigravityBrainDir,
-        ws.path,
-        { maxResults: 1 }
-      );
-      if (discovered.length > 0) {
-        effectiveConvId = discovered[0].conversationId;
-      }
-    }
-
-    const { total, messages } = await getLatestConversationMessages({
-      brainDir: this.configStore.config.antigravityBrainDir,
-      conversationId: effectiveConvId,
-      fallbackMessages: st.messages,
-      limit: count
-    });
-
-    if (messages.length === 0) {
+    const chunks = buildWorkspaceHistoryChunks(wsLabel, total, entries);
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
       await this.telegram.sendMessage({
         chatId,
-        text: `📭 No previous messages found in <b>${escapeHtml(wsLabel)}</b> yet.`
+        text: chunks[i],
+        ...(isLast
+          ? {
+              replyMarkup: {
+                inline_keyboard: [
+                  [{ text: '📄 Full History & Commits File', callback_data: `hist:file:${ws.id}` }]
+                ]
+              }
+            }
+          : {})
+      });
+    }
+  }
+
+  async sendWorkspaceHistoryDocument(chatId, wsId) {
+    const ws = this.getWorkspace(wsId);
+    if (!ws) return;
+    const wsLabel = this.getWorkspaceLabel(ws);
+    const st = this.configStore.getWorkspaceState(ws.id);
+
+    const { total, entries } = await this.#collectWorkspaceHistoryEntries(ws, st);
+    if (entries.length === 0) {
+      await this.telegram.sendMessage({
+        chatId,
+        text: `📭 No messages found in <b>${escapeHtml(wsLabel)}</b> yet.`
       });
       return;
     }
 
-    const formatted = messages
-      .map((m) => {
-        const who = m.role === 'user' ? '👤 <b>You</b>' : '🤖 <b>Agent</b>';
-        return `${who}:\n${markdownToTelegramHtml(truncateText(m.text, 700))}`;
-      })
-      .join('\n\n──────────────\n\n');
-
-    await this.telegram.sendMessage({
+    const markdown = buildWorkspaceHistoryDocumentMarkdown(wsLabel, total, entries);
+    await this.telegram.sendDocument({
       chatId,
-      text:
-        `📜 <b>Latest ${messages.length} of ${total} message(s) in ${escapeHtml(wsLabel)}</b>\n\n` +
-        formatted
+      filename: `${ws.id}-history-latest-${entries.length}.md`,
+      content: markdown,
+      caption: `📄 <b>Full History &amp; Commits — ${escapeHtml(wsLabel)}</b> (Latest ${entries.length} of ${total})`
     });
   }
 

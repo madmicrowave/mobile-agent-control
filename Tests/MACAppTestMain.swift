@@ -2995,7 +2995,8 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
         "workspace buildRules persists across save/load"
     )
     expect(reloadedCfg.workspaces.first?.branch == "feature/payments", "workspace branch persists across save/load")
-    expect(reloadedCfg.workspaces.first?.historyCount == 12, "workspace historyCount persists across save/load")
+    expect(reloadedCfg.defaultHistoryCount == 20, "defaultHistoryCount is fixed at 20 everywhere")
+    expect(reloadedCfg.workspaces.first?.historyCount == nil, "workspace historyCount override is cleared (always 20)")
 
     // 4. Menu bar has Check for Updates... right after Restart... and About has Terms & Policy
     let appState = MACAppState(dataDir: tmpDir)

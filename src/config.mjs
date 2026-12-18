@@ -355,9 +355,7 @@ export class ConfigStore {
     if (!Array.isArray(this.config.suspendedUsers)) {
       this.config.suspendedUsers = [];
     }
-    if (!this.config.defaultHistoryCount) {
-      this.config.defaultHistoryCount = Number(process.env.DEFAULT_HISTORY_COUNT || 6) || 6;
-    }
+    this.config.defaultHistoryCount = 20;
     if (!this.config.agyBin || !isExecutableFile(this.config.agyBin)) {
       this.config.agyBin = isExecutableFile(process.env.AGY_BIN) ? process.env.AGY_BIN : resolveDefaultAgyBin();
     }
@@ -529,14 +527,7 @@ export class ConfigStore {
       } else {
         ws.branch = ws.branch.trim();
       }
-      if (ws.historyCount !== undefined && ws.historyCount !== null && ws.historyCount !== '') {
-        const parsedHc = Number(ws.historyCount);
-        ws.historyCount = Number.isFinite(parsedHc) && parsedHc >= 1
-          ? Math.max(1, Math.min(50, Math.round(parsedHc)))
-          : null;
-      } else {
-        ws.historyCount = null;
-      }
+      ws.historyCount = null;
       if (typeof ws.model !== 'string') {
         ws.model = '';
       }
@@ -664,7 +655,7 @@ export class ConfigStore {
         telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
         telegramApiBaseUrl: process.env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org',
         allowedUserIds: parseAllowedUserIds(process.env.ALLOWED_TELEGRAM_USER_IDS),
-        defaultHistoryCount: Number(process.env.DEFAULT_HISTORY_COUNT || 6) || 6,
+        defaultHistoryCount: 20,
         agyBin: isExecutableFile(process.env.AGY_BIN) ? process.env.AGY_BIN : resolveDefaultAgyBin(),
         aiderBin: isExecutableFile(process.env.AIDER_BIN) ? process.env.AIDER_BIN : resolveDefaultAiderBin(),
         codexBin: isExecutableFile(process.env.CODEX_BIN) ? process.env.CODEX_BIN : resolveDefaultCodexBin(),

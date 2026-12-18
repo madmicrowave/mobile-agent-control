@@ -776,7 +776,6 @@ private final class GeneralTabVM: ObservableObject {
         bindAutoSaveField($botToken, box: .telegram)
         bindAutoSaveField($telegramApiBaseUrl, box: .telegram)
         bindAutoSaveField($allowedUsersText, box: .telegram)
-        bindAutoSaveField($historyCount, box: .telegram)
         bindAutoSaveField($agyBinPath, box: .aiEngines)
         bindAutoSaveField($aiderBinPath, box: .aiEngines)
         bindAutoSaveField($codexBinPath, box: .aiEngines)
@@ -897,7 +896,6 @@ private final class GeneralTabVM: ObservableObject {
     @Published var showBotToken: Bool = false
     @Published var telegramApiBaseUrl: String = "https://api.telegram.org"
     @Published var allowedUsersText: String = ""
-    @Published var historyCount: Int = 20
     @Published var isVerifyingToken: Bool = false
     @Published var tokenCheckMessage: String?
     @Published var tokenCheckSucceeded: Bool = false
@@ -1414,31 +1412,12 @@ private struct GeneralTabView: View {
                 }
             }
 
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Allowed Telegram User IDs (comma-separated numeric IDs, blank = anyone with session password)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextField("e.g. 104928374", text: $vm.allowedUsersText)
-                        .textFieldStyle(.roundedBorder)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Latest Messages (X)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    HStack(spacing: 8) {
-                        Text("\(vm.historyCount) msgs")
-                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                            .frame(width: 64, alignment: .leading)
-                        Stepper("", value: $vm.historyCount, in: 1...50)
-                            .labelsHidden()
-                            .fixedSize()
-                    }
-                    .padding(.vertical, 2)
-                }
-                .frame(width: 145, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Allowed Telegram User IDs (comma-separated numeric IDs, blank = anyone with session password)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                TextField("e.g. 104928374", text: $vm.allowedUsersText)
+                    .textFieldStyle(.roundedBorder)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -2385,7 +2364,6 @@ private struct GeneralTabView: View {
             vm.botToken = appState.config.telegramBotToken
             vm.telegramApiBaseUrl = appState.config.telegramApiBaseUrl
             vm.allowedUsersText = appState.config.allowedUserIds.joined(separator: ", ")
-            vm.historyCount = appState.config.defaultHistoryCount
 
             vm.agyBinPath = appState.config.agyBin
             vm.aiderBinPath = appState.config.aiderBin
@@ -2468,7 +2446,7 @@ private struct GeneralTabView: View {
             .components(separatedBy: CharacterSet(charactersIn: ", \n\t"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        appState.config.defaultHistoryCount = vm.historyCount
+        appState.config.defaultHistoryCount = 20
 
         let cleanAgy = MACPathUtils.expandPath(vm.agyBinPath)
         appState.config.agyBin = cleanAgy

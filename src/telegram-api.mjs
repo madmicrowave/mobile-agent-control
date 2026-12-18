@@ -707,5 +707,82 @@ export class TelegramApi {
     await fsp.writeFile(finalPath, res.buffer, { mode: 0o600 });
     return finalPath;
   }
+
+  async sendDocument({
+    chatId,
+    filename = 'message-history.md',
+    content,
+    mimeType = 'text/markdown; charset=utf-8',
+    caption = '',
+    parseMode = 'HTML',
+    replyMarkup = undefined,
+    replyToMessageId = undefined
+  }) {
+    const safeName =
+      String(filename || 'message-history.md')
+        .replace(/[\r\n"\\\/]+/g, '_')
+        .trim() || 'message-history.md';
+    const fileBuf = Buffer.isBuffer(content)
+      ? content
+      : Buffer.from(String(content ?? ''), 'utf8');
+    const boundary = `----MacBotBoundary${Date.now().toString(16)}${Math.random().toString(16).slice(2, 8)}`;
+    const parts = [];
+
+    const appendField = (name, val) => {
+      parts.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(val)}\r\n`,
+          'utf8'
+        )
+      );
+    };
+
+    appendField('chat_id', chatId);
+    if (caption) {
+      appendField('caption', String(caption).slice(0, 1024));
+      if (parseMode) appendField('parse_mode', parseMode);
+    }
+    if (replyToMessageId) {
+      appendField('reply_to_message_id', replyToMessageId);
+    }
+    if (replyMarkup) {
+      appendField('reply_markup', JSON.stringify(replyMarkup));
+    }
+
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${safeName}"\r\nContent-Type: ${mimeType}\r\n\r\n`,
+        'utf8'
+      )
+    );
+    parts.push(fileBuf);
+    parts.push(Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'));
+
+    const body = Buffer.concat(parts);
+    const url = `${this.baseUrl}/bot${this.token}/sendDocument`;
+    const res = await requestRaw(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'Content-Length': String(body.length),
+        Accept: 'application/json'
+      },
+      body,
+      timeoutMs: 45_000
+    });
+
+    let parsed;
+    try {
+      parsed = JSON.parse(res.buffer.toString('utf8'));
+    } catch {
+      throw new Error(`Invalid JSON from Telegram API (sendDocument, HTTP ${res.status})`);
+    }
+    if (!parsed.ok) {
+      const err = new Error(parsed.description || 'Telegram API error in sendDocument');
+      err.errorCode = parsed.error_code || res.status;
+      throw err;
+    }
+    return parsed.result;
+  }
 }
 

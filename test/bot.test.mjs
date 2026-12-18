@@ -104,6 +104,7 @@ import { buildLaunchdPlistXml } from '../src/service.mjs';
  */
 async function startMockTelegramServer() {
   const sentMessages = [];
+  const sentDocuments = [];
   const deletedMessages = [];
   const editedMessages = [];
   const clearedMarkupMessages = [];
@@ -126,10 +127,35 @@ async function startMockTelegramServer() {
 
     const chunks = [];
     for await (const c of req) chunks.push(c);
-    const bodyText = Buffer.concat(chunks).toString('utf8');
-    const payload = bodyText ? JSON.parse(bodyText) : {};
-
+    const bodyBuf = Buffer.concat(chunks);
+    const bodyText = bodyBuf.toString('utf8');
+    const contentTypeHeader = String(req.headers['content-type'] || '');
     const method = url.pathname.split('/').pop();
+
+    if (method === 'sendDocument') {
+      const boundaryMatch = contentTypeHeader.match(/boundary=([^\s;]+)/i);
+      const boundary = boundaryMatch ? boundaryMatch[1] : '';
+      const rawMultipart = bodyBuf.toString('utf8');
+      const chatMatch = rawMultipart.match(/name="chat_id"\r\n\r\n([^\r\n]+)/);
+      const fnMatch = rawMultipart.match(/filename="([^"]+)"/);
+      const captionMatch = rawMultipart.match(/name="caption"\r\n\r\n([\s\S]*?)\r\n--/);
+      const docPartMatch = rawMultipart.match(/name="document"[\s\S]*?\r\n\r\n([\s\S]*?)\r\n--/);
+      const docMsg = {
+        message_id: nextMsgId++,
+        chat: { id: chatMatch ? Number(chatMatch[1]) || chatMatch[1] : null },
+        document: {
+          file_name: fnMatch ? fnMatch[1] : 'file.md',
+          content: docPartMatch ? docPartMatch[1] : ''
+        },
+        caption: captionMatch ? captionMatch[1] : ''
+      };
+      sentDocuments.push(docMsg);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: docMsg }));
+      return;
+    }
+
+    const payload = bodyText ? JSON.parse(bodyText) : {};
 
     if (method === 'getMe') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -246,6 +272,7 @@ async function startMockTelegramServer() {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     sentMessages,
+    sentDocuments,
     deletedMessages,
     editedMessages,
     clearedMarkupMessages,
@@ -257,6 +284,7 @@ async function startMockTelegramServer() {
     getLastPollConnectionHeader: () => lastPollConnectionHeader,
     clearSent() {
       sentMessages.length = 0;
+      sentDocuments.length = 0;
       editedMessages.length = 0;
       clearedMarkupMessages.length = 0;
     },
@@ -992,8 +1020,7 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
       const answers = [
         '999888:BOT_TOK',             // 1. Telegram Bot Token
         '1001, 1002',                 // 2. Allowed User IDs
-        '8',                          // 3. Latest X Messages count (fixed in bot)
-        'https://jenkins.example.com',// 4. Jenkins Base URL
+        'https://jenkins.example.com',// 3. Jenkins Base URL
         'deploy-bot',                 // 5. Jenkins Username
         'jenkins-api-tok-xyz',        // 6. Jenkins API Token
         'ghp_mock_token_12345',       // 7. GitHub Personal Access Token (PAT)
@@ -1056,7 +1083,7 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-f
       assert.equal(store.config.telegramBotToken, '999888:BOT_TOK');
       assert.equal(store.config.password, undefined);
       assert.deepEqual(store.config.allowedUserIds, ['1001', '1002']);
-      assert.equal(store.config.defaultHistoryCount, 8);
+      assert.equal(store.config.defaultHistoryCount, 20);
       assert.equal(store.config.jenkins.baseUrl, 'https://jenkins.example.com');
       assert.equal(store.config.jenkins.username, 'deploy-bot');
       assert.equal(store.config.github.token, 'ghp_mock_token_12345');
@@ -1367,7 +1394,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     configStore.config.telegramBotToken = '123456:TEST_BOT_TOKEN';
     configStore.config.telegramApiBaseUrl = mockTg.baseUrl;
-    configStore.config.defaultHistoryCount = 2;
+    configStore.config.defaultHistoryCount = 20;
     configStore.config.antigravityBrainDir = brainDir;
     configStore.config.jenkins = {
       baseUrl: mockJenkins.baseUrl,
@@ -1585,14 +1612,14 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('ide:sel:payments', wsMenuMsg.message_id));
     selectMsg = mockTg.lastSent();
 
-    // Tapping 📜 History on Workspace Selected deletes previous Workspace Selected message, shows history, and re-renders Workspace Selected below
+    // Tapping 📜 History on Workspace Selected deletes previous Workspace Selected message, shows compressed latest 20 history, and re-renders Workspace Selected below
     mockTg.clearSent();
     mockTg.deletedMessages.length = 0;
     await controller.handleUpdate(makeCallback('chat:hist:payments', selectMsg.message_id));
     assert.ok(mockTg.deletedMessages.some((d) => d.messageId === selectMsg.message_id));
     assert.ok(
       mockTg.sentMessages.some((m) =>
-        /Latest 2 of 4 message\(s\) in Payments Platform/.test(m.text)
+        /Message History — Payments Platform \(Latest 2 of 2\)/.test(m.text)
       )
     );
     assert.match(
@@ -1610,13 +1637,16 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.waitForBackgroundTasks();
     assert.equal(lastAgentCallArgs.conversationId, 'conv-core-existing');
 
-    // Passing `/history 10` strictly obeys setup config `defaultHistoryCount = 2`
+    // Passing `/history 10` always uses fixed limit 20 and displays all compressed turns cleanly
     mockTg.clearSent();
     await controller.handleUpdate(makeUserMsg('/history 10'));
-    assert.match(mockTg.lastSent().text, /Latest 2 of 4 message\(s\) in Payments Platform/);
+    assert.match(mockTg.lastSent().text, /Message History — Payments Platform \(Latest 3 of 3\)/);
+    assert.match(mockTg.lastSent().text, /Earlier desktop question 1/);
+    assert.match(mockTg.lastSent().text, /Earlier desktop answer 1/);
     assert.match(mockTg.lastSent().text, /Earlier desktop question 2/);
     assert.match(mockTg.lastSent().text, /Earlier desktop answer 2/);
-    assert.doesNotMatch(mockTg.lastSent().text, /Earlier desktop question 1/);
+    assert.match(mockTg.lastSent().text, /Continue what we discussed earlier/);
+    assert.match(mockTg.lastSent().text, /Continued existing desktop chat seamlessly\./);
 
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('chat:new:payments'));
@@ -6323,21 +6353,66 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       const step1Back = mdlStep1.reply_markup.inline_keyboard.flat().pop();
       assert.equal(step1Back.callback_data, 'cfg:ws:multi-branch-ws');
 
-      // 4. Message History -> preset & numeric input persist ws.historyCount
+      // 4. Message History -> clicking Message History directly shows latest 20 compressed messages (with commit data & file export button), no count picker!
+      const branchSt = configStore.getWorkspaceState('multi-branch-ws');
+      branchSt.history = [
+        {
+          id: 'turn_hist_1',
+          createdAt: '2026-12-18T05:10:00.000Z',
+          finishedAt: '2026-12-18T05:11:15.000Z',
+          prompt: 'Implement checkout webhook retry handling',
+          user: '@maksim',
+          agentResponse: 'Added idempotency key check and retry backoff.',
+          commits: [
+            {
+              repoName: 'svc_core',
+              branch: 'master',
+              shortSha: 'a1b2c3d',
+              commitSha: 'a1b2c3d4e5f6',
+              commitMessage: 'feat: add webhook retry backoff',
+              changedFiles: ['src/webhook.php', 'tests/WebhookTest.php']
+            }
+          ],
+          outcome: 'CONFIRMED_PROD_DEPLOYED'
+        }
+      ];
+      await configStore.saveState();
+
       await controller.handleUpdate(makeCallback('cfg:ws:multi-branch-ws', mdlStep1.message_id));
-      await controller.handleUpdate(makeCallback('cfg:hist:multi-branch-ws', hubMsg.message_id));
-      const histMenu = mockTg.lastSentOrEdited();
-      assert.match(histMenu.text, /Message History — Multi Repo App/);
-      await controller.handleUpdate(makeCallback('cfg:histset:multi-branch-ws:15', histMenu.message_id));
-      assert.equal(branchWs.historyCount, 15);
-      await controller.handleUpdate(makeUserMsg('20'));
-      assert.equal(branchWs.historyCount, 20);
-      await controller.handleUpdate(makeCallback('cfg:ws:multi-branch-ws', mockTg.lastSentOrEdited().message_id));
-      assert.match(mockTg.lastSentOrEdited().text, /Message History:.*20 message\(s\)/);
+      const refreshedHubMsg = mockTg.lastSentOrEdited();
+      assert.match(refreshedHubMsg.text, /Message History:.*20 messages/);
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:hist:multi-branch-ws', refreshedHubMsg.message_id));
+      const histOutputMsg = mockTg.sentMessages.find((m) =>
+        /Message History — Multi Repo App \(Latest 1 of 1\)/.test(m.text)
+      );
+      assert.ok(histOutputMsg, 'Clicking Message History must directly send compressed messages');
+      assert.match(histOutputMsg.text, /Implement checkout webhook retry handling/);
+      assert.match(histOutputMsg.text, /Added idempotency key check/);
+      assert.match(histOutputMsg.text, /a1b2c3d/);
+      assert.match(histOutputMsg.text, /svc_core/);
+      assert.match(mockTg.lastSent().text, /Multi Repo App — Settings/);
+
+      // Clicking Full History & Commits File sends downloadable .md document with complete commit data
+      const fileBtn = histOutputMsg.reply_markup?.inline_keyboard
+        ?.flat()
+        ?.find((b) => b.callback_data === 'hist:file:multi-branch-ws');
+      assert.ok(fileBtn, 'Expected Full History & Commits File button');
+      await controller.handleUpdate(makeCallback(fileBtn.callback_data, histOutputMsg.message_id));
+      assert.equal(mockTg.sentDocuments.length, 1);
+      assert.match(mockTg.sentDocuments[0].document.file_name, /multi-branch-ws-history-latest-1\.md/);
+      assert.match(mockTg.sentDocuments[0].document.content, /a1b2c3d4e5f6/);
+      assert.match(mockTg.sentDocuments[0].document.content, /src\/webhook\.php/);
+
+      const settingsAfterHist = mockTg.sentMessages.findLast((m) =>
+        /Multi Repo App — Settings/.test(m.text)
+      );
+      assert.ok(settingsAfterHist);
 
       // 5. Branch -> enter typo `feture/paymnt` -> suggests `feature/payments` -> tap suggestion -> missing in svc_web -> confirm fallback to master
       await controller.handleUpdate(
-        makeCallback('cfg:br:multi-branch-ws', mockTg.lastSentOrEdited().message_id)
+        makeCallback('cfg:br:multi-branch-ws', settingsAfterHist.message_id)
       );
       const branchPrompt = mockTg.lastSentOrEdited();
       assert.match(branchPrompt.text, /Reply with the branch name/);

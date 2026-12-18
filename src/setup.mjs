@@ -1502,12 +1502,7 @@ export async function runSetupWizard({
       .filter(Boolean);
   }
 
-  const histAns = (
-    await ask(`3. Latest X Messages count (fixed in bot; defined here in setup) [${cfg.defaultHistoryCount || 6}]: `)
-  ).trim();
-  if (histAns && Number(histAns) > 0) {
-    cfg.defaultHistoryCount = Math.min(50, Math.max(1, Number(histAns)));
-  }
+  cfg.defaultHistoryCount = 20;
 
   await activeStore.saveConfig();
 

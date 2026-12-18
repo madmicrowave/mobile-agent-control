@@ -1,6 +1,6 @@
 {
   "name": "mobile-agent-control",
-  "version": "3.3.32",
+  "version": "3.3.33",
   "description": "Mobile Agent Control (mac.app / AI MAC) — Free open-source native Swift & SwiftUI macOS menu bar + Dock application to remotely control local AI coding Workspaces (Gemini, Claude, DeepSeek, OpenAI, Qwen, Ollama/LM Studio local models via Terminal CLI or Direct API), Git monorepo pushes, and Single/Multi-Environment Jenkins CI/CD via Telegram",
   "type": "module",
   "license": "MIT",

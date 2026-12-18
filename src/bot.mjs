@@ -748,7 +748,7 @@ async function main() {
     console.log(`  Telegram Bot    : @${botInfo.username} (https://t.me/${botInfo.username})`);
     console.log('  Session Auth    : ******** (active until app restart)');
     console.log(`  Allowed Users   : ${allowlistDesc}`);
-    console.log(`  Latest X Msgs   : ${cfg.defaultHistoryCount || 6}`);
+    console.log('  Message History : 20 messages');
     console.log(`  Workspaces      : ${(cfg.workspaces || []).length} (${ideNames})`);
     console.log(
       `  Jenkins         : ${cfg.jenkins?.baseUrl || '(not configured)'}${cfg.jenkins?.baseUrl ? ` (${jenkinsOk ? `configured as ${cfg.jenkins.username}` : 'credentials not set yet'})` : ''}`

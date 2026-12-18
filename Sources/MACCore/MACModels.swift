@@ -565,11 +565,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         self.repos = repos
         self.buildRules = buildRules
         self.branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hc = historyCount {
-            self.historyCount = max(1, min(50, hc))
-        } else {
-            self.historyCount = nil
-        }
+        self.historyCount = nil
     }
 
     enum CodingKeys: String, CodingKey {
@@ -619,11 +615,8 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         self.repos = try c.decodeIfPresent([MACRepo].self, forKey: .repos) ?? []
         self.buildRules = try c.decodeIfPresent(String.self, forKey: .buildRules) ?? ""
         self.branch = (try c.decodeIfPresent(String.self, forKey: .branch) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let decodedHc = try c.decodeIfPresent(Int.self, forKey: .historyCount) {
-            self.historyCount = max(1, min(50, decodedHc))
-        } else {
-            self.historyCount = nil
-        }
+        _ = try c.decodeIfPresent(Int.self, forKey: .historyCount)
+        self.historyCount = nil
 
         let rawCi = (try c.decodeIfPresent(String.self, forKey: .ciProvider) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !rawCi.isEmpty {
@@ -919,7 +912,7 @@ public struct MACConfig: Codable, Equatable {
         self.telegramApiBaseUrl = telegramApiBaseUrl
         self.allowedUserIds = allowedUserIds
         self.suspendedUsers = suspendedUsers
-        self.defaultHistoryCount = defaultHistoryCount
+        self.defaultHistoryCount = 20
         let normMinutes = MACPathUtils.normalizeAgentTimeoutMinutes(agentTimeoutMinutes)
         self.agentTimeoutMinutes = normMinutes
         if let explicitStr = agentTimeout, !explicitStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -992,7 +985,8 @@ public struct MACConfig: Codable, Equatable {
         } else {
             self.suspendedUsers = []
         }
-        self.defaultHistoryCount = try c.decodeIfPresent(Int.self, forKey: .defaultHistoryCount) ?? 20
+        _ = try c.decodeIfPresent(Int.self, forKey: .defaultHistoryCount)
+        self.defaultHistoryCount = 20
         let decodedTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .agentTimeoutMinutes)
         let decodedTimeoutString = try c.decodeIfPresent(String.self, forKey: .agentTimeout)
         let resolvedMinutes = MACPathUtils.parseAgentTimeoutMinutes(
