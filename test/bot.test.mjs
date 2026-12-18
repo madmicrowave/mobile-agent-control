@@ -2585,7 +2585,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(lastAgentCallArgs.agentEngine, 'cloudcode');
   });
 
-  it('coalesces multi-photo albums + split big messages into a single agent run and caps uploads at 5 files', async () => {
+  it('coalesces multi-photo albums + split big messages into a single agent run and caps uploads at 10 files', async () => {
     await controller.handleUpdate(makeCallback('ide:sel:payments'));
     await controller.handleUpdate(makeCallback('chat:new:payments'));
 
@@ -2600,11 +2600,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     mockTg.clearSent();
 
-    // Send a 7-file Telegram album (media_group_id) + caption + overflow follow-up text
-    for (let i = 1; i <= 7; i++) {
+    // Send a 12-file Telegram album (media_group_id) + caption + overflow follow-up text
+    for (let i = 1; i <= 12; i++) {
       await controller.handleUpdate(
         makeUserMsg(undefined, {
-          media_group_id: 'album-7-photos',
+          media_group_id: 'album-12-photos',
           ...(i === 1 ? { caption: '1. Fix menu wrap\n2. Enable top categories' } : {}),
           photo: [{ file_id: `album_pic_${i}`, width: 1200, height: 800 }]
         })
@@ -2615,14 +2615,14 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.waitForBackgroundTasks();
 
     assert.equal(agentRunsCount, 1);
-    assert.equal(lastAgentCallArgs.imagePaths.length, 5);
+    assert.equal(lastAgentCallArgs.imagePaths.length, 10);
     assert.match(lastAgentCallArgs.prompt, /1\. Fix menu wrap/);
     assert.match(lastAgentCallArgs.prompt, /3\. Fix inline edit buttons/);
     assert.ok(
       !mockTg.sentMessages.some((m) => /currently in step <code>RUNNING_AGENT<\/code>/.test(m.text))
     );
-    assert.ok(mockTg.sentMessages.some((m) => /Attached 5\/5 file\(s\)/.test(m.text)));
-    assert.ok(mockTg.sentMessages.some((m) => /Max 5 files allowed at once/.test(m.text)));
+    assert.ok(mockTg.sentMessages.some((m) => /Attached 10\/10 file\(s\)/.test(m.text)));
+    assert.ok(mockTg.sentMessages.some((m) => /Max 10 files allowed at once/.test(m.text)));
 
     // Also test a split >3800-char pure text message coalescing into 1 single agent run
     agentRunsCount = 0;
@@ -6037,7 +6037,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       };
     };
 
-    // 1) Auto-sent document upload (no caption) -> must NOT start agy, shows 1/5 + "up to 4 more" + single "🗑 Remove File" button
+    // 1) Auto-sent document upload (no caption) -> must NOT start agy, shows 1/10 + "up to 9 more" + single "🗑 Remove File" button
     mockTg.clearSent();
     await controller.handleUpdate(
       makeUserMsg(undefined, {
@@ -6053,8 +6053,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(capturedRuns.length, 0, 'Uploading a document without task text must NOT execute agy');
     assert.equal(st.pendingPhotos.length, 1);
     const docCard1 = mockTg.lastSent();
-    assert.match(docCard1.text, /📎 <b>File attached \(1\/5\):<\/b> <code>My RESUME\.doc<\/code>/);
-    assert.match(docCard1.text, /up to <b>4<\/b> more files or photos/i);
+    assert.match(docCard1.text, /📎 <b>File attached \(1\/10\):<\/b> <code>My RESUME\.doc<\/code>/);
+    assert.match(docCard1.text, /up to <b>9<\/b> more files or photos/i);
     assert.match(docCard1.text, /send your task message explaining what to do/i);
     assert.equal(docCard1.reply_markup?.inline_keyboard?.length, 1);
     assert.equal(docCard1.reply_markup.inline_keyboard[0].length, 1, 'Must have only ONE button on file message');
@@ -6073,15 +6073,15 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       })
     );
     const docCard2 = mockTg.lastSent();
-    assert.match(docCard2.text, /File attached \(2\/5\).*Draft\.pdf/);
-    assert.match(docCard2.text, /up to <b>3<\/b> more files or photos/i);
+    assert.match(docCard2.text, /File attached \(2\/10\).*Draft\.pdf/);
+    assert.match(docCard2.text, /up to <b>8<\/b> more files or photos/i);
     const rmBtn2 = docCard2.reply_markup.inline_keyboard[0][0];
     assert.equal(rmBtn2.text, '🗑 Remove File');
 
     await controller.handleUpdate(makeCallback(rmBtn2.callback_data, docCard2.message_id));
     assert.equal(st.pendingPhotos.length, 1, 'Only the clicked file should be removed');
     assert.equal(st.pendingPhotos[0].originalName, 'My RESUME.doc');
-    assert.match(mockTg.lastSentOrEdited().text, /Removed attached file.*Draft\.pdf.*1\/5 still attached/);
+    assert.match(mockTg.lastSentOrEdited().text, /Removed attached file.*Draft\.pdf.*1\/10 still attached/);
 
     // 3) Second message has a screenshot photo + task caption -> combines My RESUME.doc + photo + task text!
     mockTg.clearSent();

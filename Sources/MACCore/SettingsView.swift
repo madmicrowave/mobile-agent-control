@@ -5020,7 +5020,7 @@ private struct TutorialTabView: View {
                     bullets: [
                         "Send /start to your bot in Telegram and enter your session password once (the password message is immediately auto-deleted from chat).",
                         "Select a Workspace ('Same Chat •' continues your active Desktop conversation; '🆕 New Chat' starts fresh) and adjust model or effort anytime from ⚙️ Settings.",
-                        "Send prompts or attach up to 5 screenshots/files — queue follow-up tasks while agents or builds are running, or tap 🛠️ Add Fix to prioritize urgent fixes.",
+                        "Send prompts or attach up to 10 screenshots/files — queue follow-up tasks while agents or builds are running, or tap 🛠️ Add Fix to prioritize urgent fixes.",
                         "Review modified files, commit & push (or local commit with 'No origin' / 🌿 Custom Branch), promote Staging → Production deployments, or tap ↩️ Revert (Bad Commit)."
                     ],
                     actionTitle: nil,

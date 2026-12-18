@@ -211,7 +211,7 @@ Open Bot in Telegram (/start) -> Send Session Password (auto-deleted from chat)
    │
    ▼
 🗂 Select a Workspace (`•` marks active Workspace; `Same Chat •` active by default)
-   ├── Type a prompt or attach up to 5 screenshots ──► Continues active chat
+   ├── Type a prompt or attach up to 10 screenshots ──► Continues active chat
    └── Tap "🆕 New Chat"                           ──► Starts a fresh conversation
    │
    ▼

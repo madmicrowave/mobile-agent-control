@@ -72,7 +72,7 @@ export const REPLY_BTN_NEW_CHAT = '🆕 New Chat';
 export const REPLY_BTN_SETTINGS = '⚙️ Settings';
 const LEGACY_REPLY_BTN_SETTINGS = '➕ Register / Settings';
 
-export const MAX_FILES_PER_TURN = 5;
+export const MAX_FILES_PER_TURN = 10;
 export const BIG_MESSAGE_SPLIT_THRESHOLD = 3800;
 
 export function formatResetDuration(resetTime, now = Date.now()) {
@@ -2164,7 +2164,7 @@ export class BotController {
         return;
       }
 
-      // Single file/photo WITHOUT caption -> hold up to MAX_FILES_PER_TURN (5) files/photos for task prompt
+      // Single file/photo WITHOUT caption -> hold up to MAX_FILES_PER_TURN (10) files/photos for task prompt
       const remaining = MAX_FILES_PER_TURN - st.pendingPhotos.length;
 
       if (isDocumentUpload || hasExistingDocument) {
