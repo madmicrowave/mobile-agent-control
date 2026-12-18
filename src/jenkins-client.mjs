@@ -357,10 +357,14 @@ export class JenkinsClient {
 
       if (bRes.status >= 200 && bRes.status < 300) {
         const bData = JSON.parse(bRes.text);
-        const consoleTail = await this.fetchConsoleTail(buildUrl);
 
         if (!bData.building && bData.result) {
           const finalStatus = bData.result;
+          const isSuccess = finalStatus === 'SUCCESS' || finalStatus === 'TRIGGERED';
+          const consoleText = isSuccess ? '' : await this.fetchConsoleText(buildUrl);
+          const consoleTail = isSuccess
+            ? await this.fetchConsoleTail(buildUrl)
+            : (consoleText.length > 2400 ? `…${consoleText.slice(-2400)}` : consoleText);
           onUpdate({
             jobName,
             jobUrl,
@@ -368,6 +372,7 @@ export class JenkinsClient {
             buildUrl,
             status: finalStatus,
             consoleTail,
+            consoleText,
             message: `${jobName} #${buildNumber}: ${finalStatus}`
           });
           return {
@@ -377,10 +382,12 @@ export class JenkinsClient {
             buildUrl: `${buildUrl}/`,
             result: finalStatus,
             durationMs: bData.duration || 0,
-            consoleTail
+            consoleTail,
+            consoleText
           };
         }
 
+        const consoleTail = await this.fetchConsoleTail(buildUrl);
         onUpdate({
           jobName,
           jobUrl,
@@ -398,20 +405,29 @@ export class JenkinsClient {
     throw new Error(`Timed out waiting for Jenkins build ${jobName} #${buildNumber} to complete`);
   }
 
-  async fetchConsoleTail(buildUrl, maxChars = 2400) {
+  async fetchConsoleText(buildUrl, maxChars = 0) {
+    const cleanBuildUrl = String(buildUrl || '').replace(/\/+$/, '');
+    if (!cleanBuildUrl) return '';
     try {
-      const res = await rawHttpRequest(`${buildUrl}/consoleText`, {
+      const res = await rawHttpRequest(`${cleanBuildUrl}/consoleText`, {
         method: 'GET',
         headers: this.buildAuthHeaders({ Accept: 'text/plain' }),
         insecureTls: Boolean(this.config.insecureTls),
-        timeoutMs: 8_000
+        timeoutMs: 20_000
       });
       if (res.status >= 200 && res.status < 300 && res.text) {
-        return res.text.length > maxChars ? `…${res.text.slice(-maxChars)}` : res.text;
+        if (maxChars > 0 && res.text.length > maxChars) {
+          return `…${res.text.slice(-maxChars)}`;
+        }
+        return res.text;
       }
     } catch {
       // Optional log preview
     }
     return '';
+  }
+
+  async fetchConsoleTail(buildUrl, maxChars = 2400) {
+    return await this.fetchConsoleText(buildUrl, maxChars);
   }
 }

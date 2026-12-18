@@ -6477,6 +6477,7 @@ export class BotController {
 
     st.phase = 'RUNNING_AGENT';
     st.lastError = null;
+    st.lastFullError = null;
     st.pendingDeltas = [];
 
     if (isAddFix && st.activeTurn) {
@@ -8452,6 +8453,49 @@ export class BotController {
     }
   }
 
+  #collectFailedBuildDetails(buildResults = []) {
+    const results = [];
+    const failedBuilds = [];
+
+    for (const { target, res, error } of buildResults) {
+      results.push(res);
+      if (res.result !== 'SUCCESS' && res.result !== 'TRIGGERED') {
+        const fallbackMsg = error?.message || `Jenkins ended with status ${res.result}`;
+        const shortLog = res.consoleTail || fallbackMsg;
+        const fullLog = res.consoleText || res.consoleTail || fallbackMsg;
+        failedBuilds.push({
+          jobName: target.jenkinsJob,
+          branch: target.branch,
+          buildNumber: res.buildNumber,
+          buildUrl: res.buildUrl,
+          result: res.result || 'ERROR',
+          errorLog: shortLog,
+          fullErrorLog: fullLog
+        });
+      }
+    }
+
+    let failedBuild = null;
+    if (failedBuilds.length > 0) {
+      failedBuild = failedBuilds[0];
+      if (failedBuilds.length > 1) {
+        const extraSummary = failedBuilds
+          .slice(1)
+          .map((f) => `• ${f.jobName} (#${f.buildNumber || '?'}) ${f.result}`)
+          .join('\n');
+        failedBuild.errorLog = `${failedBuild.errorLog}\n\nAdditionally failed:\n${extraSummary}`;
+        failedBuild.fullErrorLog = failedBuilds
+          .map(
+            (f) =>
+              `=== Job: ${f.jobName}${f.buildNumber ? ` #${f.buildNumber}` : ''} (${f.result}) ===\n${f.fullErrorLog}`
+          )
+          .join('\n\n');
+      }
+    }
+
+    return { results, failedBuild };
+  }
+
   async #executeJenkinsBuilds(chatId, ws, st, deployTargets, isAfterRevert, progressMsgId) {
     const wsLabel = this.getWorkspaceLabel(ws);
 
@@ -8633,35 +8677,7 @@ export class BotController {
     });
 
     const buildResults = await Promise.all(buildPromises);
-
-    const results = [];
-    const failedBuilds = [];
-
-    for (const { target, res, error } of buildResults) {
-      results.push(res);
-      if (res.result !== 'SUCCESS' && res.result !== 'TRIGGERED') {
-        failedBuilds.push({
-          jobName: target.jenkinsJob,
-          branch: target.branch,
-          buildNumber: res.buildNumber,
-          buildUrl: res.buildUrl,
-          result: res.result || 'ERROR',
-          errorLog: res.consoleTail || error?.message || `Jenkins ended with status ${res.result}`
-        });
-      }
-    }
-
-    let failedBuild = null;
-    if (failedBuilds.length > 0) {
-      failedBuild = failedBuilds[0];
-      if (failedBuilds.length > 1) {
-        const extraSummary = failedBuilds
-          .slice(1)
-          .map((f) => `• ${f.jobName} (#${f.buildNumber || '?'}) ${f.result}`)
-          .join('\n');
-        failedBuild.errorLog = `${failedBuild.errorLog}\n\nAdditionally failed:\n${extraSummary}`;
-      }
-    }
+    const { results, failedBuild } = this.#collectFailedBuildDetails(buildResults);
 
     const targetTurn = st.deployingTurn || st.activeTurn;
     if (targetTurn) {
@@ -8683,6 +8699,7 @@ export class BotController {
         targetTurn.lastFailedBuild = failedBuild;
       }
       st.lastError = failedBuild.errorLog;
+      st.lastFullError = failedBuild.fullErrorLog || failedBuild.errorLog;
       await this.configStore.saveState();
 
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
@@ -9605,35 +9622,7 @@ export class BotController {
     });
 
     const buildResults = await Promise.all(buildPromises);
-
-    const results = [];
-    const failedBuilds = [];
-
-    for (const { target, res, error } of buildResults) {
-      results.push(res);
-      if (res.result !== 'SUCCESS' && res.result !== 'TRIGGERED') {
-        failedBuilds.push({
-          jobName: target.jenkinsJob,
-          branch: target.branch,
-          buildNumber: res.buildNumber,
-          buildUrl: res.buildUrl,
-          result: res.result || 'ERROR',
-          errorLog: res.consoleTail || error?.message || `Jenkins ended with status ${res.result}`
-        });
-      }
-    }
-
-    let failedBuild = null;
-    if (failedBuilds.length > 0) {
-      failedBuild = failedBuilds[0];
-      if (failedBuilds.length > 1) {
-        const extraSummary = failedBuilds
-          .slice(1)
-          .map((f) => `• ${f.jobName} (#${f.buildNumber || '?'}) ${f.result}`)
-          .join('\n');
-        failedBuild.errorLog = `${failedBuild.errorLog}\n\nAdditionally failed:\n${extraSummary}`;
-      }
-    }
+    const { results, failedBuild } = this.#collectFailedBuildDetails(buildResults);
 
     st.runningJenkins = null;
     const targetTurn = st.deployingTurn || st.activeTurn;
@@ -9651,6 +9640,7 @@ export class BotController {
         targetTurn.lastFailedBuild = failedBuild;
       }
       st.lastError = failedBuild.errorLog;
+      st.lastFullError = failedBuild.fullErrorLog || failedBuild.errorLog;
       await this.configStore.saveState();
 
       if (isParallelAgentActive) {
@@ -10007,8 +9997,28 @@ export class BotController {
       return;
     }
 
-    const errorLog =
+    const displayErrorLog =
       st.lastError || st.activeTurn?.lastFailedBuild?.errorLog || 'Jenkins build failed';
+    let errorLog =
+      st.lastFullError ||
+      st.activeTurn?.lastFailedBuild?.fullErrorLog ||
+      '';
+    if (!errorLog && st.activeTurn?.lastFailedBuild?.buildUrl) {
+      try {
+        const jenkins = this.createJenkinsClient(ws);
+        if (typeof jenkins?.fetchConsoleText === 'function') {
+          const fetched = await jenkins.fetchConsoleText(st.activeTurn.lastFailedBuild.buildUrl);
+          if (fetched) {
+            errorLog = fetched;
+          }
+        }
+      } catch {
+        // Fall back to saved errorLog if live fetch fails
+      }
+    }
+    if (!errorLog) {
+      errorLog = displayErrorLog;
+    }
     const failedJob = st.activeTurn?.lastFailedJob || '';
     const failedBuildNumber = st.activeTurn?.lastFailedBuildNumber;
     const failedJobStr = failedJob
@@ -10016,16 +10026,17 @@ export class BotController {
       : 'Jenkins build';
 
     const fixPrompt =
-      `The Jenkins CI build failed with the following error log:\n\n` +
+      `The Jenkins CI build failed with the following full console error log:\n\n` +
       `Job: ${failedJobStr}\n` +
-      `Error:\n` +
+      `Error Log:\n` +
       `\`\`\`\n${errorLog}\n\`\`\`\n\n` +
-      `Please investigate the error log above, identify the bug or missing/mismatched type/dependency/syntax/configuration, and fix the codebase to resolve this build error.`;
+      `Please investigate the complete error log above, identify the root cause, bug, or missing/mismatched type/dependency/syntax/configuration, and fix the codebase to resolve this build error.`;
 
     const baselineSnapshots = await snapshotWorkspaceRepos(ws.repos || []);
     st.baselineSnapshots = baselineSnapshots;
     st.phase = 'RUNNING_AGENT';
     st.lastError = null;
+    st.lastFullError = errorLog;
 
     if (!st.activeTurn) {
       st.activeTurn = {
@@ -10057,7 +10068,7 @@ export class BotController {
       this.#executeAgentTurn(chatId, ws, st, [], statusMsg?.message_id, {
         promptOverride: fixPrompt,
         isAutoCommitFix: true,
-        originalErrorLog: errorLog
+        originalErrorLog: displayErrorLog
       }).catch(async (err) => {
         st.phase = 'AWAITING_OK_OR_REVERT';
         st.lastError = err.message;

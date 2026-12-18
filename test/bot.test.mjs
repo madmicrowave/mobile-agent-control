@@ -2104,8 +2104,13 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('cmt:yes:payments'));
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
 
-    // 2) Jenkins fails with compilation error
-    const buildErrorLog = 'Compiling...\nSyntaxError: Unexpected token ;\nat src/app.js:1:30\nFinished: FAILURE';
+    // 2) Jenkins fails with long (>5000 char) pipeline console log where root error is far above trailing boilerplate
+    const longBoilerplatePadding = `${'[Pipeline] withEnv step output line for build verification\n'.repeat(80)}`;
+    const buildErrorLog =
+      'Running composer & typecheck...\n' +
+      'ROOT_CAUSE_EARLY_LOG_LINE: SyntaxError: Unexpected token ; at src/app.js:1:30\n' +
+      longBoilerplatePadding +
+      '[Pipeline] // withEnv\n[Pipeline] }\n[Pipeline] // node\n[Pipeline] End of Pipeline\nERROR: script returned exit code 2\nFinished: FAILURE';
     mockJenkins.setNextOutcome('FAILURE', buildErrorLog);
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('jnk:yes:payments'));
@@ -2113,7 +2118,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     const failMsg = mockTg.lastSent();
     assert.match(failMsg.text, /Jenkins Build Failed/);
-    assert.match(failMsg.text, /SyntaxError: Unexpected token ;/);
+    assert.match(failMsg.text, /ERROR: script returned exit code 2/);
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
 
     const failButtons = (failMsg.reply_markup?.inline_keyboard || [])
@@ -2124,7 +2129,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       { text: '🔧 Fix Error', data: 'fix:err:payments' }
     ]);
 
-    // 3) User clicks "Fix Error" -> Agent receives error log and applies fix
+    // 3) User clicks "Fix Error" -> Agent receives ENTIRE untruncated Jenkins log (including lines >2400 chars above tail)
     let receivedPrompt = '';
     nextAgentBehavior = async (args) => {
       receivedPrompt = args.prompt || '';
@@ -2143,8 +2148,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('fix:err:payments', failMsg.message_id));
     await controller.waitForBackgroundTasks();
 
-    // Verify agent received the failure log
-    assert.match(receivedPrompt, /SyntaxError: Unexpected token ;/);
+    // Verify agent received the ENTIRE Jenkins console log from top to bottom
+    assert.match(receivedPrompt, /ROOT_CAUSE_EARLY_LOG_LINE: SyntaxError: Unexpected token ; at src\/app\.js:1:30/);
+    assert.match(receivedPrompt, /ERROR: script returned exit code 2/);
 
     // Verify AI auto-committed and pushed the fix
     assert.ok(mockTg.sentMessages.some((m) => /Auto-committed &amp; pushed fix for Jenkins build failure/.test(m.text)));
