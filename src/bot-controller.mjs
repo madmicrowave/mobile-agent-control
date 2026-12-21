@@ -5555,12 +5555,17 @@ export class BotController {
 
       const rows = this.buildWorkspaceMenuKeyboard(userId);
       const workspaces = this.configStore.config.workspaces || [];
+      const workspaceTags = Array.from(
+        new Set(workspaces.map((ws) => formatWorkspaceHashtag(ws)).filter(Boolean))
+      );
+      const tagsSection =
+        workspaceTags.length > 0 ? `\n\n<b>TAGS</b>\n${workspaceTags.join(' ')}` : '';
 
       const sent = await this.telegram.sendMessage({
         chatId,
         text:
           workspaces.length > 0
-            ? `${heading}\n\n🟢 <i>Ready</i>\n⏳ <i>Running</i>\n🟣 <i>Waiting for your Yes/No</i>`
+            ? `${heading}\n\n🟢 <i>Ready</i>\n⏳ <i>Running</i>\n🟣 <i>Waiting for your Yes/No</i>${tagsSection}`
             : `No Workspaces configured yet.\n\nOpen <b>MAC → Settings</b> in your macOS menu bar to add a Workspace.`,
         replyMarkup: { inline_keyboard: rows }
       });

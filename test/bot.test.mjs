@@ -1512,7 +1512,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const ideMenuMsg = mockTg.lastSent();
     assert.match(
       ideMenuMsg.text,
-      /🗂 <b>Select a Workspace<\/b>\n\n🟢 <i>Ready<\/i>\n⏳ <i>Running<\/i>\n🟣 <i>Waiting for your Yes\/No<\/i>/
+      /🗂 <b>Select a Workspace<\/b>\n\n🟢 <i>Ready<\/i>\n⏳ <i>Running<\/i>\n🟣 <i>Waiting for your Yes\/No<\/i>\n\n<b>TAGS<\/b>\n#payments #portal$/
     );
     // 2 workspaces (even) -> Row 1 has 2 workspaces, Row 2 has full-width ⚙️ Settings
     assert.equal(ideMenuMsg.reply_markup.inline_keyboard.length, 2);
@@ -7537,6 +7537,19 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await configStore.saveState();
 
     try {
+      await controller.handleUpdate(makeUserMsg('/ides'));
+      const expectedWorkspaceTags = configStore.config.workspaces
+        .map((w) => formatWorkspaceHashtag(w))
+        .filter(Boolean)
+        .join(' ');
+      assert.ok(expectedWorkspaceTags.includes('#moniqs_ch'));
+      assert.match(
+        mockTg.lastSent().text,
+        new RegExp(
+          `🟣 <i>Waiting for your Yes\\/No<\\/i>\\n\\n<b>TAGS<\\/b>\\n${expectedWorkspaceTags.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
+        )
+      );
+
       let releaseTurn;
       const turnStarted = new Promise((res) => {
         nextAgentBehavior = async (opts) => {
