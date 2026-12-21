@@ -479,6 +479,10 @@ export async function startBotRunner({
   await fsp.mkdir(queueActionsDir, { recursive: true, mode: 0o700 }).catch(() => {});
   await controller.processExternalQueueActions().catch(() => {});
 
+  await controller.recoverInterruptedJenkinsOnStartup().catch((err) => {
+    logger.warn?.(`[bot] Startup Jenkins recovery warning: ${err?.message || err}`);
+  });
+
   if (autoStartQueued) {
     await controller.resumeQueuedMessagesOnStartup().catch((err) => {
       logger.warn?.(`[bot] Startup queue auto-start warning: ${err.message || err}`);

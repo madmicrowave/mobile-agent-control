@@ -299,6 +299,8 @@ function parseAllowedUserIds(raw) {
 }
 
 export class ConfigStore {
+  #saveStateQueue = Promise.resolve();
+
   constructor(dataDir) {
     this.dataDir = dataDir;
     this.uploadsDir = path.join(dataDir, 'uploads');
@@ -801,6 +803,47 @@ export class ConfigStore {
       if (!Array.isArray(wsState.messageQueue)) {
         wsState.messageQueue = [];
       }
+
+      const prevRunningJenkins =
+        wsState.runningJenkins && typeof wsState.runningJenkins === 'object'
+          ? { ...wsState.runningJenkins }
+          : null;
+
+      if (
+        wsState.phase === 'RUNNING_JENKINS' ||
+        wsState.phase === 'RUNNING_PROD_JENKINS' ||
+        wsState.phase === 'RUNNING_REVERT_JENKINS' ||
+        prevRunningJenkins
+      ) {
+        const interruptedPhase = [
+          'RUNNING_JENKINS',
+          'RUNNING_PROD_JENKINS',
+          'RUNNING_REVERT_JENKINS'
+        ].includes(wsState.phase)
+          ? wsState.phase
+          : prevRunningJenkins?.phase || 'RUNNING_JENKINS';
+
+        wsState.interruptedJenkins = {
+          ...(prevRunningJenkins || {}),
+          previousPhase: interruptedPhase,
+          type:
+            prevRunningJenkins?.type ||
+            (interruptedPhase === 'RUNNING_PROD_JENKINS'
+              ? 'prod'
+              : interruptedPhase === 'RUNNING_REVERT_JENKINS'
+                ? 'revert'
+                : 'staging'),
+          deployTargets: Array.isArray(prevRunningJenkins?.deployTargets)
+            ? prevRunningJenkins.deployTargets
+            : [],
+          isAfterRevert: Boolean(
+            prevRunningJenkins?.isAfterRevert || interruptedPhase === 'RUNNING_REVERT_JENKINS'
+          ),
+          interruptedAt: new Date().toISOString()
+        };
+        wsState.runningJenkins = null;
+      }
+
       if (wsState.phase === 'RUNNING_AGENT') {
         wsState.phase = 'IDLE';
         wsState.activeTurn = null;
@@ -811,10 +854,24 @@ export class ConfigStore {
       } else if (wsState.phase === 'RUNNING_REVERT_JENKINS') {
         wsState.phase = 'AWAITING_REVERT_JENKINS_CHOICE';
         wsState.lastError = 'Bot restarted during rollback Jenkins build. Choose whether to re-run Jenkins.';
+      } else if (wsState.phase === 'RUNNING_PROD_JENKINS') {
+        wsState.phase = 'AWAITING_OK_OR_REVERT';
+        // Leave lastError clear so AWAITING_OK_OR_REVERT presents the Prod deploy / Yes / Revert
+        // actions rather than misidentifying the interruption as a staging Jenkins build error.
+        wsState.lastError = null;
       } else if (wsState.phase === 'AWAITING_DECISION') {
         wsState.phase = 'AWAITING_OK_OR_REVERT';
       } else if (wsState.phase === 'AWAITING_FIX_PROMPT') {
         wsState.phase = 'AWAITING_COMMIT_CHOICE';
+      }
+
+      if (
+        wsState.phase === 'IDLE' &&
+        !wsState.runningJenkins &&
+        !wsState.interruptedJenkins &&
+        wsState.deployingTurn
+      ) {
+        wsState.deployingTurn = null;
       }
 
       if (
@@ -870,9 +927,14 @@ export class ConfigStore {
   }
 
   async saveState() {
-    const tmp = `${this.stateFile}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(this.state, null, 2), { mode: 0o600 });
-    await fsp.rename(tmp, this.stateFile);
+    const runWrite = async () => {
+      const tmp = `${this.stateFile}.tmp`;
+      await fsp.writeFile(tmp, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+      await fsp.rename(tmp, this.stateFile);
+    };
+    const next = this.#saveStateQueue.then(runWrite, runWrite);
+    this.#saveStateQueue = next.catch(() => {});
+    return next;
   }
 
   getWorkspaceState(workspaceId) {

@@ -7117,4 +7117,378 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await fsp.rm(tmpBootRoot, { recursive: true, force: true });
     }
   });
+
+  it('recovers stuck RUNNING_PROD_JENKINS / RUNNING_JENKINS states after reboot across finished, failed, building, and offline Jenkins scenarios', async () => {
+    const tmpRecRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-jenkins-reboot-rec-'));
+    const dataDir = path.join(tmpRecRoot, 'data');
+    try {
+      await fsp.mkdir(dataDir, { recursive: true });
+
+      // 1) Standalone ConfigStore.init() never leaves RUNNING_PROD_JENKINS or runningJenkins stuck
+      {
+        const sStore = new ConfigStore(dataDir);
+        await sStore.init({
+          seedWorkspaces: [
+            {
+              id: 'prod-ws',
+              name: 'prod-ws',
+              label: 'moniqs.ch',
+              path: tmpRecRoot,
+              environmentMode: 'multi',
+              prodUrl: 'https://moniqs.ch',
+              prodJenkinsJobs: ['CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND']
+            },
+            {
+              id: 'stg-ws',
+              name: 'stg-ws',
+              label: 'Staging WS',
+              path: tmpRecRoot,
+              jenkinsJobs: ['job-stg']
+            },
+            {
+              id: 'rev-ws',
+              name: 'rev-ws',
+              label: 'Revert WS',
+              path: tmpRecRoot,
+              jenkinsJobs: ['job-rev']
+            }
+          ]
+        });
+
+        const stProd = sStore.getWorkspaceState('prod-ws');
+        stProd.phase = 'RUNNING_PROD_JENKINS';
+        stProd.runningJenkins = {
+          type: 'prod',
+          phase: 'RUNNING_PROD_JENKINS',
+          deployTargets: [{ jenkinsJob: 'CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND', branch: 'master' }],
+          chatId: 1001,
+          startedAt: new Date(Date.now() - 60_000).toISOString()
+        };
+        stProd.activeTurn = { id: 'turn-prod-1', prompt: 'Deploy site', commits: [] };
+
+        const stStg = sStore.getWorkspaceState('stg-ws');
+        stStg.phase = 'RUNNING_JENKINS';
+        stStg.runningJenkins = {
+          type: 'staging',
+          phase: 'RUNNING_JENKINS',
+          deployTargets: [{ jenkinsJob: 'job-stg', branch: 'master' }],
+          chatId: 1001
+        };
+
+        const stRev = sStore.getWorkspaceState('rev-ws');
+        stRev.phase = 'RUNNING_REVERT_JENKINS';
+        stRev.runningJenkins = {
+          type: 'revert',
+          phase: 'RUNNING_REVERT_JENKINS',
+          isAfterRevert: true,
+          deployTargets: [{ jenkinsJob: 'job-rev', branch: 'master' }],
+          chatId: 1001
+        };
+        await sStore.saveState();
+
+        const sStoreReload = new ConfigStore(dataDir);
+        await sStoreReload.init({ preserveUnlockedSessions: true });
+        assert.equal(sStoreReload.getWorkspaceState('prod-ws').phase, 'AWAITING_OK_OR_REVERT');
+        assert.equal(sStoreReload.getWorkspaceState('prod-ws').runningJenkins, null);
+        assert.equal(sStoreReload.getWorkspaceState('prod-ws').lastError, null);
+        assert.ok(sStoreReload.getWorkspaceState('prod-ws').interruptedJenkins);
+        assert.equal(sStoreReload.getWorkspaceState('stg-ws').phase, 'AWAITING_JENKINS_CHOICE');
+        assert.equal(sStoreReload.getWorkspaceState('stg-ws').runningJenkins, null);
+        assert.equal(sStoreReload.getWorkspaceState('rev-ws').phase, 'AWAITING_REVERT_JENKINS_CHOICE');
+        assert.equal(sStoreReload.getWorkspaceState('rev-ws').runningJenkins, null);
+      }
+
+      // Spin up local mock Telegram + controllable mock Jenkins servers
+      const sentTgMessages = [];
+      const tgSrv = http.createServer(async (req, res) => {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        let body = {};
+        try {
+          body = rawBody ? JSON.parse(rawBody) : {};
+        } catch {}
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url.includes('/getMe')) {
+          res.end(JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'rec_bot' } }));
+          return;
+        }
+        if (req.url.includes('/getUpdates')) {
+          setTimeout(() => res.end(JSON.stringify({ ok: true, result: [] })), 40);
+          return;
+        }
+        if (req.url.includes('/sendMessage')) {
+          const msg = { message_id: sentTgMessages.length + 1, ...body };
+          sentTgMessages.push(msg);
+          res.end(JSON.stringify({ ok: true, result: msg }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true, result: true }));
+      });
+      await new Promise((r) => tgSrv.listen(0, '127.0.0.1', r));
+      const tgPort = tgSrv.address().port;
+
+      let jenkinsBuildState = {
+        mode: 'finished_success', // 'finished_success' | 'finished_failure' | 'building_then_success' | 'offline'
+        buildingPolls: 0,
+        timestamp: Date.now()
+      };
+      const jSrv = http.createServer((req, res) => {
+        if (jenkinsBuildState.mode === 'offline') {
+          res.statusCode = 503;
+          res.end('Service Unavailable');
+          return;
+        }
+        res.setHeader('Content-Type', 'application/json');
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        if (url.pathname === '/job/CUSTOMER-SERVERS/job/moniqs/job/moniqs.ch-FRONTEND/api/json') {
+          const isBuilding = jenkinsBuildState.mode === 'building_then_success';
+          res.end(
+            JSON.stringify({
+              builds: [
+                {
+                  number: 42,
+                  url: `${jenkinsBaseUrl}/job/CUSTOMER-SERVERS/job/moniqs/job/moniqs.ch-FRONTEND/42/`,
+                  timestamp: jenkinsBuildState.timestamp,
+                  building: isBuilding,
+                  result: isBuilding
+                    ? null
+                    : jenkinsBuildState.mode === 'finished_failure'
+                      ? 'FAILURE'
+                      : 'SUCCESS'
+                }
+              ]
+            })
+          );
+          return;
+        }
+        if (url.pathname === '/job/CUSTOMER-SERVERS/job/moniqs/job/moniqs.ch-FRONTEND/42/api/json') {
+          if (jenkinsBuildState.mode === 'building_then_success') {
+            jenkinsBuildState.buildingPolls += 1;
+            const stillBuilding = jenkinsBuildState.buildingPolls < 2;
+            res.end(
+              JSON.stringify({
+                number: 42,
+                building: stillBuilding,
+                result: stillBuilding ? null : 'SUCCESS',
+                duration: 1500
+              })
+            );
+            return;
+          }
+          const result = jenkinsBuildState.mode === 'finished_failure' ? 'FAILURE' : 'SUCCESS';
+          res.end(JSON.stringify({ number: 42, building: false, result, duration: 1500 }));
+          return;
+        }
+        if (url.pathname === '/job/CUSTOMER-SERVERS/job/moniqs/job/moniqs.ch-FRONTEND/42/consoleText') {
+          res.setHeader('Content-Type', 'text/plain');
+          res.end(
+            jenkinsBuildState.mode === 'finished_failure'
+              ? 'npm run build failed: exit code 1\nBuild FAILED'
+              : 'Deployed frontend\nFinished: SUCCESS'
+          );
+          return;
+        }
+        res.statusCode = 404;
+        res.end('Not found');
+      });
+      await new Promise((r) => jSrv.listen(0, '127.0.0.1', r));
+      const jenkinsBaseUrl = `http://127.0.0.1:${jSrv.address().port}`;
+
+      try {
+        const seedBootData = async ({ withQueuedMsg = false, trackedBuildUrl = '' } = {}) => {
+          sentTgMessages.length = 0;
+          const store = new ConfigStore(dataDir);
+          await store.init({ preserveUnlockedSessions: true });
+          store.config.telegramBotToken = '999999:REC_TEST';
+          store.config.telegramApiBaseUrl = `http://127.0.0.1:${tgPort}`;
+          store.config.jenkins = {
+            baseUrl: jenkinsBaseUrl,
+            username: 'admin',
+            apiToken: 'tok',
+            pollIntervalMs: 20,
+            buildTimeoutMs: 5000
+          };
+          store.config.workspaces = [
+            {
+              id: 'moniqs',
+              name: 'moniqs',
+              label: 'moniqs.ch',
+              path: tmpRecRoot,
+              environmentMode: 'multi',
+              prodUrl: 'https://moniqs.ch',
+              prodJenkinsJobs: ['CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND']
+            }
+          ];
+          await store.saveConfig();
+          store.state.workspaces = {
+            moniqs: {
+              phase: 'RUNNING_PROD_JENKINS',
+              runningJenkins: {
+                type: 'prod',
+                phase: 'RUNNING_PROD_JENKINS',
+                deployTargets: [
+                  { jenkinsJob: 'CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND', branch: 'master' }
+                ],
+                ...(trackedBuildUrl
+                  ? {
+                      trackedBuilds: {
+                        'CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND': {
+                          jobName: 'CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND',
+                          branch: 'master',
+                          buildNumber: 42,
+                          buildUrl: trackedBuildUrl
+                        }
+                      }
+                    }
+                  : {}),
+                chatId: 777,
+                startedAt: new Date(Date.now() - 10_000).toISOString()
+              },
+              activeTurn: {
+                id: 'turn-moniqs-1',
+                createdAt: new Date().toISOString(),
+                prompt: 'Update legal page',
+                commits: [],
+                builds: [{ jobName: 'stg', buildNumber: 10, result: 'SUCCESS' }]
+              },
+              messageQueue: withQueuedMsg
+                ? [
+                    {
+                      id: 'q-after-prod',
+                      queueNumber: 1,
+                      text: 'Run queued follow-up after reboot',
+                      user: '@alice',
+                      photos: [],
+                      chatId: 777,
+                      userMessageId: 501,
+                      queueMessageId: 502,
+                      queuedAt: new Date().toISOString()
+                    }
+                  ]
+                : [],
+              accumulatedCommits: [],
+              pendingDeltas: [],
+              pendingPhotos: [],
+              messages: [],
+              history: []
+            }
+          };
+          store.unlockUser(777, new Date(), '@alice');
+          await store.saveState();
+        };
+
+        // Case A: Prod Jenkins ALREADY finished SUCCESS before reboot -> recovers to IDLE & starts queued message
+        jenkinsBuildState = { mode: 'finished_success', buildingPolls: 0, timestamp: Date.now() };
+        await seedBootData({ withQueuedMsg: true });
+        const queuedRan = [];
+        const runnerA = await startBotRunner({
+          dataDir,
+          sessionPassword: 'p1',
+          preserveUnlockedSessions: true,
+          pollTimeoutSec: 1,
+          maxStartupConnectAttempts: 3,
+          startupRetryDelayMs: 5,
+          agentRunner: (opts) => ({
+            promise: (async () => {
+              queuedRan.push(opts.prompt);
+              return { conversationId: 'conv-after-rec', response: 'Done follow-up' };
+            })(),
+            abort: () => {}
+          }),
+          logger: { log: () => {}, warn: () => {}, error: () => {} }
+        });
+        await runnerA.controller.waitForBackgroundTasks();
+        const stA = runnerA.configStore.getWorkspaceState('moniqs');
+        assert.equal(stA.phase, 'IDLE');
+        assert.equal(stA.runningJenkins, null);
+        assert.equal(stA.interruptedJenkins, null);
+        assert.equal(stA.history.length, 1);
+        assert.equal(stA.history[0].outcome, 'CONFIRMED_PROD_DEPLOYED');
+        assert.ok(
+          sentTgMessages.some((m) => /Production Jenkins Deploy Succeeded/i.test(m.text)),
+          'Expected Telegram confirmation when already-finished prod Jenkins recovered'
+        );
+        assert.deepEqual(queuedRan, ['Run queued follow-up after reboot']);
+        await runnerA.stop();
+
+        // Case B: Prod Jenkins finished FAILURE before reboot -> recovers to AWAITING_OK_OR_REVERT with Retry/Skip/Revert
+        jenkinsBuildState = { mode: 'finished_failure', buildingPolls: 0, timestamp: Date.now() };
+        await seedBootData({ withQueuedMsg: true });
+        const runnerB = await startBotRunner({
+          dataDir,
+          sessionPassword: 'p2',
+          preserveUnlockedSessions: true,
+          pollTimeoutSec: 1,
+          maxStartupConnectAttempts: 3,
+          startupRetryDelayMs: 5,
+          logger: { log: () => {}, warn: () => {}, error: () => {} }
+        });
+        const stB = runnerB.configStore.getWorkspaceState('moniqs');
+        assert.equal(stB.phase, 'AWAITING_OK_OR_REVERT');
+        assert.equal(stB.runningJenkins, null);
+        assert.equal(stB.messageQueue.length, 1, 'Queued message waits when prod failed');
+        assert.ok(
+          sentTgMessages.some((m) => /Production Jenkins Build Failed/i.test(m.text)),
+          'Expected prod Jenkins failure prompt after reboot'
+        );
+        await runnerB.stop();
+
+        // Case C: Jenkins server offline/unreachable on boot -> never stuck in RUNNING_PROD_JENKINS; shows Prod choice prompt
+        jenkinsBuildState = { mode: 'offline', buildingPolls: 0, timestamp: Date.now() };
+        await seedBootData({ withQueuedMsg: false });
+        const runnerC = await startBotRunner({
+          dataDir,
+          sessionPassword: 'p3',
+          preserveUnlockedSessions: true,
+          pollTimeoutSec: 1,
+          maxStartupConnectAttempts: 3,
+          startupRetryDelayMs: 5,
+          logger: { log: () => {}, warn: () => {}, error: () => {} }
+        });
+        const stC = runnerC.configStore.getWorkspaceState('moniqs');
+        assert.equal(stC.phase, 'AWAITING_OK_OR_REVERT');
+        assert.equal(stC.runningJenkins, null);
+        assert.equal(stC.lastError, null);
+        assert.ok(
+          sentTgMessages.some((m) =>
+            m.reply_markup?.inline_keyboard?.flat()?.some((b) => b.callback_data === 'ok:prod:moniqs')
+          ),
+          'Expected interactive Prod deploy / Skip / Revert buttons when Jenkins unreachable on boot'
+        );
+        await runnerC.stop();
+
+        // Case D: Prod Jenkins still BUILDING at boot -> resumes polling & finalizes cleanly once done
+        jenkinsBuildState = { mode: 'building_then_success', buildingPolls: 0, timestamp: Date.now() };
+        await seedBootData({
+          trackedBuildUrl: `${jenkinsBaseUrl}/job/CUSTOMER-SERVERS/job/moniqs/job/moniqs.ch-FRONTEND/42/`
+        });
+        const runnerD = await startBotRunner({
+          dataDir,
+          sessionPassword: 'p4',
+          preserveUnlockedSessions: true,
+          pollTimeoutSec: 1,
+          maxStartupConnectAttempts: 3,
+          startupRetryDelayMs: 5,
+          logger: { log: () => {}, warn: () => {}, error: () => {} }
+        });
+        await runnerD.controller.waitForBackgroundTasks();
+        const stD = runnerD.configStore.getWorkspaceState('moniqs');
+        assert.equal(stD.phase, 'IDLE');
+        assert.equal(stD.runningJenkins, null);
+        assert.ok(
+          sentTgMessages.some((m) => /Production Jenkins Deploy Succeeded/i.test(m.text)),
+          'Expected completion notice after resumed polling finished'
+        );
+        await runnerD.stop();
+      } finally {
+        tgSrv.closeAllConnections?.();
+        jSrv.closeAllConnections?.();
+        await new Promise((r) => tgSrv.close(r));
+        await new Promise((r) => jSrv.close(r));
+      }
+    } finally {
+      await fsp.rm(tmpRecRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -3334,6 +3334,9 @@ export class BotController {
     if (st?.runningJenkins?.chatId) {
       return st.runningJenkins.chatId;
     }
+    if (st?.interruptedJenkins?.chatId) {
+      return st.interruptedJenkins.chatId;
+    }
     const sessions = Object.values(this.configStore.state?.userSessions || {});
     for (const sess of sessions) {
       if (sess && sess.selectedWorkspaceId === ws.id) {
@@ -3356,6 +3359,376 @@ export class BotController {
       }
     }
     return null;
+  }
+
+  /**
+   * Recovers any workspace left in a Jenkins deploy phase across an app restart or reboot.
+   * Queries Jenkins for previously triggered builds when possible: completed builds are
+   * finalized immediately, still-running builds resume live polling, and unverified/CLI runs
+   * fall back cleanly to their interactive decision gate so no workspace remains stuck in `⏳`.
+   */
+  async recoverInterruptedJenkinsOnStartup(fallbackChatId = null) {
+    if (this.isShuttingDown) return [];
+    const workspaces = this.configStore.config?.workspaces || [];
+    const recoveredWorkspaceIds = [];
+
+    for (const ws of workspaces) {
+      if (!ws?.id) continue;
+      const st = this.configStore.getWorkspaceState(ws.id);
+      const isLiveInMemory = Boolean(this.runtime.get(ws.id)?.abortAgent);
+
+      let ij =
+        st.interruptedJenkins && typeof st.interruptedJenkins === 'object'
+          ? st.interruptedJenkins
+          : null;
+
+      if (
+        !ij &&
+        (st.runningJenkins ||
+          st.phase === 'RUNNING_JENKINS' ||
+          st.phase === 'RUNNING_PROD_JENKINS' ||
+          st.phase === 'RUNNING_REVERT_JENKINS')
+      ) {
+        const prevRj =
+          st.runningJenkins && typeof st.runningJenkins === 'object' ? st.runningJenkins : null;
+        const inferredPhase = [
+          'RUNNING_JENKINS',
+          'RUNNING_PROD_JENKINS',
+          'RUNNING_REVERT_JENKINS'
+        ].includes(st.phase)
+          ? st.phase
+          : prevRj?.phase || 'RUNNING_JENKINS';
+        ij = {
+          ...(prevRj || {}),
+          previousPhase: inferredPhase,
+          type:
+            prevRj?.type ||
+            (inferredPhase === 'RUNNING_PROD_JENKINS'
+              ? 'prod'
+              : inferredPhase === 'RUNNING_REVERT_JENKINS'
+                ? 'revert'
+                : 'staging'),
+          deployTargets: Array.isArray(prevRj?.deployTargets) ? prevRj.deployTargets : [],
+          isAfterRevert: Boolean(
+            prevRj?.isAfterRevert || inferredPhase === 'RUNNING_REVERT_JENKINS'
+          ),
+          interruptedAt: this.nowProvider().toISOString()
+        };
+        st.runningJenkins = null;
+      }
+
+      if (!ij || isLiveInMemory) continue;
+
+      const previousPhase = ij.previousPhase || ij.phase || 'RUNNING_JENKINS';
+      const isAfterRevert = Boolean(
+        ij.isAfterRevert || ij.type === 'revert' || previousPhase === 'RUNNING_REVERT_JENKINS'
+      );
+      const isProd = ij.type === 'prod' || previousPhase === 'RUNNING_PROD_JENKINS';
+      const targets = Array.isArray(ij.deployTargets) ? ij.deployTargets : [];
+      const chatId = ij.chatId || this.#resolveStartupQueueChatId(ws, st) || fallbackChatId;
+
+      if (ij.isLocalCommandOnly || ij.currentStep === 'local_command' || targets.length === 0) {
+        await this.#fallbackInterruptedJenkinsState(chatId, ws, st, {
+          isProd,
+          isAfterRevert,
+          targets,
+          reason:
+            ij.isLocalCommandOnly || ij.currentStep === 'local_command'
+              ? 'local_command'
+              : 'empty_targets'
+        });
+        recoveredWorkspaceIds.push(ws.id);
+        continue;
+      }
+
+      const jenkins = this.jenkinsFactory(this.configStore.config.jenkins);
+      const trackedMap = ij.trackedBuilds && typeof ij.trackedBuilds === 'object' ? ij.trackedBuilds : {};
+      const inspectedList = await Promise.all(
+        targets.map(async (target) => {
+          const tracked = trackedMap[target.jenkinsJob] || {};
+          try {
+            const inspected = await jenkins.inspectBuildState({
+              jobName: target.jenkinsJob,
+              branch: target.branch,
+              queueUrl: tracked.queueUrl || '',
+              buildUrl: tracked.buildUrl || '',
+              buildNumber: tracked.buildNumber ?? null,
+              startedAt: ij.startedAt || null
+            });
+            return { target, inspected };
+          } catch (err) {
+            return {
+              target,
+              inspected: {
+                state: 'UNREACHABLE',
+                jobName: target.jenkinsJob,
+                reason: err?.message || 'Inspect failed'
+              }
+            };
+          }
+        })
+      );
+
+      const allTerminal = inspectedList.every(
+        ({ inspected }) => inspected.state === 'FINISHED' || inspected.state === 'CANCELLED'
+      );
+      const allActiveOrTerminal = inspectedList.every(({ inspected }) =>
+        ['FINISHED', 'CANCELLED', 'BUILDING', 'QUEUED'].includes(inspected.state)
+      );
+
+      if (allTerminal) {
+        st.interruptedJenkins = null;
+        st.runningJenkins = null;
+        if (!st.activeTurn && st.deployingTurn && !isAfterRevert) {
+          st.activeTurn = st.deployingTurn;
+          st.deployingTurn = null;
+        }
+        const buildResults = inspectedList.map(({ target, inspected }) => {
+          const result = inspected.result || (inspected.state === 'CANCELLED' ? 'ABORTED' : 'ERROR');
+          const res = {
+            jobName: target.jenkinsJob,
+            jobUrl: inspected.jobUrl || '',
+            branch: target.branch,
+            buildNumber: inspected.buildNumber || null,
+            buildUrl: inspected.buildUrl || '',
+            result,
+            durationMs: inspected.durationMs || 0,
+            consoleTail: inspected.consoleTail || '',
+            consoleText: inspected.consoleText || ''
+          };
+          const ok = result === 'SUCCESS' || result === 'TRIGGERED';
+          return {
+            target,
+            res,
+            error: ok ? null : new Error(inspected.consoleTail || `Jenkins ended with ${result}`)
+          };
+        });
+
+        const recoveryNoticeHtml =
+          '🔄 <i>App restarted — recovered finished Jenkins build result.</i>';
+        if (isProd) {
+          await this.#finalizeProdJenkinsOutcome({
+            chatId,
+            ws,
+            st,
+            buildResults,
+            deferQueueExecution: true,
+            recoveryNoticeHtml
+          });
+        } else {
+          await this.#finalizeStagingJenkinsOutcome({
+            chatId,
+            ws,
+            st,
+            buildResults,
+            isAfterRevert,
+            deferQueueExecution: true,
+            recoveryNoticeHtml
+          });
+        }
+        recoveredWorkspaceIds.push(ws.id);
+        continue;
+      }
+
+      if (allActiveOrTerminal) {
+        const updatedTracked = { ...trackedMap };
+        for (const { target, inspected } of inspectedList) {
+          updatedTracked[target.jenkinsJob] = {
+            jobName: target.jenkinsJob,
+            branch: target.branch,
+            queueUrl: inspected.queueUrl || updatedTracked[target.jenkinsJob]?.queueUrl || '',
+            buildUrl: inspected.buildUrl || updatedTracked[target.jenkinsJob]?.buildUrl || '',
+            buildNumber:
+              inspected.buildNumber ?? updatedTracked[target.jenkinsJob]?.buildNumber ?? null,
+            status: inspected.result || inspected.status || updatedTracked[target.jenkinsJob]?.status || 'BUILDING'
+          };
+        }
+        const restoredRj = { ...ij };
+        delete restoredRj.previousPhase;
+        delete restoredRj.interruptedAt;
+        restoredRj.phase = previousPhase;
+        restoredRj.currentStep = 'jenkins';
+        restoredRj.trackedBuilds = updatedTracked;
+
+        st.interruptedJenkins = null;
+        st.phase = previousPhase;
+        st.runningJenkins = restoredRj;
+        await this.configStore.saveState();
+
+        if (chatId) {
+          const wsLabel = this.getWorkspaceLabel(ws);
+          await this.telegram
+            .sendMessage({
+              chatId,
+              text:
+                `⏳ <b>App restarted</b> — resuming tracking of running ${isProd ? 'Production ' : isAfterRevert ? 'Rollback ' : ''}Jenkins deploy for <b>${escapeHtml(wsLabel)}</b>…`
+            })
+            .catch(() => {});
+        }
+
+        this.#trackAsync(
+          this.#resumeInterruptedJenkinsBuilds({
+            chatId,
+            ws,
+            st,
+            inspectedList,
+            startedAt: ij.startedAt || null,
+            isProd,
+            isAfterRevert,
+            previousPhase
+          }).catch(async (err) => {
+            st.runningJenkins = null;
+            if (!this.#isParallelTurnActive(ws.id, st)) {
+              st.phase = isProd
+                ? 'AWAITING_OK_OR_REVERT'
+                : isAfterRevert
+                  ? 'AWAITING_REVERT_JENKINS_CHOICE'
+                  : 'AWAITING_JENKINS_CHOICE';
+            }
+            st.lastError = isProd ? null : err.message;
+            await this.configStore.saveState();
+          })
+        );
+        recoveredWorkspaceIds.push(ws.id);
+        continue;
+      }
+
+      await this.#fallbackInterruptedJenkinsState(chatId, ws, st, {
+        isProd,
+        isAfterRevert,
+        targets,
+        reason: 'unverified'
+      });
+      recoveredWorkspaceIds.push(ws.id);
+    }
+
+    return recoveredWorkspaceIds;
+  }
+
+  async #fallbackInterruptedJenkinsState(
+    chatId,
+    ws,
+    st,
+    { isProd = false, isAfterRevert = false, targets = [], reason = 'unverified' } = {}
+  ) {
+    st.interruptedJenkins = null;
+    st.runningJenkins = null;
+    if (!st.activeTurn && st.deployingTurn && !isAfterRevert) {
+      st.activeTurn = st.deployingTurn;
+      st.deployingTurn = null;
+    }
+
+    const bannerHtml =
+      reason === 'local_command'
+        ? `🔄 <b>App restarted</b> — local ${isProd ? 'production ' : isAfterRevert ? 'rollback ' : ''}deploy command was interrupted before completion. Choose an action below:`
+        : `🔄 <b>App restarted</b> — could not verify ${isProd ? 'Production ' : isAfterRevert ? 'Rollback ' : ''}Jenkins build status automatically. Choose an action below:`;
+
+    if (isProd) {
+      st.phase = 'AWAITING_OK_OR_REVERT';
+      st.lastError = null;
+      await this.configStore.saveState();
+      if (chatId) {
+        await this.sendIsItOkayPrompt(chatId, ws, bannerHtml).catch(() => {});
+      }
+      return;
+    }
+
+    if (isAfterRevert) {
+      st.phase = 'AWAITING_REVERT_JENKINS_CHOICE';
+      st.lastError = 'Bot restarted during rollback Jenkins build. Choose whether to re-run Jenkins.';
+      await this.configStore.saveState();
+      if (chatId) {
+        await this.telegram.sendMessage({ chatId, text: bannerHtml }).catch(() => {});
+        const revTargets =
+          targets.length > 0
+            ? targets
+            : this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: true });
+        await this.sendRunJenkinsPrompt(chatId, ws, revTargets, { isAfterRevert: true }).catch(() => {});
+      }
+      return;
+    }
+
+    st.phase = 'AWAITING_JENKINS_CHOICE';
+    st.lastError = 'Bot restarted during Jenkins build. Choose whether to re-run Jenkins.';
+    await this.configStore.saveState();
+    if (chatId) {
+      await this.telegram.sendMessage({ chatId, text: bannerHtml }).catch(() => {});
+      const stgTargets =
+        targets.length > 0
+          ? targets
+          : this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
+      await this.sendRunJenkinsPrompt(chatId, ws, stgTargets, { isAfterRevert: false }).catch(() => {});
+    }
+  }
+
+  async #resumeInterruptedJenkinsBuilds({
+    chatId,
+    ws,
+    st,
+    inspectedList,
+    startedAt = null,
+    isProd = false,
+    isAfterRevert = false
+  }) {
+    const jenkins = this.jenkinsFactory(this.configStore.config.jenkins);
+    const buildResults = await Promise.all(
+      inspectedList.map(async ({ target, inspected }) => {
+        if (inspected.state === 'FINISHED' || inspected.state === 'CANCELLED') {
+          const result = inspected.result || (inspected.state === 'CANCELLED' ? 'ABORTED' : 'ERROR');
+          const res = {
+            jobName: target.jenkinsJob,
+            jobUrl: inspected.jobUrl || '',
+            branch: target.branch,
+            buildNumber: inspected.buildNumber || null,
+            buildUrl: inspected.buildUrl || '',
+            result,
+            durationMs: inspected.durationMs || 0,
+            consoleTail: inspected.consoleTail || '',
+            consoleText: inspected.consoleText || ''
+          };
+          const ok = result === 'SUCCESS' || result === 'TRIGGERED';
+          return {
+            target,
+            res,
+            error: ok ? null : new Error(inspected.consoleTail || `Jenkins ended with ${result}`)
+          };
+        }
+
+        try {
+          const res = await jenkins.waitForTrackedBuild({
+            jobName: target.jenkinsJob,
+            branch: target.branch,
+            queueUrl: inspected.queueUrl || '',
+            buildUrl: inspected.buildUrl || '',
+            buildNumber: inspected.buildNumber ?? null,
+            startedAt,
+            onUpdate: (upd) => {
+              this.#recordJenkinsTrackUpdate(st, target, upd);
+            }
+          });
+          return { target, res, error: null };
+        } catch (err) {
+          return {
+            target,
+            res: {
+              jobName: target.jenkinsJob,
+              branch: target.branch,
+              buildNumber: inspected.buildNumber ?? null,
+              buildUrl: inspected.buildUrl || '',
+              result: 'ERROR',
+              consoleTail: err.message
+            },
+            error: err
+          };
+        }
+      })
+    );
+
+    if (isProd) {
+      await this.#finalizeProdJenkinsOutcome({ chatId, ws, st, buildResults });
+    } else {
+      await this.#finalizeStagingJenkinsOutcome({ chatId, ws, st, buildResults, isAfterRevert });
+    }
   }
 
   /**
@@ -3391,7 +3764,7 @@ export class BotController {
         continue;
       }
 
-      // If waiting on a commit decision with real uncommitted repo changes, keep queue intact and re-send commit prompt
+      // If waiting on a commit or deployment gate, keep queue intact until the user confirms/skips/reverts
       if (
         st.phase === 'AWAITING_COMMIT_CHOICE' ||
         st.phase === 'AWAITING_CUSTOM_BRANCH' ||
@@ -3406,6 +3779,14 @@ export class BotController {
           ).catch(() => {});
           continue;
         }
+      }
+
+      if (
+        st.phase === 'AWAITING_JENKINS_CHOICE' ||
+        st.phase === 'AWAITING_REVERT_JENKINS_CHOICE' ||
+        (st.phase === 'AWAITING_OK_OR_REVERT' && (st.activeTurn || st.lastError))
+      ) {
+        continue;
       }
 
       // Preserve any committed turn records into `accumulatedCommits` so batch Jenkins deploy still covers them
@@ -9029,6 +9410,7 @@ export class BotController {
           onUpdate: (upd) => {
             const updText = upd.message || upd.status || 'running';
             this.log('jenkins', `Build update: ${target.jenkinsJob} (${updText})`, wsLabel);
+            this.#recordJenkinsTrackUpdate(st, target, upd);
             jobStatusMap.set(target.jenkinsJob, updText);
             updateProgressMessage();
           }
@@ -9061,6 +9443,55 @@ export class BotController {
     });
 
     const buildResults = await Promise.all(buildPromises);
+    await this.#finalizeStagingJenkinsOutcome({
+      chatId,
+      ws,
+      st,
+      buildResults,
+      executedCmds,
+      isAfterRevert
+    });
+  }
+
+  #recordJenkinsTrackUpdate(st, target, upd) {
+    if (!st?.runningJenkins || !target?.jenkinsJob || !upd || typeof upd !== 'object') return;
+    if (!st.runningJenkins.trackedBuilds || typeof st.runningJenkins.trackedBuilds !== 'object') {
+      st.runningJenkins.trackedBuilds = {};
+    }
+    const prev = st.runningJenkins.trackedBuilds[target.jenkinsJob] || {};
+    const nextQueueUrl = upd.queueUrl || prev.queueUrl || '';
+    const nextBuildUrl = upd.buildUrl || prev.buildUrl || '';
+    const nextBuildNumber = upd.buildNumber ?? prev.buildNumber ?? null;
+    const changed =
+      nextQueueUrl !== (prev.queueUrl || '') ||
+      nextBuildUrl !== (prev.buildUrl || '') ||
+      nextBuildNumber !== (prev.buildNumber ?? null);
+
+    st.runningJenkins.trackedBuilds[target.jenkinsJob] = {
+      jobName: target.jenkinsJob,
+      branch: target.branch,
+      queueUrl: nextQueueUrl,
+      buildUrl: nextBuildUrl,
+      buildNumber: nextBuildNumber,
+      status: upd.status || prev.status || ''
+    };
+
+    if (changed) {
+      this.configStore.saveState().catch(() => {});
+    }
+  }
+
+  async #finalizeStagingJenkinsOutcome({
+    chatId,
+    ws,
+    st,
+    buildResults,
+    executedCmds = [],
+    isAfterRevert = false,
+    deferQueueExecution = false,
+    recoveryNoticeHtml = ''
+  }) {
+    const wsLabel = this.getWorkspaceLabel(ws);
     const { results, failedBuild } = this.#collectFailedBuildDetails(buildResults);
 
     const targetTurn = st.deployingTurn || st.activeTurn;
@@ -9089,13 +9520,15 @@ export class BotController {
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
-        await this.telegram.sendMessage({
-          chatId,
-          text:
-            `❌ <b>Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
-            `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
-        });
+        if (chatId) {
+          await this.telegram.sendMessage({
+            chatId,
+            text:
+              `❌ <b>Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+              `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+              `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
+          });
+        }
         return;
       }
 
@@ -9103,22 +9536,25 @@ export class BotController {
         st.phase = 'AWAITING_REVERT_JENKINS_CHOICE';
         await this.configStore.saveState();
 
-        const sent = await this.telegram.sendMessage({
-          chatId,
-          text:
-            `❌ <b>Rollback Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>`,
-          replyMarkup: {
-            inline_keyboard: [
-              [
-                { text: '🔄 Retry Jenkins', callback_data: `rjnk:yes:${ws.id}` },
-                { text: '⏹ Finish Without Jenkins', callback_data: `rjnk:no:${ws.id}` }
+        if (chatId) {
+          const sent = await this.telegram.sendMessage({
+            chatId,
+            text:
+              (recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n` : '') +
+              `❌ <b>Rollback Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+              `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>`,
+            replyMarkup: {
+              inline_keyboard: [
+                [
+                  { text: '🔄 Retry Jenkins', callback_data: `rjnk:yes:${ws.id}` },
+                  { text: '⏹ Finish Without Jenkins', callback_data: `rjnk:no:${ws.id}` }
+                ]
               ]
-            ]
+            }
+          });
+          if (sent?.message_id) {
+            this.registerWorkspacePromptMessage(ws.id, chatId, sent.message_id);
           }
-        });
-        if (sent?.message_id) {
-          this.registerWorkspacePromptMessage(ws.id, chatId, sent.message_id);
         }
         return;
       }
@@ -9126,7 +9562,12 @@ export class BotController {
       st.phase = 'AWAITING_OK_OR_REVERT';
       await this.configStore.saveState();
 
-      await this.sendJenkinsFailurePrompt(chatId, ws, failedBuild);
+      if (chatId) {
+        if (recoveryNoticeHtml) {
+          await this.telegram.sendMessage({ chatId, text: recoveryNoticeHtml }).catch(() => {});
+        }
+        await this.sendJenkinsFailurePrompt(chatId, ws, failedBuild);
+      }
       return;
     }
 
@@ -9173,17 +9614,20 @@ export class BotController {
       }
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
-        chatId,
-        text:
-          `✅ <b>Rollback Jenkins Deploy Succeeded!</b>\n\n${buildSummary}\n\n` +
-          (isParallelAgentActive
-            ? `🤖 <i>Antigravity agent is still running in parallel with your next request…</i>`
-            : `<b>${escapeHtml(wsLabel)}</b> is restored and ready for your next message!`),
-        replyMarkup: isParallelAgentActive ? undefined : MAIN_REPLY_KEYBOARD
-      });
+      if (chatId) {
+        await this.telegram.sendMessage({
+          chatId,
+          text:
+            (recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n` : '') +
+            `✅ <b>Rollback Jenkins Deploy Succeeded!</b>\n\n${buildSummary}\n\n` +
+            (isParallelAgentActive
+              ? `🤖 <i>Antigravity agent is still running in parallel with your next request…</i>`
+              : `<b>${escapeHtml(wsLabel)}</b> is restored and ready for your next message!`),
+          replyMarkup: isParallelAgentActive ? undefined : MAIN_REPLY_KEYBOARD
+        });
+      }
 
-      if (!isParallelAgentActive && st.messageQueue && st.messageQueue.length > 0) {
+      if (!deferQueueExecution && !isParallelAgentActive && chatId && st.messageQueue && st.messageQueue.length > 0) {
         await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'confirmed' });
       }
       return;
@@ -9217,12 +9661,14 @@ export class BotController {
       const liveLinkBlock = this.formatTelegramLinkSection(liveLinkTitle, stagingUrl);
       const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
 
-      await this.telegram.sendMessage({
-        chatId,
-        text:
-          `${deployHeading}\n\n${buildSummary}${liveLinkLine}\n\n` +
-          `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
-      });
+      if (chatId) {
+        await this.telegram.sendMessage({
+          chatId,
+          text:
+            `${deployHeading}\n\n${buildSummary}${liveLinkLine}\n\n` +
+            `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
+        });
+      }
       return;
     }
 
@@ -9243,6 +9689,8 @@ export class BotController {
           this.getCustomNonProdBranchLabel(liveWs, st)
         )}</code>).</i>`
       : '';
+
+    const headingBlock = recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n${deployHeading}` : deployHeading;
 
     if ((!hasProd || skipProdForBranch) && st.messageQueue && st.messageQueue.length > 0) {
       if (targetTurn) {
@@ -9265,11 +9713,15 @@ export class BotController {
       st.phase = 'IDLE';
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
-        chatId,
-        text: `${deployHeading}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
-      });
-      await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
+      if (chatId) {
+        await this.telegram.sendMessage({
+          chatId,
+          text: `${headingBlock}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
+        });
+        if (!deferQueueExecution) {
+          await this.#executeNextQueuedMessage(chatId, liveWs, st, { reason: 'confirmed' });
+        }
+      }
       return;
     }
 
@@ -9277,17 +9729,19 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
+    if (!chatId) return;
+
     if (this.#isEffectiveAutoApproveEnabled(liveWs, st)) {
       if (hasProd && !skipProdForBranch) {
         await this.telegram.sendMessage({
           chatId,
-          text: `${deployHeading}\n\n${buildSummary}${liveLinkLine}`
+          text: `${headingBlock}\n\n${buildSummary}${liveLinkLine}`
         });
         await this.handleOkDeployProd(chatId, liveWs.id);
         return;
       }
       await this.#autoCompleteConfirmedTurn(chatId, liveWs, st, {
-        summaryHtml: `${deployHeading}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
+        summaryHtml: `${headingBlock}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
       });
       return;
     }
@@ -9295,7 +9749,7 @@ export class BotController {
     await this.sendIsItOkayPrompt(
       chatId,
       liveWs,
-      `${deployHeading}\n\n${buildSummary}${liveLinkLine}`
+      `${headingBlock}\n\n${buildSummary}${liveLinkLine}`
     );
   }
 
@@ -9980,6 +10434,7 @@ export class BotController {
           branch: target.branch,
           onUpdate: (upd) => {
             const updText = upd.message || upd.status || 'running';
+            this.#recordJenkinsTrackUpdate(st, target, upd);
             jobStatusMap.set(target.jenkinsJob, updText);
             updateProgressMessage();
           }
@@ -10006,6 +10461,25 @@ export class BotController {
     });
 
     const buildResults = await Promise.all(buildPromises);
+    await this.#finalizeProdJenkinsOutcome({
+      chatId,
+      ws,
+      st,
+      buildResults,
+      executedCmds
+    });
+  }
+
+  async #finalizeProdJenkinsOutcome({
+    chatId,
+    ws,
+    st,
+    buildResults,
+    executedCmds = [],
+    deferQueueExecution = false,
+    recoveryNoticeHtml = ''
+  }) {
+    const wsLabel = this.getWorkspaceLabel(ws);
     const { results, failedBuild } = this.#collectFailedBuildDetails(buildResults);
 
     st.runningJenkins = null;
@@ -10028,37 +10502,42 @@ export class BotController {
       await this.configStore.saveState();
 
       if (isParallelAgentActive) {
-        await this.telegram.sendMessage({
-          chatId,
-          text:
-            `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
-            `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
-        });
+        if (chatId) {
+          await this.telegram.sendMessage({
+            chatId,
+            text:
+              `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+              `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+              `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
+          });
+        }
         return;
       }
 
       st.phase = 'AWAITING_OK_OR_REVERT';
       await this.configStore.saveState();
 
-      const sent = await this.telegram.sendMessage({
-        chatId,
-        text:
-          `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
-          `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
-          `<b>Retry production deploy, skip prod, or revert commit?</b>`,
-        replyMarkup: {
-          inline_keyboard: [
-            [{ text: '🔄 Retry Prod Deploy', callback_data: `ok:prod:${ws.id}` }],
-            [
-              { text: '✅ Yes (skip prod deploy)', callback_data: `ok:yes:${ws.id}` },
-              { text: '↩️ Revert', callback_data: `ok:rev:${ws.id}` }
+      if (chatId) {
+        const sent = await this.telegram.sendMessage({
+          chatId,
+          text:
+            (recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n` : '') +
+            `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
+            `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
+            `<b>Retry production deploy, skip prod, or revert commit?</b>`,
+          replyMarkup: {
+            inline_keyboard: [
+              [{ text: '🔄 Retry Prod Deploy', callback_data: `ok:prod:${ws.id}` }],
+              [
+                { text: '✅ Yes (skip prod deploy)', callback_data: `ok:yes:${ws.id}` },
+                { text: '↩️ Revert', callback_data: `ok:rev:${ws.id}` }
+              ]
             ]
-          ]
+          }
+        });
+        if (sent?.message_id) {
+          this.registerWorkspacePromptMessage(ws.id, chatId, sent.message_id);
         }
-      });
-      if (sent?.message_id) {
-        this.registerWorkspacePromptMessage(ws.id, chatId, sent.message_id);
       }
       return;
     }
@@ -10100,12 +10579,14 @@ export class BotController {
 
     if (isParallelAgentActive) {
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
-        chatId,
-        text:
-          `✅ <b>Production Jenkins Deploy Succeeded!</b>\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
-          `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
-      });
+      if (chatId) {
+        await this.telegram.sendMessage({
+          chatId,
+          text:
+            `✅ <b>Production Jenkins Deploy Succeeded!</b>\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
+            `🤖 <i>Antigravity agent is working in parallel on your next request…</i>`
+        });
+      }
       return;
     }
 
@@ -10131,16 +10612,21 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
-    await this.telegram.sendMessage({
-      chatId,
-      text:
-        `✅ <b>Production Jenkins Deploy Succeeded!</b>\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
-        `Confirmed &amp; deployed to production in <b>${escapeHtml(wsLabel)}</b>.\n\nReady for your next message!`,
-      replyMarkup: MAIN_REPLY_KEYBOARD
-    });
+    if (chatId) {
+      const heading = recoveryNoticeHtml
+        ? `${recoveryNoticeHtml}\n\n✅ <b>Production Jenkins Deploy Succeeded!</b>`
+        : '✅ <b>Production Jenkins Deploy Succeeded!</b>';
+      await this.telegram.sendMessage({
+        chatId,
+        text:
+          `${heading}\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
+          `Confirmed &amp; deployed to production in <b>${escapeHtml(wsLabel)}</b>.\n\nReady for your next message!`,
+        replyMarkup: MAIN_REPLY_KEYBOARD
+      });
 
-    if (st.messageQueue && st.messageQueue.length > 0) {
-      await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'confirmed' });
+      if (!deferQueueExecution && st.messageQueue && st.messageQueue.length > 0) {
+        await this.#executeNextQueuedMessage(chatId, ws, st, { reason: 'confirmed' });
+      }
     }
   }
 

@@ -285,51 +285,330 @@ export class JenkinsClient {
     }
 
     const queueUrl = rewriteToBaseOrigin(rawLocation, this.baseUrl).replace(/\/+$/, '');
-    const pollIntervalMs = Number(this.config.pollIntervalMs) || 3000;
-    const timeoutMs = Number(this.config.buildTimeoutMs) || 25 * 60 * 1000;
-    const deadline = Date.now() + timeoutMs;
-
-    onUpdate({
+    return await this.#waitForQueueAndBuild({
       jobName,
       jobUrl,
       queueUrl,
-      status: 'QUEUED',
-      message: `Queued in Jenkins (${jobName})...`
+      onUpdate,
+      signal
     });
+  }
 
-    let buildNumber = null;
-    let buildUrl = null;
+  /**
+   * Inspects the current Jenkins queue/build status for an interrupted build without triggering a new one.
+   * Uses persisted `buildUrl` / `queueUrl` first, falling back to recent job builds near `startedAt`.
+   */
+  async inspectBuildState({
+    jobName,
+    branch = '',
+    queueUrl = '',
+    buildUrl = '',
+    buildNumber = null,
+    startedAt = null
+  } = {}) {
+    const base = this.ensureBaseUrl();
+    const jobPath = normalizeJenkinsJobPath(jobName, this.config.jobPrefix);
+    if (!jobPath) {
+      return { state: 'UNKNOWN', jobName: String(jobName || ''), reason: 'Empty Jenkins job name.' };
+    }
+    const jobUrl = `${base}${jobPath}`;
 
-    while (Date.now() < deadline) {
-      await sleep(pollIntervalMs, signal);
+    let resolvedQueueUrl = queueUrl
+      ? rewriteToBaseOrigin(queueUrl, this.baseUrl).replace(/\/+$/, '')
+      : '';
+    let resolvedBuildNumber = buildNumber ? Number(buildNumber) : null;
+    let resolvedBuildUrl = buildUrl
+      ? rewriteToBaseOrigin(buildUrl, this.baseUrl).replace(/\/+$/, '')
+      : resolvedBuildNumber
+        ? `${jobUrl}/${resolvedBuildNumber}`
+        : '';
 
-      const qRes = await rawHttpRequest(`${queueUrl}/api/json`, {
+    if (!resolvedBuildUrl && resolvedQueueUrl) {
+      try {
+        const qRes = await rawHttpRequest(`${resolvedQueueUrl}/api/json`, {
+          method: 'GET',
+          headers: this.buildAuthHeaders(),
+          insecureTls: Boolean(this.config.insecureTls),
+          timeoutMs: 12_000
+        });
+        if (qRes.status >= 200 && qRes.status < 300) {
+          const qData = JSON.parse(qRes.text);
+          if (qData.cancelled) {
+            return {
+              state: 'CANCELLED',
+              jobName,
+              jobUrl,
+              queueUrl: resolvedQueueUrl,
+              result: 'ABORTED',
+              consoleTail: `Jenkins queue item for "${jobName}" was cancelled`,
+              consoleText: `Jenkins queue item for "${jobName}" was cancelled`
+            };
+          }
+          if (qData.executable && qData.executable.number) {
+            resolvedBuildNumber = qData.executable.number;
+            resolvedBuildUrl = qData.executable.url
+              ? rewriteToBaseOrigin(qData.executable.url, this.baseUrl).replace(/\/+$/, '')
+              : `${jobUrl}/${resolvedBuildNumber}`;
+          } else {
+            return {
+              state: 'QUEUED',
+              jobName,
+              jobUrl,
+              queueUrl: resolvedQueueUrl,
+              status: 'QUEUED',
+              message: qData.why ? `Queued: ${qData.why}` : `Queued in Jenkins (${jobName})...`
+            };
+          }
+        } else if (qRes.status === 401 || qRes.status === 403) {
+          return { state: 'UNREACHABLE', jobName, jobUrl, reason: `HTTP ${qRes.status}` };
+        }
+        // 404 on queue item means Jenkins already executed and evicted the queue entry -> inspect recent job builds below.
+      } catch (err) {
+        return { state: 'UNREACHABLE', jobName, jobUrl, reason: err?.message || 'Queue lookup failed' };
+      }
+    }
+
+    if (!resolvedBuildUrl && startedAt) {
+      const startedAtMs = Date.parse(startedAt);
+      if (!Number.isNaN(startedAtMs)) {
+        try {
+          const treeQuery = 'builds[number,url,result,building,timestamp,duration,actions[parameters[name,value]]]{0,10}';
+          let jRes = await rawHttpRequest(`${jobUrl}/api/json?tree=${encodeURIComponent(treeQuery)}`, {
+            method: 'GET',
+            headers: this.buildAuthHeaders(),
+            insecureTls: Boolean(this.config.insecureTls),
+            timeoutMs: 12_000
+          });
+          if (jRes.status === 400) {
+            jRes = await rawHttpRequest(`${jobUrl}/api/json`, {
+              method: 'GET',
+              headers: this.buildAuthHeaders(),
+              insecureTls: Boolean(this.config.insecureTls),
+              timeoutMs: 12_000
+            });
+          }
+          if (jRes.status >= 200 && jRes.status < 300) {
+            const jData = JSON.parse(jRes.text);
+            const builds = Array.isArray(jData?.builds) ? jData.builds : [];
+            const minTs = startedAtMs - 120_000;
+            const cleanBranch = String(branch || '').trim();
+            const candidates = builds.filter(
+              (b) => b && Number(b.number) > 0 && (Number(b.timestamp) || 0) >= minTs
+            );
+            const branchMatched = cleanBranch
+              ? candidates.find((b) =>
+                  (b.actions || []).some((a) =>
+                    (a?.parameters || []).some(
+                      (p) =>
+                        ['VERSION', 'BRANCH', 'branch', 'GIT_BRANCH'].includes(String(p?.name || '')) &&
+                        String(p?.value || '').trim() === cleanBranch
+                    )
+                  )
+                )
+              : null;
+            const chosen = branchMatched || candidates[0] || null;
+            if (chosen) {
+              resolvedBuildNumber = chosen.number;
+              resolvedBuildUrl = chosen.url
+                ? rewriteToBaseOrigin(chosen.url, this.baseUrl).replace(/\/+$/, '')
+                : `${jobUrl}/${resolvedBuildNumber}`;
+            } else {
+              return { state: 'NOT_FOUND', jobName, jobUrl, reason: 'No matching Jenkins build found since deploy start.' };
+            }
+          } else {
+            return { state: 'UNREACHABLE', jobName, jobUrl, reason: `HTTP ${jRes.status}` };
+          }
+        } catch (err) {
+          return { state: 'UNREACHABLE', jobName, jobUrl, reason: err?.message || 'Job lookup failed' };
+        }
+      }
+    }
+
+    if (!resolvedBuildUrl) {
+      return { state: 'UNKNOWN', jobName, jobUrl, reason: 'No tracked Jenkins build URL or start time.' };
+    }
+
+    try {
+      const bRes = await rawHttpRequest(`${resolvedBuildUrl}/api/json`, {
         method: 'GET',
         headers: this.buildAuthHeaders(),
         insecureTls: Boolean(this.config.insecureTls),
         timeoutMs: 15_000
       });
+      if (bRes.status < 200 || bRes.status >= 300) {
+        return {
+          state: bRes.status === 404 ? 'NOT_FOUND' : 'UNREACHABLE',
+          jobName,
+          jobUrl,
+          buildNumber: resolvedBuildNumber,
+          buildUrl: `${resolvedBuildUrl}/`,
+          reason: `HTTP ${bRes.status}`
+        };
+      }
+      const bData = JSON.parse(bRes.text);
+      const effectiveBuildNumber = bData.number || resolvedBuildNumber || null;
 
-      if (qRes.status >= 200 && qRes.status < 300) {
-        const qData = JSON.parse(qRes.text);
-        if (qData.cancelled) {
-          throw new Error(`Jenkins queue item for "${jobName}" was cancelled`);
-        }
-        if (qData.executable && qData.executable.number) {
-          buildNumber = qData.executable.number;
-          buildUrl = qData.executable.url
-            ? rewriteToBaseOrigin(qData.executable.url, this.baseUrl).replace(/\/+$/, '')
-            : `${jobUrl}/${buildNumber}`;
-          break;
-        }
-        if (qData.why) {
-          onUpdate({
-            jobName,
-            jobUrl,
-            queueUrl,
-            status: 'QUEUED',
-            message: `Queued: ${qData.why}`
-          });
+      if (!bData.building && bData.result) {
+        const finalStatus = bData.result;
+        const isSuccess = finalStatus === 'SUCCESS' || finalStatus === 'TRIGGERED';
+        const consoleText = isSuccess ? '' : await this.fetchConsoleText(resolvedBuildUrl);
+        const consoleTail = isSuccess
+          ? await this.fetchConsoleTail(resolvedBuildUrl)
+          : consoleText.length > 2400
+            ? `…${consoleText.slice(-2400)}`
+            : consoleText;
+        return {
+          state: 'FINISHED',
+          jobName,
+          jobUrl,
+          buildNumber: effectiveBuildNumber,
+          buildUrl: `${resolvedBuildUrl}/`,
+          result: finalStatus,
+          durationMs: bData.duration || 0,
+          consoleTail,
+          consoleText
+        };
+      }
+
+      return {
+        state: 'BUILDING',
+        jobName,
+        jobUrl,
+        queueUrl: resolvedQueueUrl,
+        buildNumber: effectiveBuildNumber,
+        buildUrl: `${resolvedBuildUrl}/`,
+        status: 'BUILDING',
+        message: `Building ${jobName}${effectiveBuildNumber ? ` #${effectiveBuildNumber}` : ''}...`
+      };
+    } catch (err) {
+      return {
+        state: 'UNREACHABLE',
+        jobName,
+        jobUrl,
+        buildNumber: resolvedBuildNumber,
+        buildUrl: `${resolvedBuildUrl}/`,
+        reason: err?.message || 'Build lookup failed'
+      };
+    }
+  }
+
+  /**
+   * Resumes waiting on a Jenkins build that was already queued or building before restart.
+   */
+  async waitForTrackedBuild({
+    jobName,
+    branch = '',
+    queueUrl = '',
+    buildUrl = '',
+    buildNumber = null,
+    startedAt = null,
+    onUpdate = () => {},
+    signal
+  } = {}) {
+    const inspected = await this.inspectBuildState({
+      jobName,
+      branch,
+      queueUrl,
+      buildUrl,
+      buildNumber,
+      startedAt
+    });
+
+    if (inspected.state === 'FINISHED') {
+      onUpdate({
+        jobName,
+        jobUrl: inspected.jobUrl,
+        buildNumber: inspected.buildNumber,
+        buildUrl: inspected.buildUrl,
+        status: inspected.result,
+        consoleTail: inspected.consoleTail,
+        consoleText: inspected.consoleText,
+        message: `${jobName} #${inspected.buildNumber || '?'}: ${inspected.result}`
+      });
+      return {
+        jobName,
+        jobUrl: inspected.jobUrl,
+        buildNumber: inspected.buildNumber,
+        buildUrl: inspected.buildUrl,
+        result: inspected.result,
+        durationMs: inspected.durationMs || 0,
+        consoleTail: inspected.consoleTail || '',
+        consoleText: inspected.consoleText || ''
+      };
+    }
+
+    if (inspected.state === 'CANCELLED') {
+      throw new Error(`Jenkins queue item for "${jobName}" was cancelled`);
+    }
+
+    if (inspected.state !== 'QUEUED' && inspected.state !== 'BUILDING') {
+      throw new Error(inspected.reason || `Cannot track Jenkins build for "${jobName}"`);
+    }
+
+    return await this.#waitForQueueAndBuild({
+      jobName,
+      jobUrl: inspected.jobUrl,
+      queueUrl: inspected.queueUrl || '',
+      buildNumber: inspected.buildNumber || null,
+      buildUrl: inspected.buildUrl ? inspected.buildUrl.replace(/\/+$/, '') : '',
+      onUpdate,
+      signal
+    });
+  }
+
+  async #waitForQueueAndBuild({
+    jobName,
+    jobUrl,
+    queueUrl = '',
+    buildNumber = null,
+    buildUrl = '',
+    onUpdate = () => {},
+    signal
+  }) {
+    const pollIntervalMs = Number(this.config.pollIntervalMs) || 3000;
+    const timeoutMs = Number(this.config.buildTimeoutMs) || 25 * 60 * 1000;
+    const deadline = Date.now() + timeoutMs;
+
+    if (!buildUrl && queueUrl) {
+      onUpdate({
+        jobName,
+        jobUrl,
+        queueUrl,
+        status: 'QUEUED',
+        message: `Queued in Jenkins (${jobName})...`
+      });
+
+      while (Date.now() < deadline) {
+        await sleep(pollIntervalMs, signal);
+
+        const qRes = await rawHttpRequest(`${queueUrl}/api/json`, {
+          method: 'GET',
+          headers: this.buildAuthHeaders(),
+          insecureTls: Boolean(this.config.insecureTls),
+          timeoutMs: 15_000
+        });
+
+        if (qRes.status >= 200 && qRes.status < 300) {
+          const qData = JSON.parse(qRes.text);
+          if (qData.cancelled) {
+            throw new Error(`Jenkins queue item for "${jobName}" was cancelled`);
+          }
+          if (qData.executable && qData.executable.number) {
+            buildNumber = qData.executable.number;
+            buildUrl = qData.executable.url
+              ? rewriteToBaseOrigin(qData.executable.url, this.baseUrl).replace(/\/+$/, '')
+              : `${jobUrl}/${buildNumber}`;
+            break;
+          }
+          if (qData.why) {
+            onUpdate({
+              jobName,
+              jobUrl,
+              queueUrl,
+              status: 'QUEUED',
+              message: `Queued: ${qData.why}`
+            });
+          }
         }
       }
     }
