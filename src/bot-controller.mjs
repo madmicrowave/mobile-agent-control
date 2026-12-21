@@ -185,6 +185,31 @@ export function shortJenkinsJobLabel(jobPath) {
   return stripped.length > 26 ? stripped.slice(-26) : stripped;
 }
 
+export function formatWorkspaceHashtag(wsOrSlug) {
+  if (!wsOrSlug) return '';
+  const raw =
+    typeof wsOrSlug === 'string'
+      ? wsOrSlug
+      : String(wsOrSlug.slug || wsOrSlug.id || wsOrSlug.label || wsOrSlug.name || '');
+  const tag = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return tag ? `#${tag}` : '';
+}
+
+export function appendWorkspaceHashtag(text, wsOrSlug) {
+  const body = String(text ?? '').replace(/\s+$/, '');
+  const hashtag = formatWorkspaceHashtag(wsOrSlug);
+  if (!hashtag) return body || String(text ?? '');
+  if (!body) return hashtag;
+  if (body === hashtag || body.endsWith(`\n${hashtag}`)) {
+    return body;
+  }
+  return `${body}\n\n${hashtag}`;
+}
+
 export function formatAgentErrorForTelegram(rawMessage) {
   const raw = String(rawMessage ?? '').trim();
   if (!raw) return 'Unknown agent error.';
@@ -825,6 +850,20 @@ export class BotController {
   getWorkspaceLabel(ws) {
     if (!ws) return 'Workspace';
     return String(ws.label || ws.id || 'Workspace').trim();
+  }
+
+  async #sendWorkspaceMessage(ws, opts) {
+    return this.telegram.sendMessage({
+      ...opts,
+      text: appendWorkspaceHashtag(opts?.text, ws)
+    });
+  }
+
+  async #editWorkspaceMessage(ws, opts) {
+    return this.telegram.editMessageText({
+      ...opts,
+      text: appendWorkspaceHashtag(opts?.text, ws)
+    });
   }
 
   getConfiguredHistoryCount(_ws = null) {
@@ -1953,7 +1992,7 @@ export class BotController {
     // ── Custom Branch Text Input (during AWAITING_CUSTOM_BRANCH) ─────────────
     if (st.phase === 'AWAITING_CUSTOM_BRANCH') {
       if (!text) {
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `🌿 Type a valid git branch name for <b>${escapeHtml(wsLabel)}</b>:`,
           replyMarkup: {
@@ -1982,7 +2021,7 @@ export class BotController {
         } catch {}
       }
       if (!text && st.pendingPhotos.length === 0) {
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `➕ Reply with what to fix or modify in <b>${escapeHtml(wsLabel)}</b>:`,
           replyMarkup: {
@@ -2004,7 +2043,7 @@ export class BotController {
       if (!incomingAttachment && !text) {
         if (st.phase === 'RUNNING_AGENT') {
           const { text: agentText, replyToMessageId } = this.#buildRunningAgentNotice(wsLabel, st);
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: agentText,
             replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st),
@@ -2019,7 +2058,7 @@ export class BotController {
           const runningText = this.isRunningLocalCommandState(st)
             ? `⏳ Running ${this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))} for <b>${escapeHtml(wsLabel)}</b>.`
             : `⏳ Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`;
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: runningText
           });
@@ -2137,7 +2176,7 @@ export class BotController {
         if (savedPhoto) {
           if (targetCandidate.photos.length >= MAX_FILES_PER_TURN) {
             await fsp.rm(savedPhoto.path, { force: true }).catch(() => {});
-            await this.telegram.sendMessage({
+            await this.#sendWorkspaceMessage(ws, {
               chatId,
               text:
                 `⚠️ <b>Maximum ${MAX_FILES_PER_TURN} files or photos allowed at once</b> (${targetCandidate.photos.length}/${MAX_FILES_PER_TURN} already attached for <b>${escapeHtml(wsLabel)}</b>).\n\n` +
@@ -2163,7 +2202,7 @@ export class BotController {
             ? `You can attach up to <b>${remaining}</b> more ${remaining === 1 ? 'file or photo' : 'files or photos'}, and send your task message explaining what to do:`
             : `Maximum ${MAX_FILES_PER_TURN} files/photos attached. Now send your task message explaining what to do:`;
 
-        const sentHoldNotice = await this.telegram.sendMessage({
+        const sentHoldNotice = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `${headerLine}\n\n${moreHint}`,
           replyMarkup: savedPhoto
@@ -2250,7 +2289,7 @@ export class BotController {
       let sentCandidatePrompt = null;
       if (st.phase === 'RUNNING_AGENT') {
         const { text: agentText } = this.#buildRunningAgentNotice(wsLabel, st);
-        sentCandidatePrompt = await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: agentText,
           replyMarkup: {
@@ -2281,7 +2320,7 @@ export class BotController {
         }
 
         const waitingCount = Array.isArray(st.messageQueue) ? st.messageQueue.length : 0;
-        sentCandidatePrompt = await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `⚠️ <b>${escapeHtml(wsLabel)}</b> is waiting for your commit choice` +
@@ -2309,7 +2348,7 @@ export class BotController {
         const localPhraseHtml = isLocalCmd
           ? this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))
           : '';
-        sentCandidatePrompt = await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: isLocalCmd
             ? `⏳ Running ${localPhraseHtml} in <b>${escapeHtml(wsLabel)}</b>.\n\n` +
@@ -2326,7 +2365,7 @@ export class BotController {
           replyToMessageId: msg.message_id || undefined
         });
       } else {
-        sentCandidatePrompt = await this.telegram.sendMessage({
+        sentCandidatePrompt = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `⚠️ <b>${escapeHtml(wsLabel)}</b> is currently in step <code>${escapeHtml(st.phase)}</code>.\n\n` +
@@ -2402,7 +2441,7 @@ export class BotController {
           return;
         }
         if (isDocumentUpload || hasExistingDocument) {
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `⚠️ <b>Maximum ${MAX_FILES_PER_TURN} files or photos allowed at once</b> (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN} already attached for <b>${escapeHtml(wsLabel)}</b>).\n\n` +
@@ -2416,7 +2455,7 @@ export class BotController {
           });
           return;
         }
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `⚠️ <b>Maximum ${MAX_FILES_PER_TURN} files allowed at once</b> (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN} already attached for <b>${escapeHtml(wsLabel)}</b>).\n\n` +
@@ -2492,7 +2531,7 @@ export class BotController {
             ? `You can attach up to <b>${remaining}</b> more ${remaining === 1 ? 'file or photo' : 'files or photos'}, and send your task message explaining what to do:`
             : `Maximum ${MAX_FILES_PER_TURN} files/photos attached. Now send your task message explaining what to do:`;
 
-        const sentNotice = await this.telegram.sendMessage({
+        const sentNotice = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `${headerLine}\n\n${moreHint}`,
           replyMarkup: {
@@ -2509,7 +2548,7 @@ export class BotController {
         return;
       }
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `🖼 <b>Photo attached (${st.pendingPhotos.length})</b> <i>(max ${MAX_FILES_PER_TURN})</i> for <b>${escapeHtml(wsLabel)}</b>.\n\n` +
@@ -2793,14 +2832,12 @@ export class BotController {
 
     const card = this.#buildQueuedMessageTelegramCard(ws, st, item);
     if (item.chatId && item.queueMessageId) {
-      await this.telegram
-        .editMessageText({
-          chatId: item.chatId,
-          messageId: item.queueMessageId,
-          text: card.text,
-          replyMarkup: card.replyMarkup
-        })
-        .catch(() => {});
+      await this.#editWorkspaceMessage(ws, {
+        chatId: item.chatId,
+        messageId: item.queueMessageId,
+        text: card.text,
+        replyMarkup: card.replyMarkup
+      }).catch(() => {});
     }
 
     this.log(
@@ -2842,17 +2879,15 @@ export class BotController {
     if (targetChatId && targetQueueMessageId) {
       const deleted = await this.telegram.deleteMessage(targetChatId, targetQueueMessageId).catch(() => false);
       if (!deleted) {
-        await this.telegram
-          .editMessageText({
-            chatId: targetChatId,
-            messageId: targetQueueMessageId,
-            text:
-              `🗑 <b>Removed from queue for ${escapeHtml(wsLabel)}</b>\n` +
-              `<i>"${escapeHtml(preview)}"</i>\n\n` +
-              `This message was removed and will not be executed.`,
-            replyMarkup: { inline_keyboard: [] }
-          })
-          .catch(() => {});
+        await this.#editWorkspaceMessage(ws, {
+          chatId: targetChatId,
+          messageId: targetQueueMessageId,
+          text:
+            `🗑 <b>Removed from queue for ${escapeHtml(wsLabel)}</b>\n` +
+            `<i>"${escapeHtml(preview)}"</i>\n\n` +
+            `This message was removed and will not be executed.`,
+          replyMarkup: { inline_keyboard: [] }
+        }).catch(() => {});
       }
     }
     if (targetChatId && targetUserMessageId) {
@@ -2862,14 +2897,12 @@ export class BotController {
     for (const remaining of st.messageQueue) {
       if (remaining?.chatId && remaining?.queueMessageId) {
         const card = this.#buildQueuedMessageTelegramCard(ws, st, remaining);
-        await this.telegram
-          .editMessageText({
-            chatId: remaining.chatId,
-            messageId: remaining.queueMessageId,
-            text: card.text,
-            replyMarkup: card.replyMarkup
-          })
-          .catch(() => {});
+        await this.#editWorkspaceMessage(ws, {
+          chatId: remaining.chatId,
+          messageId: remaining.queueMessageId,
+          text: card.text,
+          replyMarkup: card.replyMarkup
+        }).catch(() => {});
       }
     }
 
@@ -3024,14 +3057,12 @@ export class BotController {
         this.log('agent', `Added sub-fix prompt from MAC App in workspace "${wsLabel}": ${preview}`, wsLabel);
 
         if (chatId) {
-          await this.telegram
-            .sendMessage({
-              chatId,
-              text:
-                `➕ <b>Fix added in ${escapeHtml(wsLabel)}</b>\n` +
-                `<i>"${escapeHtml(preview)}"</i>`
-            })
-            .catch(() => {});
+          await this.#sendWorkspaceMessage(ws, {
+            chatId,
+            text:
+              `➕ <b>Fix added in ${escapeHtml(wsLabel)}</b>\n` +
+              `<i>"${escapeHtml(preview)}"</i>`
+          }).catch(() => {});
         }
 
         if (st.phase === 'AWAITING_OK_OR_REVERT') {
@@ -3557,13 +3588,11 @@ export class BotController {
 
         if (chatId) {
           const wsLabel = this.getWorkspaceLabel(ws);
-          await this.telegram
-            .sendMessage({
-              chatId,
-              text:
-                `⏳ <b>App restarted</b> — resuming tracking of running ${isProd ? 'Production ' : isAfterRevert ? 'Rollback ' : ''}Jenkins deploy for <b>${escapeHtml(wsLabel)}</b>…`
-            })
-            .catch(() => {});
+          await this.#sendWorkspaceMessage(ws, {
+            chatId,
+            text:
+              `⏳ <b>App restarted</b> — resuming tracking of running ${isProd ? 'Production ' : isAfterRevert ? 'Rollback ' : ''}Jenkins deploy for <b>${escapeHtml(wsLabel)}</b>…`
+          }).catch(() => {});
         }
 
         this.#trackAsync(
@@ -3638,7 +3667,7 @@ export class BotController {
       st.lastError = 'Bot restarted during rollback Jenkins build. Choose whether to re-run Jenkins.';
       await this.configStore.saveState();
       if (chatId) {
-        await this.telegram.sendMessage({ chatId, text: bannerHtml }).catch(() => {});
+        await this.#sendWorkspaceMessage(ws, { chatId, text: bannerHtml }).catch(() => {});
         const revTargets =
           targets.length > 0
             ? targets
@@ -3652,7 +3681,7 @@ export class BotController {
     st.lastError = 'Bot restarted during Jenkins build. Choose whether to re-run Jenkins.';
     await this.configStore.saveState();
     if (chatId) {
-      await this.telegram.sendMessage({ chatId, text: bannerHtml }).catch(() => {});
+      await this.#sendWorkspaceMessage(ws, { chatId, text: bannerHtml }).catch(() => {});
       const stgTargets =
         targets.length > 0
           ? targets
@@ -4126,7 +4155,7 @@ export class BotController {
             batch.files.length === 1 && batch.files[0]?.id
               ? `file:rm:${ws.id}:${batch.files[0].id}`
               : `file:rmbatch:${ws.id}`;
-          const sentBatchNotice = await this.telegram.sendMessage({
+          const sentBatchNotice = await this.#sendWorkspaceMessage(ws, {
             chatId: batch.chatId,
             text:
               `📎 <b>File attached (${st.pendingPhotos.length}/${MAX_FILES_PER_TURN})</b>${namesSnippet} for <b>${escapeHtml(this.getWorkspaceLabel(ws))}</b>.` +
@@ -4146,7 +4175,7 @@ export class BotController {
           return;
         }
 
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId: batch.chatId,
           text:
             `🖼 <b>Photo attached (${st.pendingPhotos.length})</b> <i>(max ${MAX_FILES_PER_TURN})</i> for <b>${escapeHtml(this.getWorkspaceLabel(ws))}</b>.` +
@@ -4166,7 +4195,7 @@ export class BotController {
       }
 
       if (extraNotice) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId: batch.chatId,
           text: escapeHtml(extraNotice)
         });
@@ -4189,11 +4218,12 @@ export class BotController {
     stopSt.autoContinueDisabledForTurn = false;
 
     const rt = this.runtime.get(wsId);
+    const stopWsTarget = stopWs || { id: wsId };
     if (rt?.abortAgent) {
       rt.isUserAborted = true;
       rt.abortAgent();
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(stopWsTarget, {
         chatId,
         text:
           `🛑 Stopping Antigravity agent in <b>${escapeHtml(stopLabel)}</b>...` +
@@ -4221,7 +4251,7 @@ export class BotController {
         stopSt.messages.pop();
       }
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(stopWsTarget, {
         chatId,
         text:
           `🛑 <b>Agent stopped in ${escapeHtml(stopLabel)}.</b>\n\n` +
@@ -4296,7 +4326,7 @@ export class BotController {
     await this.configStore.saveState();
 
     if (!failedReq) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `⚠️ No previous failed message found to retry in <b>${escapeHtml(wsLabel)}</b>.`
       });
@@ -4314,7 +4344,7 @@ export class BotController {
     const promptText = typeof failedReq.text === 'string' ? failedReq.text : '';
 
     if (!promptText && validPhotos.length === 0) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `⚠️ No previous failed message found to retry in <b>${escapeHtml(wsLabel)}</b>.`
       });
@@ -4367,7 +4397,7 @@ export class BotController {
         ? `[${validPhotos.length} file(s)]`
         : '(Retry)';
 
-    const sentQueueMsg = await this.telegram.sendMessage({
+    const sentQueueMsg = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `📥 <b>Retry queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
@@ -4802,7 +4832,7 @@ export class BotController {
           }
         }
         await this.telegram.clearInlineButtons(chatId, messageId);
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(this.getWorkspace(wsId) || { id: wsId }, {
           chatId,
           text: '🗑 Cleared attached file(s)/photo(s).'
         });
@@ -4835,20 +4865,18 @@ export class BotController {
         const removedLabel = removed?.originalName || removed?.fileName || 'file';
         const remainingCount = st.pendingPhotos.length;
         if (chatId && messageId) {
-          await this.telegram
-            .editMessageText({
-              chatId,
-              messageId,
-              text:
-                `🗑 Removed attached file <code>${escapeHtml(removedLabel)}</code>` +
-                (remainingCount > 0
-                  ? ` (${remainingCount}/${MAX_FILES_PER_TURN} still attached).`
-                  : '.'),
-              replyMarkup: { inline_keyboard: [] }
-            })
-            .catch(async () => {
-              await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
-            });
+          await this.#editWorkspaceMessage(this.getWorkspace(wsId) || { id: wsId }, {
+            chatId,
+            messageId,
+            text:
+              `🗑 Removed attached file <code>${escapeHtml(removedLabel)}</code>` +
+              (remainingCount > 0
+                ? ` (${remainingCount}/${MAX_FILES_PER_TURN} still attached).`
+                : '.'),
+            replyMarkup: { inline_keyboard: [] }
+          }).catch(async () => {
+            await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          });
         }
         return;
       }
@@ -4867,16 +4895,14 @@ export class BotController {
           }
         }
         if (chatId && messageId) {
-          await this.telegram
-            .editMessageText({
-              chatId,
-              messageId,
-              text: '🗑 Removed attached file(s).',
-              replyMarkup: { inline_keyboard: [] }
-            })
-            .catch(async () => {
-              await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
-            });
+          await this.#editWorkspaceMessage(this.getWorkspace(wsId) || { id: wsId }, {
+            chatId,
+            messageId,
+            text: '🗑 Removed attached file(s).',
+            replyMarkup: { inline_keyboard: [] }
+          }).catch(async () => {
+            await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          });
         }
         return;
       }
@@ -4910,20 +4936,18 @@ export class BotController {
         const removedLabel = removed?.originalName || removed?.fileName || 'file';
         const remainingCount = candidate.photos.length;
         if (chatId && messageId) {
-          await this.telegram
-            .editMessageText({
-              chatId,
-              messageId,
-              text:
-                `🗑 Removed attached file <code>${escapeHtml(removedLabel)}</code>` +
-                (remainingCount > 0
-                  ? ` (${remainingCount}/${MAX_FILES_PER_TURN} still attached).`
-                  : '.'),
-              replyMarkup: { inline_keyboard: [] }
-            })
-            .catch(async () => {
-              await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
-            });
+          await this.#editWorkspaceMessage(this.getWorkspace(wsId) || { id: wsId }, {
+            chatId,
+            messageId,
+            text:
+              `🗑 Removed attached file <code>${escapeHtml(removedLabel)}</code>` +
+              (remainingCount > 0
+                ? ` (${remainingCount}/${MAX_FILES_PER_TURN} still attached).`
+                : '.'),
+            replyMarkup: { inline_keyboard: [] }
+          }).catch(async () => {
+            await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
+          });
         }
         return;
       }
@@ -4945,7 +4969,7 @@ export class BotController {
           if (chatId && messageId) {
             await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
           }
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `⚠️ Message expired or was already queued in <b>${escapeHtml(wsLabel)}</b>.`
           });
@@ -5064,7 +5088,7 @@ export class BotController {
         }
 
         if (isAgentActive) {
-          await this.telegram.editMessageText({
+          await this.#editWorkspaceMessage(ws, {
             chatId,
             messageId,
             text:
@@ -5080,7 +5104,7 @@ export class BotController {
         }
 
         const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
-        await this.telegram.editMessageText({
+        await this.#editWorkspaceMessage(ws, {
           chatId,
           messageId,
           text:
@@ -5111,7 +5135,7 @@ export class BotController {
           if (chatId && messageId) {
             await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
           }
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `⚠️ Message expired or already processed.`
           });
@@ -5167,7 +5191,7 @@ export class BotController {
           if (chatId && messageId) {
             await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
           }
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `⚠️ Queued message not found or already executed.`
           });
@@ -5226,7 +5250,7 @@ export class BotController {
           if (chatId && messageId) {
             await this.telegram.clearInlineButtons(chatId, messageId).catch(() => {});
           }
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `⚠️ Cannot remove from queue: message processing has already started or it is no longer queued in <b>${escapeHtml(wsLabel)}</b>.`
           });
@@ -5246,7 +5270,7 @@ export class BotController {
         const targetChatId = chatId || removedItem.chatId;
         const targetMessageId = messageId || removedItem.queueMessageId;
         if (targetChatId && targetMessageId) {
-          await this.telegram.editMessageText({
+          await this.#editWorkspaceMessage(ws, {
             chatId: targetChatId,
             messageId: targetMessageId,
             text:
@@ -7201,7 +7225,7 @@ export class BotController {
     st.pendingPhotos = [];
 
     if (!promptText && attachedPhotos.length === 0) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: '✏️ Type a message or attach a photo/file first.'
       });
@@ -7348,30 +7372,26 @@ export class BotController {
 
     let statusMsg = null;
     if (existingStatusMessageId) {
-      const edited = await this.telegram
-        .editMessageText({
-          chatId,
-          messageId: existingStatusMessageId,
-          text: statusText,
-          replyMarkup: statusMarkup
-        })
-        .catch(() => null);
+      const edited = await this.#editWorkspaceMessage(ws, {
+        chatId,
+        messageId: existingStatusMessageId,
+        text: statusText,
+        replyMarkup: statusMarkup
+      }).catch(() => null);
       if (edited) {
         statusMsg = { message_id: existingStatusMessageId };
       }
     }
     if (!statusMsg) {
-      statusMsg = await this.telegram
-        .sendMessage({
-          chatId,
-          text: statusText,
-          replyMarkup: statusMarkup,
-          replyToMessageId: replyToMessageId || undefined
-        })
-        .catch((err) => {
-          this.log('telegram', `Warning sending turn status card: ${err.message || err}`, wsLabel);
-          return null;
-        });
+      statusMsg = await this.#sendWorkspaceMessage(ws, {
+        chatId,
+        text: statusText,
+        replyMarkup: statusMarkup,
+        replyToMessageId: replyToMessageId || undefined
+      }).catch((err) => {
+        this.log('telegram', `Warning sending turn status card: ${err.message || err}`, wsLabel);
+        return null;
+      });
     }
 
     if (st.activeTurn && statusMsg?.message_id) {
@@ -7389,7 +7409,7 @@ export class BotController {
           st.phase = isAddFix ? 'AWAITING_COMMIT_CHOICE' : 'IDLE';
           st.lastError = err.message || String(err);
           await this.configStore.saveState();
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `❌ Unexpected error in <b>${escapeHtml(wsLabel)}</b>: ${escapeHtml(st.lastError)}`
           });
@@ -7612,19 +7632,17 @@ export class BotController {
             const queueSnippet = qTag
               ? `📥 <b>Queued Request (${qTag})</b>\n<i>"${escapeHtml(qInfo.promptText)}"</i>${anchorSnippet}\n\n`
               : '';
-            this.telegram
-              .editMessageText({
-                chatId,
-                messageId: statusMessageId,
-                text:
-                  noticeHeader +
-                  `🤖 Antigravity working…\n\n` +
-                  `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-                  queueSnippet +
-                  `⚙️ <code>${escapeHtml(stepLabel)}</code>`,
-                replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st)
-              })
-              .catch(() => {});
+            this.#editWorkspaceMessage(ws, {
+              chatId,
+              messageId: statusMessageId,
+              text:
+                noticeHeader +
+                `🤖 Antigravity working…\n\n` +
+                `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+                queueSnippet +
+                `⚙️ <code>${escapeHtml(stepLabel)}</code>`,
+              replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st)
+            }).catch(() => {});
           }
         }
       });
@@ -7698,7 +7716,7 @@ export class BotController {
         await this.telegram.clearInlineButtons(chatId, statusMessageId);
       }
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `🤖 <b>${escapeHtml(wsLabel)} — Agent Response</b>\n\n${markdownToTelegramHtml(replyText)}`
       });
@@ -7725,7 +7743,7 @@ export class BotController {
         });
         if (st.messages.length > 80) st.messages = st.messages.slice(-80);
 
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `🤖 <b>${escapeHtml(wsLabel)} — Agent Response</b>\n\n${markdownToTelegramHtml(replyText)}`
         });
@@ -7780,7 +7798,7 @@ export class BotController {
           await this.clearWorkspacePromptButtons(ws.id, chatId, statusMessageId);
           await this.configStore.saveState();
 
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `🛑 <b>Agent stopped in ${escapeHtml(wsLabel)}.</b>\n\n` +
@@ -7844,7 +7862,7 @@ export class BotController {
               };
           await this.configStore.saveState();
 
-          const sentWarn = await this.telegram.sendMessage({
+          const sentWarn = await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `⚠️ <b>Agent failed in ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -7874,7 +7892,7 @@ export class BotController {
           };
           await this.configStore.saveState();
 
-          const sentFixErr = await this.telegram.sendMessage({
+          const sentFixErr = await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `❌ <b>Agent failed while fixing Jenkins build in ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -7934,7 +7952,7 @@ export class BotController {
           const remainingQueueCount = st.messageQueue?.length || 0;
           await this.configStore.saveState();
 
-          const sentFailed = await this.telegram.sendMessage({
+          const sentFailed = await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `❌ <b>Agent failed in ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -7968,7 +7986,7 @@ export class BotController {
           st.pendingDeltas = effectiveDeltas;
           await this.configStore.saveState();
 
-          const sentAddFixErr = await this.telegram.sendMessage({
+          const sentAddFixErr = await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `❌ <b>Agent failed while applying fix in ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -8022,7 +8040,7 @@ export class BotController {
         st.lastError = originalErrorLog || 'Jenkins build failed';
         await this.configStore.saveState();
 
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `ℹ️ <b>No code changes were made by the agent to fix the Jenkins build error.</b>`
         });
@@ -8060,7 +8078,7 @@ export class BotController {
           Boolean(r.stagingCommand && String(r.stagingCommand).trim())
         );
 
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)} for this message.</b>\n\nProceeding to Jenkins deploy for previous message(s)…`
         });
@@ -8114,7 +8132,7 @@ export class BotController {
       st.pendingDeltas = [];
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)}.</b>\n\nReady for your next message.`,
         replyMarkup: MAIN_REPLY_KEYBOARD
@@ -8163,7 +8181,7 @@ export class BotController {
         st.lastError = gitErr.message;
         st.phase = 'AWAITING_COMMIT_CHOICE';
         await this.configStore.saveState();
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `❌ <b>Git commit/push failed during fix</b>\n<code>${escapeHtml(gitErr.message)}</code>`
         });
@@ -8182,7 +8200,7 @@ export class BotController {
         ? `✅ <b>Auto-committed &amp; pushed fix for Jenkins build failure</b>\n\n`
         : `✅ <b>Auto-committed fix locally for Jenkins build failure (no origin)</b>\n\n`;
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           title +
@@ -8285,7 +8303,7 @@ export class BotController {
   async sendCommitPrompt(chatId, ws, deltas) {
     const wsBranch = String(ws?.branch || '').trim();
     const defaultBranches = [...new Set(deltas.map((d) => wsBranch || d.branch || 'master'))].join(', ');
-    const sent = await this.telegram.sendMessage({
+    const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text: this.formatChangedFilesSummary(ws, deltas),
       replyMarkup: {
@@ -8366,7 +8384,7 @@ export class BotController {
 
       const matchedTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `🗑 Discarded uncommitted changes in <b>${escapeHtml(wsLabel)}</b> (did not commit).\n\n` +
@@ -8394,7 +8412,7 @@ export class BotController {
       return;
     }
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `🗑 Discarded uncommitted changes in <b>${escapeHtml(wsLabel)}</b> (did not commit).\n\n` +
@@ -8418,7 +8436,7 @@ export class BotController {
     st.phase = 'AWAITING_FIX_PROMPT';
     await this.configStore.saveState();
 
-    const sent = await this.telegram.sendMessage({
+    const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `➕ <b>Add Fix in ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -8460,7 +8478,7 @@ export class BotController {
     st.phase = 'AWAITING_CUSTOM_BRANCH';
     await this.configStore.saveState();
 
-    const sent = await this.telegram.sendMessage({
+    const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `🌿 <b>Custom Branch for ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -8478,7 +8496,7 @@ export class BotController {
     const branchName = String(branchInput || '').trim();
     const isValid = await validateGitBranchName(branchName);
     if (!isValid) {
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `❌ Invalid git branch name: <code>${escapeHtml(branchName)}</code>. Please reply with a valid branch name (no spaces or <code>..</code>):`,
         replyMarkup: {
@@ -8579,7 +8597,7 @@ export class BotController {
       if (commits.length > 0) {
         st.phase = 'AWAITING_JENKINS_CHOICE';
         await this.configStore.saveState();
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `⚠️ <b>Local commit created, but git push failed</b>\n` +
@@ -8601,7 +8619,7 @@ export class BotController {
 
       st.phase = 'AWAITING_COMMIT_CHOICE';
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `❌ <b>Git commit failed</b>\n<code>${escapeHtml(gitErr.message)}</code>`
       });
@@ -8625,7 +8643,7 @@ export class BotController {
       ? `${titlePrefix}Committed &amp; pushed${explicitCustomBranch ? ` to custom branch "${escapeHtml(explicitCustomBranch)}"` : ''}</b>\n\n`
       : `${titlePrefix}Committed locally${explicitCustomBranch ? ` to branch "${escapeHtml(explicitCustomBranch)}"` : ''} (no origin)</b>\n\n`;
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         title +
@@ -8687,7 +8705,7 @@ export class BotController {
       const localPhrase = isLocalCmd
         ? this.formatLocalRepoCommandPhrase(this.getRunningLocalCommandRepoNames(st, ws))
         : '';
-      const sentPendingJnk = await this.telegram.sendMessage({
+      const sentPendingJnk = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: isLocalCmd
           ? `⏳ <b>Previous ${escapeHtml(localPhrase)} is still running in background.</b>\n\nYour new commits are ready. You can run when ready:`
@@ -8747,7 +8765,7 @@ export class BotController {
       st.lastError = null;
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `✅ Pushed pending commit(s) to <code>origin</code>.`
       });
@@ -8767,7 +8785,7 @@ export class BotController {
         await this.sendIsItOkayPrompt(chatId, ws);
       }
     } catch (err) {
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `❌ <b>Git push still failed</b>\n<code>${escapeHtml(err.message)}</code>`,
         replyMarkup: {
@@ -8811,7 +8829,7 @@ export class BotController {
     await this.configStore.saveState();
 
     const cleanSummary = String(summaryHtml || '').trim();
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text: cleanSummary
         ? `${cleanSummary}\n\n✅ <b>Auto-approved &amp; completed in ${escapeHtml(wsLabel)}.</b> Ready for your next message!`
@@ -8949,7 +8967,7 @@ export class BotController {
       return null;
     }
 
-    const sent = await this.telegram.sendMessage({
+    const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text: bodyText,
       replyMarkup: { inline_keyboard: keyboard }
@@ -8993,7 +9011,7 @@ export class BotController {
         st.lastError = null;
         await this.configStore.saveState();
 
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `⏭ Skipped Jenkins after revert.\n\n` +
@@ -9030,7 +9048,7 @@ export class BotController {
       st.phase = 'AWAITING_OK_OR_REVERT';
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `⏭ Skipped Jenkins deploy for <b>${escapeHtml(wsLabel)}</b>.`
       });
@@ -9083,7 +9101,7 @@ export class BotController {
         const cmdNames = stagingCmdRepos
           .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
           .join(', ');
-        const progressMsg = await this.telegram.sendMessage({
+        const progressMsg = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
@@ -9110,7 +9128,7 @@ export class BotController {
             }
             st.lastError = err.message;
             await this.configStore.saveState();
-            await this.telegram.sendMessage({
+            await this.#sendWorkspaceMessage(ws, {
               chatId,
               text: `❌ Error running ${escapeHtml(localPhrase)}: ${escapeHtml(err.message)}`
             });
@@ -9175,7 +9193,7 @@ export class BotController {
     const preCmdLines = preJenkinsCmdRepos
       .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
       .join('\n');
-    const progressMsg = await this.telegram.sendMessage({
+    const progressMsg = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         preJenkinsCmdRepos.length > 0
@@ -9206,7 +9224,7 @@ export class BotController {
         }
         st.lastError = err.message;
         await this.configStore.saveState();
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `❌ Jenkins unexpected error: ${escapeHtml(err.message)}`
         });
@@ -9284,16 +9302,14 @@ export class BotController {
         const cmdLines = stagingCmdRepos
           .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
           .join('\n');
-        await this.telegram
-          .editMessageText({
-            chatId,
-            messageId: progressMsgId,
-            text:
-              `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
-              `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-              `<code>${escapeHtml(cmdLines)}</code>`
-          })
-          .catch(() => {});
+        await this.#editWorkspaceMessage(ws, {
+          chatId,
+          messageId: progressMsgId,
+          text:
+            `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
+            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+            `<code>${escapeHtml(cmdLines)}</code>`
+        }).catch(() => {});
       }
     }
 
@@ -9322,7 +9338,7 @@ export class BotController {
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -9337,7 +9353,7 @@ export class BotController {
       await this.configStore.saveState();
       const prefix = isAfterRevert ? 'rjnk' : 'jnk';
 
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -9384,16 +9400,14 @@ export class BotController {
         executedCmds.length > 0
           ? `⚙️ CLI Commands (${executedCmds.length}): ✅\n\n`
           : '';
-      this.telegram
-        .editMessageText({
-          chatId,
-          messageId: progressMsgId,
-          text:
-            `🚀 <b>Jenkins running…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `${cmdDoneBlock}<code>${escapeHtml(statusLines.join('\n'))}</code>`
-        })
-        .catch(() => {});
+      this.#editWorkspaceMessage(ws, {
+        chatId,
+        messageId: progressMsgId,
+        text:
+          `🚀 <b>Jenkins running…</b>\n\n` +
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `${cmdDoneBlock}<code>${escapeHtml(statusLines.join('\n'))}</code>`
+      }).catch(() => {});
     };
     if (executedCmds.length > 0) {
       updateProgressMessage(true);
@@ -9521,7 +9535,7 @@ export class BotController {
 
       if (isParallelAgentActive) {
         if (chatId) {
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `❌ <b>Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
@@ -9537,7 +9551,7 @@ export class BotController {
         await this.configStore.saveState();
 
         if (chatId) {
-          const sent = await this.telegram.sendMessage({
+          const sent = await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               (recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n` : '') +
@@ -9564,7 +9578,7 @@ export class BotController {
 
       if (chatId) {
         if (recoveryNoticeHtml) {
-          await this.telegram.sendMessage({ chatId, text: recoveryNoticeHtml }).catch(() => {});
+          await this.#sendWorkspaceMessage(ws, { chatId, text: recoveryNoticeHtml }).catch(() => {});
         }
         await this.sendJenkinsFailurePrompt(chatId, ws, failedBuild);
       }
@@ -9615,7 +9629,7 @@ export class BotController {
       await this.configStore.saveState();
 
       if (chatId) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             (recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n` : '') +
@@ -9662,7 +9676,7 @@ export class BotController {
       const liveLinkLine = liveLinkBlock ? `\n\n${liveLinkBlock}` : '';
 
       if (chatId) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(parallelLiveWs, {
           chatId,
           text:
             `${deployHeading}\n\n${buildSummary}${liveLinkLine}\n\n` +
@@ -9714,7 +9728,7 @@ export class BotController {
       await this.configStore.saveState();
 
       if (chatId) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(liveWs, {
           chatId,
           text: `${headingBlock}\n\n${buildSummary}${liveLinkLine}${skipProdNote}`
         });
@@ -9733,7 +9747,7 @@ export class BotController {
 
     if (this.#isEffectiveAutoApproveEnabled(liveWs, st)) {
       if (hasProd && !skipProdForBranch) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(liveWs, {
           chatId,
           text: `${headingBlock}\n\n${buildSummary}${liveLinkLine}`
         });
@@ -9787,7 +9801,7 @@ export class BotController {
       const isParallelAgentActive = this.#isParallelTurnActive(ws.id, st);
 
       if (isParallelAgentActive) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -9801,7 +9815,7 @@ export class BotController {
       st.phase = isAfterRevert ? 'AWAITING_REVERT_JENKINS_CHOICE' : 'AWAITING_OK_OR_REVERT';
       await this.configStore.saveState();
 
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `❌ <b>CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -9855,7 +9869,7 @@ export class BotController {
       }
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `✅ <b>Rollback ${escapeHtml(localPhrase)} finished!</b>\n\n${cmdSummary}\n\n` +
@@ -9894,7 +9908,7 @@ export class BotController {
         st.deployingTurn = null;
       }
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(liveWs, {
         chatId,
         text:
           `${doneHeading}\n\n${cmdSummary}${liveLinkLine}\n\n` +
@@ -9930,7 +9944,7 @@ export class BotController {
       st.phase = 'IDLE';
       await this.configStore.saveState();
 
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(liveWs, {
         chatId,
         text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}${skipProdNote}`
       });
@@ -9944,7 +9958,7 @@ export class BotController {
 
     if (this.#isEffectiveAutoApproveEnabled(liveWs, st)) {
       if (hasProd && !skipProdForBranch) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(liveWs, {
           chatId,
           text: `${doneHeading}\n\n${cmdSummary}${liveLinkLine}`
         });
@@ -9970,7 +9984,7 @@ export class BotController {
       ? `<code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result || 'FAILURE')})`
       : 'Build failed';
 
-    const sent = await this.telegram.sendMessage({
+    const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `❌ <b>Jenkins Build Failed</b> ${jobTitle}\n\n` +
@@ -10045,7 +10059,7 @@ export class BotController {
           { text: '↩️ Revert', callback_data: `ok:rev:${ws.id}` }
         ]);
 
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: sections.join('\n\n'),
           replyMarkup: {
@@ -10067,7 +10081,7 @@ export class BotController {
     const promptText = [cleanPrefix, skipProdNotice, '<b>Is it okay?</b>']
       .filter(Boolean)
       .join('\n\n');
-    const sent = await this.telegram.sendMessage({
+    const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text: promptText,
       replyMarkup: {
@@ -10119,7 +10133,7 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `✅ Confirmed changes in <b>${escapeHtml(wsLabel)}</b>${hasProd ? ' (skipped production deploy)' : ''}.\n\n` +
@@ -10188,7 +10202,7 @@ export class BotController {
       await this.configStore.saveState();
 
       const cmdNames = prodCmdRepos.map((r) => `${r.name}: ${r.prodCommand.trim()}`).join(', ');
-      const progressMsg = await this.telegram.sendMessage({
+      const progressMsg = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
@@ -10208,7 +10222,7 @@ export class BotController {
           }
           st.lastError = err.message;
           await this.configStore.saveState();
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `❌ Error running ${escapeHtml(localPhrase)}: ${escapeHtml(err.message)}`
           });
@@ -10248,7 +10262,7 @@ export class BotController {
         ? this.formatLocalRepoCommandPhrase(prodCmdRepos.map((r) => r.name))
         : '';
     const preProdLines = prodCmdRepos.map((r) => `${r.name}: ${r.prodCommand.trim()}`).join('\n');
-    const progressMsg = await this.telegram.sendMessage({
+    const progressMsg = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         prodCmdRepos.length > 0
@@ -10278,7 +10292,7 @@ export class BotController {
         }
         st.lastError = err.message;
         await this.configStore.saveState();
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `❌ Production Jenkins unexpected error: ${escapeHtml(err.message)}`
         });
@@ -10311,16 +10325,14 @@ export class BotController {
         const cmdLines = prodCmdRepos
           .map((r) => `${r.name}: ${r.prodCommand.trim()}`)
           .join('\n');
-        await this.telegram
-          .editMessageText({
-            chatId,
-            messageId: progressMsgId,
-            text:
-              `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
-              `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-              `<code>${escapeHtml(cmdLines)}</code>`
-          })
-          .catch(() => {});
+        await this.#editWorkspaceMessage(ws, {
+          chatId,
+          messageId: progressMsgId,
+          text:
+            `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
+            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+            `<code>${escapeHtml(cmdLines)}</code>`
+        }).catch(() => {});
       }
     }
 
@@ -10348,7 +10360,7 @@ export class BotController {
 
       if (isParallelAgentActive) {
         await this.configStore.saveState();
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -10362,7 +10374,7 @@ export class BotController {
       st.phase = 'AWAITING_OK_OR_REVERT';
       await this.configStore.saveState();
 
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -10411,16 +10423,14 @@ export class BotController {
         executedCmds.length > 0
           ? `⚙️ CLI Commands (${executedCmds.length}): ✅\n\n`
           : '';
-      this.telegram
-        .editMessageText({
-          chatId,
-          messageId: progressMsgId,
-          text:
-            `🚀 <b>Production Jenkins running…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `${cmdDoneBlock}<code>${escapeHtml(statusLines.join('\n'))}</code>`
-        })
-        .catch(() => {});
+      this.#editWorkspaceMessage(ws, {
+        chatId,
+        messageId: progressMsgId,
+        text:
+          `🚀 <b>Production Jenkins running…</b>\n\n` +
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `${cmdDoneBlock}<code>${escapeHtml(statusLines.join('\n'))}</code>`
+      }).catch(() => {});
     };
     if (executedCmds.length > 0) {
       updateProgressMessage(true);
@@ -10503,7 +10513,7 @@ export class BotController {
 
       if (isParallelAgentActive) {
         if (chatId) {
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `❌ <b>Production Jenkins Build Failed</b> <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result)})\n\n` +
@@ -10518,7 +10528,7 @@ export class BotController {
       await this.configStore.saveState();
 
       if (chatId) {
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             (recoveryNoticeHtml ? `${recoveryNoticeHtml}\n\n` : '') +
@@ -10580,7 +10590,7 @@ export class BotController {
     if (isParallelAgentActive) {
       await this.configStore.saveState();
       if (chatId) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(liveWs, {
           chatId,
           text:
             `✅ <b>Production Jenkins Deploy Succeeded!</b>\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
@@ -10616,7 +10626,7 @@ export class BotController {
       const heading = recoveryNoticeHtml
         ? `${recoveryNoticeHtml}\n\n✅ <b>Production Jenkins Deploy Succeeded!</b>`
         : '✅ <b>Production Jenkins Deploy Succeeded!</b>';
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(liveWs, {
         chatId,
         text:
           `${heading}\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
@@ -10663,7 +10673,7 @@ export class BotController {
       await this.configStore.saveState();
 
       if (isParallelAgentActive) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text:
             `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -10674,7 +10684,7 @@ export class BotController {
         return;
       }
 
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text:
           `❌ <b>Production CLI command failed</b> (<code>${escapeHtml(failedCmd.repoName)}</code>)\n` +
@@ -10725,7 +10735,7 @@ export class BotController {
 
     if (isParallelAgentActive) {
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(liveWs, {
         chatId,
         text:
           `✅ <b>Production ${escapeHtml(localPhrase)} finished!</b>\n\n${cmdSummary}${prodLiveLinkLine}\n\n` +
@@ -10755,7 +10765,7 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(liveWs, {
       chatId,
       text:
         `✅ <b>Production ${escapeHtml(localPhrase)} finished!</b>\n\n` +
@@ -10782,7 +10792,7 @@ export class BotController {
       st.phase = 'IDLE';
       st.activeTurn = null;
       await this.configStore.saveState();
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: 'ℹ️ No commits found to revert.'
       });
@@ -10800,7 +10810,7 @@ export class BotController {
       );
 
       // Output revert action explicitly via message text!
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `↩️ <b>Reverted last commit(s) as bad</b>\n\n${revLines.join('\n')}`
       });
@@ -10823,7 +10833,7 @@ export class BotController {
         st.baselineSnapshots = null;
         await this.configStore.saveState();
 
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `✅ Revert complete (no Jenkins job mapped).\n\nReady for your next message in <b>${escapeHtml(wsLabel)}</b>!`,
           replyMarkup: MAIN_REPLY_KEYBOARD
@@ -10842,7 +10852,7 @@ export class BotController {
     } catch (revErr) {
       st.lastError = revErr.message;
       await this.configStore.saveState();
-      const sent = await this.telegram.sendMessage({
+      const sent = await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `❌ <b>Git revert error</b>\n<code>${escapeHtml(revErr.message)}</code>`,
         replyMarkup: {
@@ -10920,7 +10930,7 @@ export class BotController {
     }
     await this.configStore.saveState();
 
-    const statusMsg = await this.telegram.sendMessage({
+    const statusMsg = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `🔧 <b>Fixing Jenkins build error with AI…</b>\n\n` +
@@ -10943,7 +10953,7 @@ export class BotController {
         st.phase = 'AWAITING_OK_OR_REVERT';
         st.lastError = err.message;
         await this.configStore.saveState();
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `❌ Error fixing Jenkins error with agent: ${escapeHtml(err.message)}`
         });
@@ -10977,7 +10987,7 @@ export class BotController {
           const baseNotice = '⏳ Antigravity agent is currently running...';
           messageText = `${bannerBeforeResume}\n\n${baseNotice}\n\nResuming pending step:${promptSnippet}`;
         }
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: messageText,
           replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st),
@@ -10990,12 +11000,12 @@ export class BotController {
       }
       case 'AWAITING_COMMIT_CHOICE':
         if (bannerHtml) {
-          await this.telegram.sendMessage({ chatId, text: bannerHtml });
+          await this.#sendWorkspaceMessage(ws, { chatId, text: bannerHtml });
         }
         await this.sendCommitPrompt(chatId, ws, st.pendingDeltas || []);
         break;
       case 'AWAITING_CUSTOM_BRANCH': {
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `${prefix}🌿 Reply with the custom branch name for <b>${escapeHtml(wsLabel)}</b>:`,
           replyMarkup: {
@@ -11008,7 +11018,7 @@ export class BotController {
         break;
       }
       case 'AWAITING_FIX_PROMPT': {
-        const sent = await this.telegram.sendMessage({
+        const sent = await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `${prefix}➕ Reply with what to fix or modify in <b>${escapeHtml(wsLabel)}</b>:`,
           replyMarkup: {
@@ -11022,7 +11032,7 @@ export class BotController {
       }
       case 'AWAITING_JENKINS_CHOICE': {
         if (bannerHtml) {
-          await this.telegram.sendMessage({ chatId, text: bannerHtml });
+          await this.#sendWorkspaceMessage(ws, { chatId, text: bannerHtml });
         }
         const targets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: false });
         await this.sendRunJenkinsPrompt(chatId, ws, targets, { isAfterRevert: false });
@@ -11034,7 +11044,7 @@ export class BotController {
         const text = isLocalCmd
           ? `${prefix}⏳ Running ${this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))} for <b>${escapeHtml(wsLabel)}</b>.`
           : `${prefix}⏳ Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`;
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text
         });
@@ -11045,7 +11055,7 @@ export class BotController {
         const text = isLocalCmd
           ? `${prefix}⏳ Running ${this.formatLocalRepoCommandPhraseHtml(this.getRunningLocalCommandRepoNames(st, ws))} for <b>${escapeHtml(wsLabel)}</b>.`
           : `${prefix}⏳ Production Jenkins deployment is currently running for <b>${escapeHtml(wsLabel)}</b>.`;
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text
         });
@@ -11056,7 +11066,7 @@ export class BotController {
           const fc = st.activeTurn.lastFailedCliCommand;
           const fullErrorOutput = String(fc.output || st.lastError || 'Command failed.').trim();
           const isProdFail = fc.env === 'prod';
-          const sent = await this.telegram.sendMessage({
+          const sent = await this.#sendWorkspaceMessage(ws, {
             chatId,
             text:
               `${prefix}❌ <b>${isProdFail ? 'Production CLI' : 'CLI'} command failed</b>${fc.repoName ? ` (<code>${escapeHtml(fc.repoName)}</code>)` : ''}\n` +
@@ -11096,7 +11106,7 @@ export class BotController {
         break;
       case 'AWAITING_REVERT_JENKINS_CHOICE': {
         if (bannerHtml) {
-          await this.telegram.sendMessage({ chatId, text: bannerHtml });
+          await this.#sendWorkspaceMessage(ws, { chatId, text: bannerHtml });
         }
         const revTargets = this.resolveMatchedJenkinsTargets(ws, st, { isAfterRevert: true });
         await this.sendRunJenkinsPrompt(chatId, ws, revTargets, { isAfterRevert: true });

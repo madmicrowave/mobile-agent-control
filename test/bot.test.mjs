@@ -73,7 +73,9 @@ import {
   REPLY_BTN_SWITCH_IDE,
   REPLY_BTN_SWITCH_WORKSPACE,
   formatResetDuration,
-  formatAgentErrorForTelegram
+  formatAgentErrorForTelegram,
+  formatWorkspaceHashtag,
+  appendWorkspaceHashtag
 } from '../src/bot-controller.mjs';
 import { PassThrough } from 'node:stream';
 import {
@@ -7502,6 +7504,160 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       }
     } finally {
       await fsp.rm(tmpRecRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('appends #workspace_slug hashtag after a line break at the end of working, Jenkins, queued, and commit messages', async () => {
+    assert.equal(formatWorkspaceHashtag({ id: 'moniqs-ch' }), '#moniqs_ch');
+    assert.equal(formatWorkspaceHashtag({ id: 'mac-os' }), '#mac_os');
+    assert.equal(formatWorkspaceHashtag({ id: 'payments' }), '#payments');
+    assert.equal(
+      appendWorkspaceHashtag('Hello world', { id: 'moniqs-ch' }),
+      'Hello world\n\n#moniqs_ch'
+    );
+    assert.equal(
+      appendWorkspaceHashtag('Hello world\n\n#moniqs_ch', { id: 'moniqs-ch' }),
+      'Hello world\n\n#moniqs_ch'
+    );
+
+    const paymentsWs = configStore.config.workspaces.find((w) => w.id === 'payments');
+    assert.ok(paymentsWs);
+    const prevId = paymentsWs.id;
+    paymentsWs.id = 'moniqs-ch';
+    const prevState = configStore.state.workspaces['payments'];
+    if (prevState) {
+      configStore.state.workspaces['moniqs-ch'] = prevState;
+    }
+    const userSess = configStore.getUserSession(USER_ID);
+    const prevSel = userSess.selectedWorkspaceId;
+    userSess.selectedWorkspaceId = 'moniqs-ch';
+    const moniqsSt = configStore.getWorkspaceState('moniqs-ch');
+    moniqsSt.phase = 'IDLE';
+    await configStore.saveConfig();
+    await configStore.saveState();
+
+    try {
+      let releaseTurn;
+      const turnStarted = new Promise((res) => {
+        nextAgentBehavior = async (opts) => {
+          opts.onStepEvent?.({ stepType: 'tool', toolName: 'edit_file', state: 'ACTIVE' });
+          res();
+          await new Promise((r) => {
+            releaseTurn = r;
+          });
+          await fsp.writeFile(
+            path.join(coreRepo.cloneDir, 'src', 'hashtag-check.js'),
+            'export const tagged = true;\n',
+            'utf8'
+          );
+          return { conversationId: 'conv-hashtag-1', response: 'Done.' };
+        };
+      });
+
+      mockTg.clearSent();
+      mockTg.editedMessages.length = 0;
+
+      const firstRunPromise = controller.handleUpdate(makeUserMsg('Test workspace hashtag'));
+      await turnStarted;
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Working status message & step edit end with \n\n#moniqs_ch
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /🤖 Antigravity working…/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected working status message to end with \\n\\n#moniqs_ch'
+      );
+
+      // Sending a message while working -> running notice + queue prompt + queued confirmation end with \n\n#moniqs_ch
+      await controller.handleUpdate(makeUserMsg('Queued follow-up'));
+      const queuePrompt = mockTg.lastSent();
+      assert.ok(
+        queuePrompt.text.endsWith('\n\n#moniqs_ch'),
+        `Expected queue prompt to end with \\n\\n#moniqs_ch, got: ${queuePrompt.text}`
+      );
+      await controller.handleUpdate(
+        makeCallback(`agent:queue:moniqs-ch:${queuePrompt.reply_markup.inline_keyboard[0][0].callback_data.split(':').pop()}`, queuePrompt.message_id)
+      );
+      assert.ok(
+        mockTg.editedMessages.some(
+          (e) => /Message queued/.test(e.text) && e.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected queued confirmation message edit to end with \\n\\n#moniqs_ch'
+      );
+
+      // Finish first turn -> Agent response + Commit prompt end with \n\n#moniqs_ch
+      releaseTurn();
+      await firstRunPromise;
+      await controller.waitForBackgroundTasks();
+
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /Agent Response/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected Agent Response to end with \\n\\n#moniqs_ch'
+      );
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /Changes made in/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected commit prompt to end with \\n\\n#moniqs_ch'
+      );
+
+      // Commit -> auto-runs queued turn #2 next -> finishes without changes -> Jenkins prompt -> Jenkins deploy -> Is it okay -> Confirmed
+      nextAgentBehavior = async () => ({
+        conversationId: 'conv-hashtag-1',
+        response: 'No further edits.'
+      });
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cmt:yes:moniqs-ch'));
+      await controller.waitForBackgroundTasks();
+
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /Committed &amp; pushed/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected commit summary message to end with \\n\\n#moniqs_ch'
+      );
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /Run Jenkins deploy\?/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected Jenkins deploy prompt to end with \\n\\n#moniqs_ch'
+      );
+
+      mockJenkins.setNextOutcome('SUCCESS', 'Finished: SUCCESS\n');
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('jnk:yes:moniqs-ch'));
+      await controller.waitForBackgroundTasks();
+
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /Triggered .*Jenkins deploy/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected Jenkins triggered message to end with \\n\\n#moniqs_ch'
+      );
+      assert.ok(
+        mockTg.sentMessages.some(
+          (m) => /Jenkins Deploy Succeeded!/.test(m.text) && /Is it okay\?/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+        ),
+        'Expected Jenkins succeeded / Is it okay message to end with \\n\\n#moniqs_ch'
+      );
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('ok:yes:moniqs-ch'));
+      assert.ok(
+        mockTg.lastSent().text.endsWith('\n\n#moniqs_ch'),
+        'Expected confirmed completion message to end with \\n\\n#moniqs_ch'
+      );
+    } finally {
+      paymentsWs.id = prevId;
+      delete configStore.state.workspaces['moniqs-ch'];
+      userSess.selectedWorkspaceId = prevSel;
+      await configStore.saveConfig();
+      await configStore.saveState();
+      await fsp.rm(path.join(coreRepo.cloneDir, 'src', 'hashtag-check.js'), { force: true });
     }
   });
 });
