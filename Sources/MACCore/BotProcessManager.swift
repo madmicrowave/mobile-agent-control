@@ -177,6 +177,81 @@ public enum MACAppRelaunchManager {
     }
 }
 
+/// Enforces a single live AI MAC desktop controller instance per data directory using an
+/// atomic OS-level non-blocking advisory lock (`flock`). Stops concurrent LaunchAgent +
+/// macOS Resume / Finder / `open` dual launches before they create duplicate menu bar
+/// icons or fight over `bot.mjs`.
+public final class MACSingleInstanceGuard {
+    public static let lockFileName = "mac-app.lock"
+
+    public let lockFileURL: URL
+    private var lockFd: Int32 = -1
+    private let stateLock = NSLock()
+
+    public init(dataDir: URL) {
+        self.lockFileURL = dataDir.appendingPathComponent(Self.lockFileName)
+    }
+
+    deinit {
+        release()
+    }
+
+    public var isLocked: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lockFd >= 0
+    }
+
+    @discardableResult
+    public func acquire(retryTimeout: TimeInterval = 0) -> Bool {
+        stateLock.lock()
+        if lockFd >= 0 {
+            stateLock.unlock()
+            return true
+        }
+        stateLock.unlock()
+
+        let fm = FileManager.default
+        let dir = lockFileURL.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+
+        let deadline = Date().addingTimeInterval(max(0, retryTimeout))
+        while true {
+            let fd = Darwin.open(lockFileURL.path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK, 0o600)
+            if fd >= 0 {
+                stateLock.lock()
+                lockFd = fd
+                let pidText = "\(getpid())\n"
+                if let pidData = pidText.data(using: .utf8) {
+                    _ = Darwin.ftruncate(fd, 0)
+                    _ = Darwin.lseek(fd, 0, SEEK_SET)
+                    pidData.withUnsafeBytes { ptr in
+                        if let base = ptr.baseAddress {
+                            _ = Darwin.write(fd, base, ptr.count)
+                        }
+                    }
+                }
+                stateLock.unlock()
+                return true
+            }
+
+            let openErr = Darwin.errno
+            if (openErr != EWOULDBLOCK && openErr != EAGAIN) || Date() >= deadline {
+                return false
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    public func release() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard lockFd >= 0 else { return }
+        Darwin.close(lockFd)
+        lockFd = -1
+    }
+}
+
 public enum MACBotRunStatus: Equatable {
     case stopped
     case starting
@@ -334,7 +409,7 @@ public final class MACAppState: ObservableObject {
         self.launchAtLogin = self.launchAtLoginManager.isEnabled
     }
 
-    public static func resolveRuntimeAndDataDirs(
+    nonisolated public static func resolveRuntimeAndDataDirs(
         explicitDataDir: URL? = nil,
         explicitRuntimeRoot: URL? = nil
     ) -> (runtimeRoot: URL, botScript: URL, dataDir: URL) {
@@ -807,14 +882,46 @@ public final class MACAppState: ObservableObject {
     }
 
     private func stopExternalOrphanBotProcesses() {
-        // Check pidFile in dataDir first
+        // Check pidFile in dataDir first; verify the PID actually belongs to a node/bot.mjs
+        // process so a stale pre-reboot PID recycled by macOS is never terminated by mistake.
         let pidFile = configStore.dataDir.appendingPathComponent("bot.pid")
         if let raw = try? Data(contentsOf: pidFile),
            let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
            let oldPid = obj["pid"] as? Int32,
            oldPid > 0,
-           oldPid != getpid() {
+           oldPid != getpid(),
+           Self.isBotProcessIdentifier(oldPid) {
             kill(oldPid, SIGTERM)
+            let deadline = Date().addingTimeInterval(0.6)
+            while Date() < deadline && kill(oldPid, 0) == 0 {
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+            }
+        }
+    }
+
+    public static func isBotProcessIdentifier(_ pid: Int32) -> Bool {
+        guard pid > 0, kill(pid, 0) == 0 else { return false }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-p", "\(pid)", "-o", "command="]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let deadline = Date().addingTimeInterval(1.5)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if proc.isRunning {
+                proc.terminate()
+                return false
+            }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            let cmd = String(data: data, encoding: .utf8) ?? ""
+            return cmd.contains("bot.mjs")
+        } catch {
+            return false
         }
     }
 
@@ -844,9 +951,17 @@ public final class MACAppState: ObservableObject {
                 let sub = String(rawLine[range])
                 let username = sub.components(separatedBy: "@").last?.trimmingCharacters(in: .whitespaces)
                 consecutiveCrashCount = 0
+                hasFatalConfigStartupError = false
+                if statusBannerMessage?.hasPrefix("Fatal startup error:") == true {
+                    clearGlobalAlert()
+                }
                 status = .running(botUsername: username)
             } else if rawLine.contains("Long-polling active") {
                 consecutiveCrashCount = 0
+                hasFatalConfigStartupError = false
+                if statusBannerMessage?.hasPrefix("Fatal startup error:") == true {
+                    clearGlobalAlert()
+                }
                 if case .running = status {
                     // keep username
                 } else {
@@ -1049,7 +1164,14 @@ public final class MACAppState: ObservableObject {
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            proc.waitUntilExit()
+            let deadline = Date().addingTimeInterval(2.0)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if proc.isRunning {
+                proc.terminate()
+                return nil
+            }
             let data = out.fileHandleForReading.readDataToEndOfFile()
             let val = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return val.isEmpty ? nil : val

@@ -403,6 +403,8 @@ export async function startBotRunner({
   gitPush = true,
   nowProvider = undefined,
   pollTimeoutSec = 25,
+  maxStartupConnectAttempts = 24,
+  startupRetryDelayMs = null,
   logger = console
 } = {}) {
   loadProjectDotEnv(PROJECT_ROOT);
@@ -446,19 +448,23 @@ export async function startBotRunner({
   controller.refreshAgyModelsCatalog().catch(() => {});
 
   let botInfo;
-  for (let attempt = 1; attempt <= 5; attempt++) {
+  const connectAttempts = Math.max(1, Number(maxStartupConnectAttempts) || 24);
+  for (let attempt = 1; attempt <= connectAttempts; attempt++) {
     try {
       botInfo = await telegram.getMe();
       break;
     } catch (err) {
       const code = Number(err?.errorCode || 0);
       const isPermanentAuthError = code === 401 || code === 404;
-      if (isPermanentAuthError || attempt === 5) {
+      if (isPermanentAuthError || attempt === connectAttempts) {
         throw err;
       }
-      const delayMs = Math.min(8000, attempt * 1500);
+      const delayMs =
+        typeof startupRetryDelayMs === 'number' && startupRetryDelayMs >= 0
+          ? startupRetryDelayMs
+          : Math.min(5000, attempt * 1500);
       logger.warn?.(
-        `[bot] Transient error verifying Telegram connection (${err.message || err}); retrying in ${Math.round(delayMs / 1000)}s...`
+        `[bot] Transient error verifying Telegram connection (${err.message || err}); retrying in ${Math.max(1, Math.round(delayMs / 1000))}s...`
       );
       await new Promise((r) => setTimeout(r, delayMs));
     }
@@ -594,11 +600,18 @@ export async function startBotRunner({
   };
 }
 
-function isProcessAlive(pid) {
+async function isBotProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
+  } catch {
+    return false;
+  }
+  try {
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], {
+      timeout: 1500
+    });
+    return String(stdout || '').includes('bot.mjs');
   } catch {
     return false;
   }
@@ -618,7 +631,7 @@ export async function acquireSingleInstanceLock(
     existing = null;
   }
 
-  if (existing?.pid && existing.pid !== process.pid && isProcessAlive(existing.pid)) {
+  if (existing?.pid && existing.pid !== process.pid && (await isBotProcessAlive(existing.pid))) {
     if (!replaceExisting) {
       return {
         acquired: false,
@@ -709,10 +722,11 @@ async function main() {
 
     // Ensure any old background launchd job is stopped so `npm start` owns polling cleanly
     if (process.platform === 'darwin' && typeof process.getuid === 'function') {
-      await execFileAsync('launchctl', [
-        'bootout',
-        `gui/${process.getuid()}/${SERVICE_LABEL}`
-      ]).catch(() => {});
+      await execFileAsync(
+        'launchctl',
+        ['bootout', `gui/${process.getuid()}/${SERVICE_LABEL}`],
+        { timeout: 5000 }
+      ).catch(() => {});
     }
 
     const lock = await acquireSingleInstanceLock(dataDir, { replaceExisting: true });

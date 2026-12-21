@@ -79,6 +79,7 @@ import { PassThrough } from 'node:stream';
 import {
   BOT_COMMANDS,
   startBotRunner,
+  acquireSingleInstanceLock,
   promptStartupPassword,
   executeConsoleCommand,
   MissingBotTokenError,
@@ -7037,6 +7038,83 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       );
       await configStore.saveConfig();
       await fsp.rm(tmpAutoContRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('tolerates extended transient post-reboot Telegram getMe failures (>5 attempts) and ignores stale recycled bot.pid', async () => {
+    const tmpBootRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mac-reboot-startup-'));
+    const dataDir = path.join(tmpBootRoot, 'data');
+    const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+    try {
+      await fsp.mkdir(dataDir, { recursive: true });
+      // Stale bot.pid pointing at a live unrelated non-bot PID (parent shell / launchd / test process)
+      const unrelatedPid = process.ppid > 1 ? process.ppid : process.pid;
+      await fsp.writeFile(
+        path.join(dataDir, 'bot.pid'),
+        JSON.stringify({ pid: unrelatedPid, mode: 'background', startedAt: new Date(0).toISOString() }),
+        'utf8'
+      );
+      const lock = await acquireSingleInstanceLock(dataDir, { replaceExisting: true });
+      try {
+        // Parent process must still be alive (never SIGTERM'd as a recycled bot.pid)
+        assert.doesNotThrow(() => process.kill(unrelatedPid, 0));
+      } finally {
+        lock.release();
+      }
+
+      // Spin up a local mock HTTP Telegram API that returns 502 Bad Gateway 7 times before succeeding
+      let getMeCalls = 0;
+      const srv = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url.includes('/getMe')) {
+          getMeCalls += 1;
+          if (getMeCalls <= 7) {
+            res.statusCode = 502;
+            res.end(JSON.stringify({ ok: false, error_code: 502, description: 'Network starting' }));
+            return;
+          }
+          res.end(JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'reboot_test_bot' } }));
+          return;
+        }
+        if (req.url.includes('/getUpdates')) {
+          setTimeout(() => {
+            res.end(JSON.stringify({ ok: true, result: [] }));
+          }, 50);
+          return;
+        }
+        res.end(JSON.stringify({ ok: true, result: true }));
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const port = srv.address().port;
+
+      try {
+        const cfgStore = new ConfigStore(dataDir);
+        await cfgStore.init({ seedWorkspaces: [] });
+        cfgStore.config.telegramBotToken = '999999:REBOOT_TEST';
+        cfgStore.config.telegramApiBaseUrl = `http://127.0.0.1:${port}`;
+        await cfgStore.saveConfig();
+
+        const runner = await startBotRunner({
+          dataDir,
+          sessionPassword: 'reboot-pass',
+          pollTimeoutSec: 1,
+          maxStartupConnectAttempts: 10,
+          startupRetryDelayMs: 10,
+          logger: { log: () => {}, warn: () => {}, error: () => {} }
+        });
+        assert.equal(runner.botInfo.username, 'reboot_test_bot');
+        assert.equal(getMeCalls, 8);
+        await runner.stop();
+      } finally {
+        await new Promise((r) => srv.close(r));
+      }
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env.TELEGRAM_BOT_TOKEN;
+      } else {
+        process.env.TELEGRAM_BOT_TOKEN = prevToken;
+      }
+      await fsp.rm(tmpBootRoot, { recursive: true, force: true });
     }
   });
 });

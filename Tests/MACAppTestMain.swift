@@ -2718,6 +2718,7 @@ struct MACAppTests {
                 try testTopTabStateSectionAndScrollPreservation()
                 try testFullApplicationRebootOnRestart()
                 try testAutoUpdateThrottleMenuAndConfigPersistence()
+                try testSingleInstanceGuardAndTransientStartupRecovery()
             }
             print("✅ All MAC macOS native app tests passed!")
         } catch {
@@ -3042,4 +3043,57 @@ private func testAutoUpdateThrottleMenuAndConfigPersistence() throws {
     remoteBar.removeStatusItem()
 
     print("✓ Auto-update (1h throttle, version parsing, menu item, update window & config) passed")
+}
+
+@MainActor
+private func testSingleInstanceGuardAndTransientStartupRecovery() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-single-inst-\(UUID().uuidString)", isDirectory: true)
+    let dataDir = tempDir.appendingPathComponent("data", isDirectory: true)
+    let runtimeDir = tempDir.appendingPathComponent("runtime", isDirectory: true)
+    let launchDir = tempDir.appendingPathComponent("LaunchAgents", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: runtimeDir.appendingPathComponent("src", isDirectory: true), withIntermediateDirectories: true)
+
+    // 1. Atomic flock single-instance lock rejects a concurrent duplicate instance immediately
+    let primaryGuard = MACSingleInstanceGuard(dataDir: dataDir)
+    let duplicateGuard = MACSingleInstanceGuard(dataDir: dataDir)
+    expect(primaryGuard.acquire(retryTimeout: 0) == true, "First MACSingleInstanceGuard must acquire flock lock")
+    expect(primaryGuard.isLocked == true, "First guard marks isLocked == true")
+    expect(duplicateGuard.acquire(retryTimeout: 0.15) == false, "Duplicate MACSingleInstanceGuard must fail while primary holds lock")
+    expect(duplicateGuard.isLocked == false, "Duplicate guard must not report locked")
+
+    // Releasing primary lock allows relaunched process to acquire immediately
+    primaryGuard.release()
+    expect(primaryGuard.isLocked == false, "Released guard clears isLocked")
+    expect(duplicateGuard.acquire(retryTimeout: 0.2) == true, "Relaunched guard acquires lock after primary releases")
+    duplicateGuard.release()
+
+    // 2. Transient "Fatal startup error:" banner clears automatically once bot reaches .running
+    let appState = MACAppState(
+        dataDir: dataDir,
+        runtimeRootURL: runtimeDir,
+        sleepPreventer: SleepPreventer(),
+        launchAtLoginManager: LaunchAtLoginManager(
+            launchAgentsDirectory: launchDir,
+            executablePathProvider: { "/Applications/MAC.app/Contents/MacOS/MAC" }
+        )
+    )
+    appState.processLogChunkForTesting("[bot] Fatal startup error: Telegram API request timed out")
+    expect(appState.statusBannerMessage == "Fatal startup error: Telegram API request timed out", "Transient startup error displays initially")
+    appState.processLogChunkForTesting("  Telegram Bot    : @mac_recovered_bot")
+    expect(appState.status == .running(botUsername: "mac_recovered_bot"), "Bot transitions to .running when recovered")
+    expect(appState.statusBannerMessage == nil, "Transient startup error banner clears automatically once running")
+
+    // 3. Stale PID belonging to unrelated current process is never treated as bot.mjs
+    expect(MACAppState.isBotProcessIdentifier(getpid()) == false, "Non-bot PID must never be killed as orphan bot.mjs")
+
+    // 4. build-app.sh Info.plist enables LSMultipleInstancesProhibited
+    let projectRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    let buildScriptPath = projectRoot.appendingPathComponent("scripts/build-app.sh").path
+    let buildScript = try String(contentsOfFile: buildScriptPath, encoding: .utf8)
+    expect(buildScript.contains("<key>LSMultipleInstancesProhibited</key>"), "Info.plist template must include LSMultipleInstancesProhibited")
+
+    print("✓ Single-instance flock guard, LSMultipleInstancesProhibited, and transient startup recovery passed")
 }

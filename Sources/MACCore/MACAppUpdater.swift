@@ -462,7 +462,7 @@ public final class MACAppUpdater: NSObject, ObservableObject {
           exit 1
         fi
         rm -rf \(escapedStage)
-        open -n \(escapedTarget)
+        /usr/bin/open \(escapedTarget)
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
 

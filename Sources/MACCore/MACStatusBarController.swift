@@ -36,6 +36,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
 
     private let passwordProvider: @MainActor (Bool) -> String?
     private let appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)?
+    private let onBeforeProcessExit: (@MainActor () -> Void)?
     private var pendingRemoteUpdateChatId: String?
     private var notifiedRemoteUpdateDownloadVersion: String?
 
@@ -44,7 +45,8 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         appUpdater: MACAppUpdater? = nil,
         isHeadlessTestMode: Bool = ProcessInfo.processInfo.environment["MAC_HEADLESS_TEST"] == "1",
         passwordProvider: (@MainActor (Bool) -> String?)? = nil,
-        appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)? = nil
+        appRelaunchHandler: (@MainActor (MACAppRelaunchState) -> Void)? = nil,
+        onBeforeProcessExit: (@MainActor () -> Void)? = nil
     ) {
         self.appState = appState
         self.appUpdater = appUpdater ?? MACAppUpdater(isHeadlessTestMode: isHeadlessTestMode)
@@ -55,6 +57,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             return PasswordPromptPanel.promptForSessionPassword(isRestart: isRestart, initialPassword: existing)
         }
         self.appRelaunchHandler = appRelaunchHandler
+        self.onBeforeProcessExit = onBeforeProcessExit
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.menu = NSMenu(title: "MAC")
         super.init()
@@ -102,6 +105,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
             self.aboutWindow?.orderOut(nil)
             self.updateWindow?.orderOut(nil)
             self.removeStatusItem()
+            self.onBeforeProcessExit?()
         }
 
         // Ensure Cmd+V, Cmd+C, Cmd+A work reliably across all text fields and selectable log consoles
@@ -523,6 +527,7 @@ public final class MACStatusBarController: NSObject, NSMenuDelegate, NSWindowDel
         settingsWindow?.orderOut(nil)
         aboutWindow?.orderOut(nil)
         removeStatusItem()
+        onBeforeProcessExit?()
         NSApp.terminate(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             Darwin.exit(0)
