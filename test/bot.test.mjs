@@ -7400,19 +7400,21 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
           }),
           logger: { log: () => {}, warn: () => {}, error: () => {} }
         });
-        await runnerA.controller.waitForBackgroundTasks();
-        const stA = runnerA.configStore.getWorkspaceState('moniqs');
-        assert.equal(stA.phase, 'IDLE');
-        assert.equal(stA.runningJenkins, null);
-        assert.equal(stA.interruptedJenkins, null);
-        assert.equal(stA.history.length, 1);
-        assert.equal(stA.history[0].outcome, 'CONFIRMED_PROD_DEPLOYED');
-        assert.ok(
-          sentTgMessages.some((m) => /Production Jenkins Deploy Succeeded/i.test(m.text)),
-          'Expected Telegram confirmation when already-finished prod Jenkins recovered'
-        );
-        assert.deepEqual(queuedRan, ['Run queued follow-up after reboot']);
-        await runnerA.stop();
+        try {
+          await runnerA.controller.waitForBackgroundTasks();
+          const stA = runnerA.configStore.getWorkspaceState('moniqs');
+          assert.equal(stA.phase, 'IDLE');
+          assert.equal(stA.runningJenkins, null);
+          assert.equal(stA.interruptedJenkins, null);
+          assert.equal(stA.history[0]?.outcome, 'CONFIRMED_PROD_DEPLOYED');
+          assert.ok(
+            sentTgMessages.some((m) => /Production Jenkins Deploy Succeeded/i.test(m.text)),
+            'Expected Telegram confirmation when already-finished prod Jenkins recovered'
+          );
+          assert.deepEqual(queuedRan, ['Run queued follow-up after reboot']);
+        } finally {
+          await runnerA.stop();
+        }
 
         // Case B: Prod Jenkins finished FAILURE before reboot -> recovers to AWAITING_OK_OR_REVERT with Retry/Skip/Revert
         jenkinsBuildState = { mode: 'finished_failure', buildingPolls: 0, timestamp: Date.now() };
@@ -7426,15 +7428,18 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
           startupRetryDelayMs: 5,
           logger: { log: () => {}, warn: () => {}, error: () => {} }
         });
-        const stB = runnerB.configStore.getWorkspaceState('moniqs');
-        assert.equal(stB.phase, 'AWAITING_OK_OR_REVERT');
-        assert.equal(stB.runningJenkins, null);
-        assert.equal(stB.messageQueue.length, 1, 'Queued message waits when prod failed');
-        assert.ok(
-          sentTgMessages.some((m) => /Production Jenkins Build Failed/i.test(m.text)),
-          'Expected prod Jenkins failure prompt after reboot'
-        );
-        await runnerB.stop();
+        try {
+          const stB = runnerB.configStore.getWorkspaceState('moniqs');
+          assert.equal(stB.phase, 'AWAITING_OK_OR_REVERT');
+          assert.equal(stB.runningJenkins, null);
+          assert.equal(stB.messageQueue.length, 1, 'Queued message waits when prod failed');
+          assert.ok(
+            sentTgMessages.some((m) => /Production Jenkins Build Failed/i.test(m.text)),
+            'Expected prod Jenkins failure prompt after reboot'
+          );
+        } finally {
+          await runnerB.stop();
+        }
 
         // Case C: Jenkins server offline/unreachable on boot -> never stuck in RUNNING_PROD_JENKINS; shows Prod choice prompt
         jenkinsBuildState = { mode: 'offline', buildingPolls: 0, timestamp: Date.now() };
@@ -7448,17 +7453,20 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
           startupRetryDelayMs: 5,
           logger: { log: () => {}, warn: () => {}, error: () => {} }
         });
-        const stC = runnerC.configStore.getWorkspaceState('moniqs');
-        assert.equal(stC.phase, 'AWAITING_OK_OR_REVERT');
-        assert.equal(stC.runningJenkins, null);
-        assert.equal(stC.lastError, null);
-        assert.ok(
-          sentTgMessages.some((m) =>
-            m.reply_markup?.inline_keyboard?.flat()?.some((b) => b.callback_data === 'ok:prod:moniqs')
-          ),
-          'Expected interactive Prod deploy / Skip / Revert buttons when Jenkins unreachable on boot'
-        );
-        await runnerC.stop();
+        try {
+          const stC = runnerC.configStore.getWorkspaceState('moniqs');
+          assert.equal(stC.phase, 'AWAITING_OK_OR_REVERT');
+          assert.equal(stC.runningJenkins, null);
+          assert.equal(stC.lastError, null);
+          assert.ok(
+            sentTgMessages.some((m) =>
+              m.reply_markup?.inline_keyboard?.flat()?.some((b) => b.callback_data === 'ok:prod:moniqs')
+            ),
+            'Expected interactive Prod deploy / Skip / Revert buttons when Jenkins unreachable on boot'
+          );
+        } finally {
+          await runnerC.stop();
+        }
 
         // Case D: Prod Jenkins still BUILDING at boot -> resumes polling & finalizes cleanly once done
         jenkinsBuildState = { mode: 'building_then_success', buildingPolls: 0, timestamp: Date.now() };
@@ -7474,15 +7482,18 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
           startupRetryDelayMs: 5,
           logger: { log: () => {}, warn: () => {}, error: () => {} }
         });
-        await runnerD.controller.waitForBackgroundTasks();
-        const stD = runnerD.configStore.getWorkspaceState('moniqs');
-        assert.equal(stD.phase, 'IDLE');
-        assert.equal(stD.runningJenkins, null);
-        assert.ok(
-          sentTgMessages.some((m) => /Production Jenkins Deploy Succeeded/i.test(m.text)),
-          'Expected completion notice after resumed polling finished'
-        );
-        await runnerD.stop();
+        try {
+          await runnerD.controller.waitForBackgroundTasks();
+          const stD = runnerD.configStore.getWorkspaceState('moniqs');
+          assert.equal(stD.phase, 'IDLE');
+          assert.equal(stD.runningJenkins, null);
+          assert.ok(
+            sentTgMessages.some((m) => /Production Jenkins Deploy Succeeded/i.test(m.text)),
+            'Expected completion notice after resumed polling finished'
+          );
+        } finally {
+          await runnerD.stop();
+        }
       } finally {
         tgSrv.closeAllConnections?.();
         jSrv.closeAllConnections?.();
