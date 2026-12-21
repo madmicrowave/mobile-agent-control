@@ -543,8 +543,10 @@ export class ConfigStore {
       ws.engine = ['agy', 'aider', 'codex', 'cloudcode', 'direct-api'].includes(rawEngine) ? rawEngine : 'agy';
 
       if (typeof ws.ciProvider !== 'string' || !ws.ciProvider.trim()) {
-        const hasJenkins = (ws.jenkinsJobs && ws.jenkinsJobs.length > 0) ||
-          (ws.repos && ws.repos.some((r) => r.jenkinsJob));
+        const hasJenkins =
+          (ws.jenkinsJobs && ws.jenkinsJobs.length > 0) ||
+          (ws.prodJenkinsJobs && ws.prodJenkinsJobs.length > 0) ||
+          (ws.repos && ws.repos.some((r) => r.jenkinsJob || r.prodJenkinsJob));
         const hasGithub = Boolean(ws.githubRepo || ws.githubWorkflow || (ws.repos && ws.repos.some((r) => r.githubWorkflow)));
         const hasGcp = Boolean(ws.gcpTrigger || (ws.repos && ws.repos.some((r) => r.gcpTrigger)));
         ws.ciProvider = hasGithub ? 'github' : (hasGcp ? 'google' : (hasJenkins ? 'jenkins' : 'none'));

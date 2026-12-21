@@ -7315,7 +7315,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
               name: 'moniqs',
               label: 'moniqs.ch',
               path: tmpRecRoot,
+              ciProvider: 'jenkins',
               environmentMode: 'multi',
+              jenkinsJobs: ['CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND-stg'],
               prodUrl: 'https://moniqs.ch',
               prodJenkinsJobs: ['CUSTOMER-SERVERS/moniqs/moniqs.ch-FRONTEND']
             }
