@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 private func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: StaticString = #file, line: UInt = #line) {
@@ -303,8 +304,57 @@ private func testSleepPreventerAndLaunchAgent() throws {
     expect(plist?["RunAtLoad"] as? Bool == true, "LaunchAgent RunAtLoad check")
     let keepAlive = plist?["KeepAlive"] as? [String: Any]
     expect(keepAlive?["SuccessfulExit"] as? Bool == false, "LaunchAgent KeepAlive SuccessfulExit=false check")
+    let associatedBundles = plist?["AssociatedBundleIdentifiers"] as? [String]
+    expect(associatedBundles?.isEmpty == false, "LaunchAgent AssociatedBundleIdentifiers check")
     try manager.setEnabled(false)
     expect(!manager.isEnabled, "Launch agent removed when disabled")
+
+    final class MockMainAppLoginItemController: MainAppLoginItemControlling {
+        var status: SMAppService.Status = .notRegistered
+        var registerCalls = 0
+        var unregisterCalls = 0
+
+        func register() throws {
+            registerCalls += 1
+            status = .enabled
+        }
+
+        func unregister() throws {
+            unregisterCalls += 1
+            status = .notRegistered
+        }
+    }
+
+    let mockController = MockMainAppLoginItemController()
+    var bootedOutLabels: [String] = []
+    let mainAppManager = LaunchAtLoginManager(
+        launchAgentsDirectory: tempLaunchDir,
+        executablePathProvider: { "/Applications/mac.app/Contents/MacOS/MAC" },
+        mainAppController: mockController,
+        usesMainAppService: true,
+        bootoutHandler: { label in bootedOutLabels.append(label) }
+    )
+
+    // Pre-create a legacy LaunchAgent plist to verify migration boots it out and removes it.
+    try FileManager.default.createDirectory(at: tempLaunchDir, withIntermediateDirectories: true)
+    try Data("legacy-plist".utf8).write(to: mainAppManager.plistURL)
+    expect(FileManager.default.fileExists(atPath: mainAppManager.plistURL.path), "Legacy plist seeded")
+
+    let suiteName = "com.domonk.mac.test.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    mainAppManager.ensureDefaultEnabledOnFirstLaunch(defaults: defaults, ignoreDisableEnvironment: true)
+    expect(mockController.registerCalls == 1, "MainApp login item registered on first launch")
+    expect(mainAppManager.isEnabled, "MainApp login item reports enabled")
+    expect(!FileManager.default.fileExists(atPath: mainAppManager.plistURL.path), "Legacy LaunchAgent plist removed after migration")
+    expect(bootedOutLabels == ["gui/\(getuid())/\(LaunchAtLoginManager.agentLabel)"], "Legacy LaunchAgent booted out on migration")
+    expect(defaults.bool(forKey: LaunchAtLoginManager.migratedMainAppDefaultsKey), "Migration defaults flag persisted")
+
+    try mainAppManager.setEnabled(false)
+    expect(mockController.unregisterCalls == 1, "MainApp login item unregistered when disabled")
+    expect(!mainAppManager.isEnabled, "MainApp login item reports disabled after unregister")
     print("✓ SleepPreventer & LaunchAtLoginManager passed")
 }
 

@@ -1,10 +1,38 @@
 import Foundation
+import ServiceManagement
+
+public protocol MainAppLoginItemControlling {
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
+
+public struct SystemMainAppLoginItemController: MainAppLoginItemControlling {
+    public init() {}
+
+    public var status: SMAppService.Status {
+        SMAppService.mainApp.status
+    }
+
+    public func register() throws {
+        try SMAppService.mainApp.register()
+    }
+
+    public func unregister() throws {
+        try SMAppService.mainApp.unregister()
+    }
+}
 
 public final class LaunchAtLoginManager {
     public static let agentLabel = "com.domonk.mac"
+    public static let defaultConfiguredDefaultsKey = "com.domonk.mac.didConfigureDefaultLaunchAtLogin"
+    public static let migratedMainAppDefaultsKey = "com.domonk.mac.didMigrateToMainAppLoginItem"
 
     public let launchAgentsDirectory: URL
     public let executablePathProvider: () -> String
+    public let mainAppController: MainAppLoginItemControlling
+    public let usesMainAppService: Bool
+    private let bootoutHandler: (String) -> Void
 
     public var plistURL: URL {
         launchAgentsDirectory.appendingPathComponent("\(Self.agentLabel).plist")
@@ -12,11 +40,38 @@ public final class LaunchAtLoginManager {
 
     public init(
         launchAgentsDirectory: URL? = nil,
-        executablePathProvider: @escaping () -> String = LaunchAtLoginManager.defaultExecutablePath
+        executablePathProvider: @escaping () -> String = LaunchAtLoginManager.defaultExecutablePath,
+        mainAppController: MainAppLoginItemControlling = SystemMainAppLoginItemController(),
+        usesMainAppService: Bool? = nil,
+        bootoutHandler: @escaping (String) -> Void = LaunchAtLoginManager.defaultBootout
     ) {
         self.launchAgentsDirectory = launchAgentsDirectory ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
         self.executablePathProvider = executablePathProvider
+        self.mainAppController = mainAppController
+        if let explicitMode = usesMainAppService {
+            self.usesMainAppService = explicitMode
+        } else {
+            // Isolated custom LaunchAgents directory (unit tests) uses plist file mode;
+            // real .app bundle launches register mac.app itself via SMAppService.mainApp so
+            // System Settings -> Login Items shows only a single mac.app entry (never a duplicate MAC exec agent).
+            let isBundledApp = Bundle.main.bundleURL.pathExtension == "app"
+            self.usesMainAppService = (launchAgentsDirectory == nil) && isBundledApp
+        }
+        self.bootoutHandler = bootoutHandler
+    }
+
+    public static func defaultBootout(serviceTarget: String) {
+        if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == agentLabel {
+            return
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.arguments = ["bootout", serviceTarget]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
     }
 
     public static func defaultExecutablePath() -> String {
@@ -40,18 +95,54 @@ public final class LaunchAtLoginManager {
     }
 
     public var isEnabled: Bool {
-        FileManager.default.fileExists(atPath: plistURL.path)
+        if usesMainAppService {
+            return mainAppController.status == .enabled
+        }
+        return FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    public var requiresSystemApproval: Bool {
+        usesMainAppService && mainAppController.status == .requiresApproval
+    }
+
+    public func removeLegacyLaunchAgentIfPresent() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: plistURL.path) else {
+            return
+        }
+        bootoutHandler("gui/\(getuid())/\(Self.agentLabel)")
+        try? fm.removeItem(at: plistURL)
     }
 
     @discardableResult
     public func setEnabled(_ enabled: Bool) throws -> Bool {
         let fm = FileManager.default
+        if usesMainAppService {
+            removeLegacyLaunchAgentIfPresent()
+            if enabled {
+                do {
+                    try mainAppController.register()
+                } catch let err as NSError where err.code == kSMErrorAlreadyRegistered {
+                    // Already registered as mac.app Login Item
+                }
+                return isEnabled
+            } else {
+                do {
+                    try mainAppController.unregister()
+                } catch let err as NSError where err.code == kSMErrorJobNotFound {
+                    // Already unregistered from Login Items
+                }
+                return false
+            }
+        }
+
         if enabled {
             try fm.createDirectory(at: launchAgentsDirectory, withIntermediateDirectories: true)
             let execPath = executablePathProvider()
             let plistDict: [String: Any] = [
                 "Label": Self.agentLabel,
                 "ProgramArguments": [execPath],
+                "AssociatedBundleIdentifiers": [Bundle.main.bundleIdentifier ?? Self.agentLabel],
                 "RunAtLoad": true,
                 "KeepAlive": ["SuccessfulExit": false],
                 "ProcessType": "Interactive"
@@ -67,14 +158,34 @@ public final class LaunchAtLoginManager {
         }
     }
 
-    public func ensureDefaultEnabledOnFirstLaunch(defaults: UserDefaults = .standard) {
-        if ProcessInfo.processInfo.environment["MAC_DISABLE_AUTO_LAUNCH_AGENT"] == "1" {
+    public func ensureDefaultEnabledOnFirstLaunch(
+        defaults: UserDefaults = .standard,
+        ignoreDisableEnvironment: Bool = false
+    ) {
+        if !ignoreDisableEnvironment && ProcessInfo.processInfo.environment["MAC_DISABLE_AUTO_LAUNCH_AGENT"] == "1" {
             return
         }
-        let key = "com.domonk.mac.didConfigureDefaultLaunchAtLogin"
-        if !defaults.bool(forKey: key) {
+
+        if usesMainAppService {
+            let hadLegacyPlist = FileManager.default.fileExists(atPath: plistURL.path)
+            removeLegacyLaunchAgentIfPresent()
+
+            let configured = defaults.bool(forKey: Self.defaultConfiguredDefaultsKey)
+            let migrated = defaults.bool(forKey: Self.migratedMainAppDefaultsKey)
+
+            if !configured || (hadLegacyPlist && !migrated) {
+                _ = try? setEnabled(true)
+                defaults.set(true, forKey: Self.defaultConfiguredDefaultsKey)
+            }
+            if !migrated {
+                defaults.set(true, forKey: Self.migratedMainAppDefaultsKey)
+            }
+            return
+        }
+
+        if !defaults.bool(forKey: Self.defaultConfiguredDefaultsKey) {
             _ = try? setEnabled(true)
-            defaults.set(true, forKey: key)
+            defaults.set(true, forKey: Self.defaultConfiguredDefaultsKey)
         } else if isEnabled {
             // Refresh executable path in case MAC.app moved to /Applications
             _ = try? setEnabled(true)

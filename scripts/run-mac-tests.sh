@@ -31,6 +31,7 @@ swiftc \
   -framework SwiftUI \
   -framework Combine \
   -framework IOKit \
+  -framework ServiceManagement \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$BUILD_DIR/Info.plist" \
   -o "$BUILD_DIR/MACAppTests"
 

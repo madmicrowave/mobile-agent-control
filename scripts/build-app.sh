@@ -32,6 +32,7 @@ swiftc -O \
   -framework SwiftUI \
   -framework Combine \
   -framework IOKit \
+  -framework ServiceManagement \
   -o "$MACOS_DIR/MAC"
 
 chmod +x "$MACOS_DIR/MAC"

@@ -598,12 +598,19 @@ public final class MACAppState: ObservableObject {
         do {
             try launchAtLoginManager.setEnabled(enabled)
             launchAtLogin = launchAtLoginManager.isEnabled
-            generalSectionNotice = MACSectionNotice(
-                message: enabled
-                    ? "MAC will start automatically when you log in to macOS."
-                    : "Disabled automatic launch at login.",
-                severity: enabled ? .success : .info
-            )
+            if enabled && launchAtLoginManager.requiresSystemApproval {
+                generalSectionNotice = MACSectionNotice(
+                    message: "Allow mac.app under System Settings → General → Login Items to enable automatic launch.",
+                    severity: .info
+                )
+            } else {
+                generalSectionNotice = MACSectionNotice(
+                    message: enabled
+                        ? "mac.app will start automatically when you log in to macOS."
+                        : "Disabled automatic launch at login.",
+                    severity: enabled ? .success : .info
+                )
+            }
         } catch {
             generalSectionNotice = MACSectionNotice(
                 message: "Could not update Login Item: \(error.localizedDescription)",
