@@ -2040,7 +2040,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.doesNotMatch(mockTg.lastSent().text, /Last action:/);
     assert.match(
       mockTg.lastSent().text,
-      /^✅ Confirmed changes in <b>Payments Platform<\/b> #payments\.\n\nReady for your next message!/
+      /^✅ Confirmed changes in <b>Payments Platform<\/b>\.\n\nReady for your next message!\n\n#payments$/
     );
 
     await runGit(coreRepo.cloneDir, ['checkout', 'master']);
@@ -7741,8 +7741,8 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await controller.handleUpdate(makeCallback('ok:yes:moniqs-ch'));
       assert.match(
         mockTg.lastSent().text,
-        /✅ Confirmed changes in <b>Payments Platform<\/b> #moniqs_ch\./,
-        'Expected confirmed completion message to place #moniqs_ch on workspace name line'
+        /✅ Confirmed changes in <b>Payments Platform<\/b>\.\n\nReady for your next message!\n\n#moniqs_ch$/,
+        'Expected confirmed completion message to place #moniqs_ch at end after 1 empty line'
       );
     } finally {
       paymentsWs.id = prevId;
@@ -7839,7 +7839,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.equal(mockJenkins.triggeredBuilds.length, 1);
       assert.equal(fs.existsSync(prodMarker), false);
       assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
-      assert.match(mockTg.lastSent().text, /Confirmed changes in <b>Payments Platform<\/b> #payments\./);
+      assert.match(
+        mockTg.lastSent().text,
+        /Confirmed changes in <b>Payments Platform<\/b>\.\n\nReady for your next message!\n\n#payments$/
+      );
       assert.doesNotMatch(mockTg.lastSent().text, /skipped production deploy/);
     } finally {
       ws.environmentMode = prevEnvMode;

@@ -10239,11 +10239,14 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
+    const hashtag = formatWorkspaceHashtag(ws);
+    const hashtagFooter = hashtag ? `\n\n${hashtag}` : '';
     await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `✅ Confirmed changes in <b>${escapeHtml(wsLabel)}</b>${hasProd ? ' (skipped production deploy)' : ''}.\n\n` +
-        `Ready for your next message!`,
+        `Ready for your next message!` +
+        hashtagFooter,
       replyMarkup: MAIN_REPLY_KEYBOARD
     });
 
