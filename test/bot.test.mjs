@@ -4185,7 +4185,9 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.ok(triggeredNames.includes('Prod/payments/payments.example.com-BACKOFFICE'));
 
     assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
-    assert.ok(mockTg.sentMessages.some((m) => /Triggered 2 Jenkins deploys in parallel/.test(m.text)));
+    assert.ok(
+      mockTg.editedMessages.some((m) => /Triggered 2 Jenkins deploys in parallel/.test(m.text))
+    );
     assert.ok(mockTg.sentMessages.some((m) => /Jenkins Deploy Succeeded!/.test(m.text)));
   });
 
@@ -4525,13 +4527,15 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         mockTg.clearSent();
         await controller.handleUpdate(makeCallback('jnk:yes:payments'));
 
-        // Progress message must say "Running CLI command…" (not "local jenkins command")
+        // Progress message must edit the prompt in place to say "Running CLI command…" (not "local jenkins command")
         assert.ok(
-          mockTg.sentMessages.some((m) => /⚙️ <b>Running CLI command…<\/b>/.test(m.text)),
+          mockTg.editedMessages.some((m) => /⚙️ <b>Running CLI command…<\/b>/.test(m.text)),
           'Start message must say Running CLI command…'
         );
         assert.ok(
-          mockTg.sentMessages.every((m) => !/Running local jenkins command/i.test(m.text)),
+          [...mockTg.sentMessages, ...mockTg.editedMessages].every(
+            (m) => !/Running local jenkins command/i.test(m.text)
+          ),
           'Start message must NOT call it a jenkins command'
         );
 
@@ -7702,18 +7706,26 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         'Expected Jenkins deploy prompt to end with \\n\\n#moniqs_ch'
       );
 
+      const runPromptMsg = mockTg.sentMessages.find((m) => /Run Jenkins deploy\?/.test(m.text));
+      assert.ok(runPromptMsg, 'Expected Run Jenkins deploy? prompt message');
+
       mockJenkins.setNextOutcome('SUCCESS', 'Finished: SUCCESS\n');
       mockTg.clearSent();
-      await controller.handleUpdate(makeCallback('jnk:yes:moniqs-ch'));
+      await controller.handleUpdate(makeCallback('jnk:yes:moniqs-ch', runPromptMsg.message_id));
       await controller.waitForBackgroundTasks();
 
       assert.ok(
-        mockTg.sentMessages.some(
+        mockTg.editedMessages.some(
           (m) =>
+            Number(m.message_id) === Number(runPromptMsg.message_id) &&
             /Triggered .*Jenkins deploy/.test(m.text) &&
             /<b>Payments Platform<\/b> #moniqs_ch\n/.test(m.text)
         ),
-        'Expected Jenkins triggered message to place #moniqs_ch on workspace name line'
+        'Expected Jenkins confirmation click to edit the same Run Jenkins prompt message with #moniqs_ch on workspace name line'
+      );
+      assert.ok(
+        !mockTg.sentMessages.some((m) => /Triggered .*Jenkins deploy/.test(m.text)),
+        'Expected no duplicate Triggered Jenkins deploy message when edited in place'
       );
       assert.ok(
         mockTg.sentMessages.some(

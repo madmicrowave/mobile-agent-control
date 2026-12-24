@@ -5404,14 +5404,22 @@ export class BotController {
       if (data.startsWith('jnk:yes:')) {
         const wsId = data.slice('jnk:yes:'.length);
         await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
-        await this.handleRunJenkinsChoice(chatId, wsId, true, { isAfterRevert: false, mode: 'matched' });
+        await this.handleRunJenkinsChoice(chatId, wsId, true, {
+          isAfterRevert: false,
+          mode: 'matched',
+          editMessageId: messageId
+        });
         return;
       }
 
       if (data.startsWith('jnk:all:')) {
         const wsId = data.slice('jnk:all:'.length);
         await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
-        await this.handleRunJenkinsChoice(chatId, wsId, true, { isAfterRevert: false, mode: 'all' });
+        await this.handleRunJenkinsChoice(chatId, wsId, true, {
+          isAfterRevert: false,
+          mode: 'all',
+          editMessageId: messageId
+        });
         return;
       }
 
@@ -5423,7 +5431,8 @@ export class BotController {
         await this.handleRunJenkinsChoice(chatId, wsId, true, {
           isAfterRevert: false,
           mode: 'single',
-          jobIndex
+          jobIndex,
+          editMessageId: messageId
         });
         return;
       }
@@ -5473,14 +5482,22 @@ export class BotController {
       if (data.startsWith('rjnk:yes:')) {
         const wsId = data.slice('rjnk:yes:'.length);
         await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
-        await this.handleRunJenkinsChoice(chatId, wsId, true, { isAfterRevert: true, mode: 'matched' });
+        await this.handleRunJenkinsChoice(chatId, wsId, true, {
+          isAfterRevert: true,
+          mode: 'matched',
+          editMessageId: messageId
+        });
         return;
       }
 
       if (data.startsWith('rjnk:all:')) {
         const wsId = data.slice('rjnk:all:'.length);
         await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
-        await this.handleRunJenkinsChoice(chatId, wsId, true, { isAfterRevert: true, mode: 'all' });
+        await this.handleRunJenkinsChoice(chatId, wsId, true, {
+          isAfterRevert: true,
+          mode: 'all',
+          editMessageId: messageId
+        });
         return;
       }
 
@@ -5492,7 +5509,8 @@ export class BotController {
         await this.handleRunJenkinsChoice(chatId, wsId, true, {
           isAfterRevert: true,
           mode: 'single',
-          jobIndex
+          jobIndex,
+          editMessageId: messageId
         });
         return;
       }
@@ -5509,7 +5527,11 @@ export class BotController {
         const wsId = parts[2];
         const runMode = parts[3] || 'matched';
         await this.clearWorkspacePromptButtons(wsId, chatId, messageId);
-        await this.handleRunJenkinsChoice(chatId, wsId, true, { isAfterRevert: false, mode: runMode });
+        await this.handleRunJenkinsChoice(chatId, wsId, true, {
+          isAfterRevert: false,
+          mode: runMode,
+          editMessageId: messageId
+        });
         return;
       }
 
@@ -9066,13 +9088,30 @@ export class BotController {
     chatId,
     wsId,
     shouldRun,
-    { isAfterRevert = false, mode = 'matched', jobIndex = -1 } = {}
+    { isAfterRevert = false, mode = 'matched', jobIndex = -1, editMessageId = null } = {}
   ) {
     const ws = this.getWorkspace(wsId);
     if (!ws) return;
     await this.clearWorkspacePromptButtons(ws.id);
     const wsLabel = this.getWorkspaceLabel(ws);
     const st = this.configStore.getWorkspaceState(ws.id);
+
+    const sendOrUpdateJenkinsProgress = async (text) => {
+      if (editMessageId) {
+        const edited = await this.#editWorkspaceMessage(ws, {
+          chatId,
+          messageId: editMessageId,
+          text
+        }).catch(() => null);
+        if (edited) {
+          return { message_id: editMessageId };
+        }
+      }
+      return this.#sendWorkspaceMessage(ws, {
+        chatId,
+        text
+      });
+    };
 
     if (!shouldRun) {
       if (isAfterRevert) {
@@ -9185,13 +9224,11 @@ export class BotController {
         const cmdNames = stagingCmdRepos
           .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
           .join(', ');
-        const progressMsg = await this.#sendWorkspaceMessage(ws, {
-          chatId,
-          text:
-            `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
+        const progressMsg = await sendOrUpdateJenkinsProgress(
+          `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
             `<b>${escapeHtml(wsLabel)}</b>\n\n` +
             `<code>${escapeHtml(cmdNames)}</code>`
-        });
+        );
 
         if (st.runningJenkins) {
           st.runningJenkins.progressMsgId = progressMsg?.message_id || null;
@@ -9277,17 +9314,15 @@ export class BotController {
     const preCmdLines = preJenkinsCmdRepos
       .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
       .join('\n');
-    const progressMsg = await this.#sendWorkspaceMessage(ws, {
-      chatId,
-      text:
-        preJenkinsCmdRepos.length > 0
-          ? `⚙️ <b>Running ${escapeHtml(preCmdPhrase)}…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(preCmdLines)}</code>`
-          : `🚀 <b>Triggered ${isMulti ? `${deployTargets.length} ` : ''}Jenkins deploy${isMulti ? 's in parallel' : ''}…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(jobNames)}</code>`
-    });
+    const progressMsg = await sendOrUpdateJenkinsProgress(
+      preJenkinsCmdRepos.length > 0
+        ? `⚙️ <b>Running ${escapeHtml(preCmdPhrase)}…</b>\n\n` +
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `<code>${escapeHtml(preCmdLines)}</code>`
+        : `🚀 <b>Triggered ${isMulti ? `${deployTargets.length} ` : ''}Jenkins deploy${isMulti ? 's in parallel' : ''}…</b>\n\n` +
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `<code>${escapeHtml(jobNames)}</code>`
+    );
 
     if (st.runningJenkins) {
       st.runningJenkins.progressMsgId = progressMsg?.message_id || null;
