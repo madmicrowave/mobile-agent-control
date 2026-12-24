@@ -4086,7 +4086,7 @@ private struct WorkspaceEditorFormView: View {
 
                                     // Line under Branch: Job Dropdowns & Inline Live / Staging / Production URLs
                                     if draft.ciProvider == "jenkins" {
-                                        let isMultiJenkins = draft.environmentMode == "multi" || !draft.prodJenkinsJobs.isEmpty || !repo.prodJenkinsJobs.isEmpty
+                                        let isMultiJenkins = draft.environmentMode == "multi"
                                         VStack(alignment: .leading, spacing: 10) {
                                             // Staging / Single-Level Jobs Column (Full Width)
                                             VStack(alignment: .leading, spacing: 4) {
@@ -4191,7 +4191,7 @@ private struct WorkspaceEditorFormView: View {
                                             .frame(maxWidth: .infinity, alignment: .leading)
 
                                             // Production Jobs Column
-                                            if draft.environmentMode == "multi" || !draft.prodJenkinsJobs.isEmpty || !repo.prodJenkinsJobs.isEmpty {
+                                            if draft.environmentMode == "multi" {
                                                 VStack(alignment: .leading, spacing: 4) {
                                                     HStack(alignment: .top, spacing: 8) {
                                                         HStack(spacing: 4) {
@@ -4414,8 +4414,9 @@ private struct WorkspaceEditorFormView: View {
                                         .padding(.vertical, 2)
 
                                     // Collapsible CLI Execution Commands
+                                    let isMultiCli = draft.environmentMode == "multi"
                                     let hasCommands = !repo.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                                      !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                      (isMultiCli && !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                     let isExpanded = isRepoCommandExpanded(for: repo)
 
                                     VStack(alignment: .leading, spacing: 6) {
@@ -4454,7 +4455,7 @@ private struct WorkspaceEditorFormView: View {
                                             VStack(alignment: .leading, spacing: 8) {
                                                 VStack(alignment: .leading, spacing: 3) {
                                                     HStack(spacing: 4) {
-                                                        Text("Staging Command")
+                                                        Text(draft.environmentMode == "multi" ? "Staging Command" : "Command")
                                                             .font(.system(size: 11, weight: .medium))
                                                             .foregroundColor(.secondary)
                                                         if !repo.stagingCommand.isEmpty {
@@ -4475,27 +4476,29 @@ private struct WorkspaceEditorFormView: View {
                                                         }
                                                 }
 
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    HStack(spacing: 4) {
-                                                        Text("Production Command")
-                                                            .font(.system(size: 11, weight: .medium))
-                                                            .foregroundColor(.secondary)
-                                                        if !repo.prodCommand.isEmpty {
-                                                            Circle()
-                                                                .fill(Color.purple)
-                                                                .frame(width: 5, height: 5)
-                                                        }
-                                                    }
-                                                    TextField("bash deploy_prod.sh --arg=ooo", text: $repo.prodCommand)
-                                                        .textFieldStyle(.roundedBorder)
-                                                        .font(.system(size: 11, design: .monospaced))
-                                                        .onChange(of: repo.prodCommand) { _, val in
-                                                            if !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                                                                !repo.deployEnabled {
-                                                                repo.deployEnabled = true
+                                                if draft.environmentMode == "multi" {
+                                                    VStack(alignment: .leading, spacing: 3) {
+                                                        HStack(spacing: 4) {
+                                                            Text("Production Command")
+                                                                .font(.system(size: 11, weight: .medium))
+                                                                .foregroundColor(.secondary)
+                                                            if !repo.prodCommand.isEmpty {
+                                                                Circle()
+                                                                    .fill(Color.purple)
+                                                                    .frame(width: 5, height: 5)
                                                             }
-                                                            syncRepoCommandExpansionState(for: repo)
                                                         }
+                                                        TextField("bash deploy_prod.sh --arg=ooo", text: $repo.prodCommand)
+                                                            .textFieldStyle(.roundedBorder)
+                                                            .font(.system(size: 11, design: .monospaced))
+                                                            .onChange(of: repo.prodCommand) { _, val in
+                                                                if !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                                                    !repo.deployEnabled {
+                                                                    repo.deployEnabled = true
+                                                                }
+                                                                syncRepoCommandExpansionState(for: repo)
+                                                            }
+                                                    }
                                                 }
 
                                                 Text("Executed inside repository folder before CI deploy, or directly when no CI job is mapped.")
@@ -4848,8 +4851,9 @@ private struct WorkspaceEditorFormView: View {
     }
 
     private func isRepoCommandExpanded(for repo: MACRepo) -> Bool {
+        let isMultiCli = draft.environmentMode == "multi"
         let hasCommands = !repo.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          (isMultiCli && !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         if !hasCommands {
             return vm.transientExpandedRepoCommands.contains(repo.id)
         }
@@ -4861,8 +4865,9 @@ private struct WorkspaceEditorFormView: View {
     }
 
     private func toggleRepoCommandExpansion(for repo: MACRepo) {
+        let isMultiCli = draft.environmentMode == "multi"
         let hasCommands = !repo.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          (isMultiCli && !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let currentlyExpanded = isRepoCommandExpanded(for: repo)
         let nextExpanded = !currentlyExpanded
 
@@ -4887,8 +4892,9 @@ private struct WorkspaceEditorFormView: View {
     }
 
     private func syncRepoCommandExpansionState(for repo: MACRepo) {
+        let isMultiCli = draft.environmentMode == "multi"
         let hasCommands = !repo.stagingCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          (isMultiCli && !repo.prodCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         var remembered = UserDefaults.standard.dictionary(forKey: "MACRepoCommandsExpansionState") as? [String: Bool] ?? [:]
         if hasCommands {
             let isExpanded = isRepoCommandExpanded(for: repo)

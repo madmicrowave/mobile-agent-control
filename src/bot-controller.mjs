@@ -940,7 +940,7 @@ export class BotController {
    * Returns all configured Production Jenkins job paths for a multi-environment workspace.
    */
   getWorkspaceProdJenkinsJobs(ws) {
-    if (!ws || ws.ciProvider === 'none' || ws.environmentMode !== 'multi') return [];
+    if (!ws || ws.ciProvider === 'none' || String(ws.environmentMode || '').trim().toLowerCase() !== 'multi') return [];
     const seen = new Set();
     const list = [];
     for (const j of ws.prodJenkinsJobs || []) {
@@ -973,6 +973,7 @@ export class BotController {
 
   hasWorkspaceProdDeploy(ws) {
     if (!ws || ws.ciProvider === 'none') return false;
+    if (String(ws.environmentMode || '').trim().toLowerCase() !== 'multi') return false;
     if (this.hasWorkspaceProdJenkins(ws)) return true;
     if (Array.isArray(ws.repos)) {
       return ws.repos.some((r) => r.deployEnabled !== false && Boolean(r.prodCommand && String(r.prodCommand).trim()));
@@ -1346,25 +1347,15 @@ export class BotController {
     const rawStagingAlias = String(ws.stagingUrl || ws.stagingLiveUrl || '').trim();
     const prodCandidate = explicitProd || repoProd;
 
-    if (ws.environmentMode === 'multi') {
+    if (String(ws.environmentMode || '').trim().toLowerCase() === 'multi') {
       const liveUrl = prodCandidate;
       const stagingCandidate = repoStaging || rawLiveField || rawStagingAlias;
       const stagingUrl = stagingCandidate && stagingCandidate !== liveUrl ? stagingCandidate : '';
       return { liveUrl, stagingUrl };
     }
 
-    if (prodCandidate) {
-      const stagingCandidate =
-        rawStagingAlias || repoStaging || (rawLiveField !== prodCandidate ? rawLiveField : '');
-      return {
-        liveUrl: prodCandidate,
-        stagingUrl: stagingCandidate && stagingCandidate !== prodCandidate ? stagingCandidate : ''
-      };
-    }
-
-    const liveUrl = repoStaging || rawLiveField;
-    const stagingUrl = rawStagingAlias && rawStagingAlias !== liveUrl ? rawStagingAlias : '';
-    return { liveUrl, stagingUrl };
+    const liveUrl = repoStaging || rawLiveField || rawStagingAlias || prodCandidate;
+    return { liveUrl, stagingUrl: '' };
   }
 
   /**
@@ -6591,9 +6582,10 @@ export class BotController {
     const hasDiff = await this.hasWorkspaceUncommittedDiff(freshWs);
     const keyboard = this.buildIdeSelectedKeyboard(freshWs, desktopSession, st, hasDiff);
 
+    const isMultiMode = String(freshWs.environmentMode || '').trim().toLowerCase() === 'multi';
     const allJobs = this.getWorkspaceJenkinsJobs(freshWs);
     const shortJobsSummary = allJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
-    const prodJobs = this.getWorkspaceProdJenkinsJobs(freshWs);
+    const prodJobs = isMultiMode ? this.getWorkspaceProdJenkinsJobs(freshWs) : [];
     const shortProdSummary = prodJobs.map((j) => shortJenkinsJobLabel(j)).join(', ');
     const enabledRepos =
       freshWs.ciProvider === 'none'
@@ -6604,9 +6596,9 @@ export class BotController {
     const stagingCmdRepos = enabledRepos.filter((r) =>
       Boolean(r.stagingCommand && String(r.stagingCommand).trim())
     );
-    const prodCmdRepos = enabledRepos.filter((r) =>
-      Boolean(r.prodCommand && String(r.prodCommand).trim())
-    );
+    const prodCmdRepos = isMultiMode
+      ? enabledRepos.filter((r) => Boolean(r.prodCommand && String(r.prodCommand).trim()))
+      : [];
     const formatRepoCliBlock = (repos, field) => {
       if (!repos || repos.length === 0) return '';
       const lines = repos.map(
@@ -6616,8 +6608,8 @@ export class BotController {
     };
 
     const hasStagingDeploy = allJobs.length > 0 || stagingCmdRepos.length > 0;
-    const hasProd = prodJobs.length > 0 || prodCmdRepos.length > 0;
-    const isMultiEnv = hasProd && (hasStagingDeploy || freshWs.environmentMode === 'multi');
+    const hasProd = isMultiMode && (prodJobs.length > 0 || prodCmdRepos.length > 0);
+    const isMultiEnv = isMultiMode && hasProd && (hasStagingDeploy || freshWs.environmentMode === 'multi');
     const modelInfo = this.resolveWorkspaceModel(freshWs);
 
     const currentEngine = freshWs.engine || 'agy';
@@ -10163,7 +10155,7 @@ export class BotController {
       return;
     }
 
-    if (this.isProductionDeploySkippedByBranch(ws, st)) {
+    if (!this.hasWorkspaceProdDeploy(ws) || this.isProductionDeploySkippedByBranch(ws, st)) {
       await this.handleOkConfirm(chatId, wsId);
       return;
     }

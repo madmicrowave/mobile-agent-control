@@ -633,8 +633,24 @@ export class ConfigStore {
 
       const rawEnvMode = String(ws.environmentMode || '').trim().toLowerCase();
       const hasAnyProdJob =
-        ws.prodJenkinsJobs.length > 0 || ws.repos.some((r) => Boolean(r.prodJenkinsJob));
-      ws.environmentMode = rawEnvMode === 'multi' || hasAnyProdJob ? 'multi' : 'single';
+        ws.prodJenkinsJobs.length > 0 ||
+        Boolean(ws.prodGithubWorkflow || ws.prodGcpTrigger) ||
+        ws.repos.some((r) =>
+          Boolean(
+            r.prodJenkinsJob ||
+              (Array.isArray(r.prodJenkinsJobs) && r.prodJenkinsJobs.length > 0) ||
+              r.prodGithubWorkflow ||
+              r.prodGcpTrigger
+          )
+        );
+      ws.environmentMode =
+        rawEnvMode === 'multi'
+          ? 'multi'
+          : rawEnvMode === 'single'
+            ? 'single'
+            : hasAnyProdJob
+              ? 'multi'
+              : 'single';
       if (ws.environmentMode === 'single') {
         ws.prodJenkinsJobs = [];
       }

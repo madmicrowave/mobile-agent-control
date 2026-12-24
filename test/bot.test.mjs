@@ -4209,11 +4209,12 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     gateRepo.stagingCommand = `echo "staging: $(pwd)" > "${stagingMarker}"`;
     gateRepo.prodCommand = `echo "prod: $(pwd)" > "${prodMarker}"`;
 
-    try {
-      // Verify Workspace Selected card shows Staging URL block before Production URL block with CLI commands last in each
     const prevEnvMode = ws.environmentMode;
     const prevProdUrl = ws.prodLiveUrl;
     const prevProdJobs = ws.prodJenkinsJobs;
+
+    try {
+      // Verify Workspace Selected card shows Staging URL block before Production URL block with CLI commands last in each
     ws.environmentMode = 'multi';
     ws.prodLiveUrl = 'https://payments-prod.example.com';
     ws.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
@@ -4223,21 +4224,21 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       mockTg.lastSent().text,
       /🌐 Staging URL:\n - https:\/\/payments\.example\.com\n🚀 Staging \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>\n\n🌐 Production URL:\n - https:\/\/payments-prod\.example\.com\n🏁 Prod \(1\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "prod:[\s\S]*?<\/code>/
     );
-    ws.environmentMode = prevEnvMode;
-    ws.prodLiveUrl = prevProdUrl;
-    ws.prodJenkinsJobs = prevProdJobs;
+    ws.environmentMode = 'single';
 
-    // Also verify single-environment mode places stagingCommand at the end of the Live block
-    const savedProdCmd = gateRepo.prodCommand;
-    gateRepo.prodCommand = '';
+    // Also verify single-environment mode places stagingCommand at the end of the Live block (ignoring leftover prod fields)
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('ide:sel:payments'));
     assert.match(
       mockTg.lastSent().text,
       /🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>\n⚙️ CLI Commands \(1\):\n - <b>payments_gate<\/b>: <code>echo "staging:[\s\S]*?<\/code>/
     );
-    assert.doesNotMatch(mockTg.lastSent().text, /Staging URL:/);
-    gateRepo.prodCommand = savedProdCmd;
+    assert.doesNotMatch(mockTg.lastSent().text, /Staging URL:|Production URL:|🏁 Prod/);
+
+    // Switch back to multi mode for end-to-end Staging -> Production CLI deploy flow
+    ws.environmentMode = 'multi';
+    ws.prodLiveUrl = 'https://payments-prod.example.com';
+    ws.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
 
     nextAgentBehavior = async () => {
       await fsp.writeFile(path.join(gateRepo.path, 'code_cli_test.txt'), 'cli command test\n');
@@ -4288,7 +4289,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       );
       assert.ok(mockTg.sentMessages.some((m) => /CLI Commands<\/b>/.test(m.text)));
     } finally {
-      // Cleanup markers and commands
+      // Cleanup markers, commands, and restore multi-env config fields
+      ws.environmentMode = prevEnvMode;
+      ws.prodLiveUrl = prevProdUrl;
+      ws.prodJenkinsJobs = prevProdJobs;
       await fsp.rm(stagingMarker, { force: true });
       await fsp.rm(prodMarker, { force: true });
       gateRepo.stagingCommand = '';
@@ -7671,6 +7675,108 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await configStore.saveConfig();
       await configStore.saveState();
       await fsp.rm(path.join(coreRepo.cloneDir, 'src', 'hashtag-check.js'), { force: true });
+    }
+  });
+
+  it('deploys strictly as single-environment with zero production deploy when environmentMode is single even if prod config remains', async () => {
+    const ws = configStore.config.workspaces.find((w) => w.id === 'payments');
+    assert.ok(ws);
+    const gateRepo = ws.repos.find((r) => r.name === 'payments_gate');
+    assert.ok(gateRepo);
+
+    const prevEnvMode = ws.environmentMode;
+    const prevProdJobs = [...(ws.prodJenkinsJobs || [])];
+    const prevProdLiveUrl = ws.prodLiveUrl;
+    const prevRepoProdJob = gateRepo.prodJenkinsJob;
+    const prevRepoProdJobs = [...(gateRepo.prodJenkinsJobs || [])];
+    const prevRepoProdUrl = gateRepo.prodLiveUrl;
+    const prevRepoProdCmd = gateRepo.prodCommand;
+    const prevAutoApprove = ws.autoApproveCommits;
+
+    const prodMarker = path.join(gateRepo.path, 'single_mode_no_prod.marker');
+    await fsp.rm(prodMarker, { force: true });
+
+    try {
+      // Leave full production settings populated in config while explicitly selecting 'single'
+      ws.environmentMode = 'single';
+      ws.autoApproveCommits = false;
+      ws.prodLiveUrl = 'https://payments-prod.example.com';
+      ws.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
+      gateRepo.prodJenkinsJob = 'HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE';
+      gateRepo.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
+      gateRepo.prodLiveUrl = 'https://payments-prod.example.com';
+      gateRepo.prodCommand = `echo "should-not-run" > "${prodMarker}"`;
+      await configStore.saveConfig();
+
+      // Reloading config must preserve explicit 'single' environmentMode (never flip back to 'multi')
+      const reloadedStore = new ConfigStore(configStore.dataDir);
+      await reloadedStore.init({ seedWorkspaces: [] });
+      const reloadedWs = reloadedStore.config.workspaces.find((w) => w.id === 'payments');
+      assert.equal(reloadedWs.environmentMode, 'single');
+      assert.equal(controller.hasWorkspaceProdDeploy(reloadedWs), false);
+      assert.deepEqual(controller.getWorkspaceProdJenkinsJobs(reloadedWs), []);
+
+      // Workspace Selected card must render strictly as Single (Live URL + Jenkins, no Staging/Prod URL or Prod CLI)
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('ide:sel:payments'));
+      const selectedCard = mockTg.lastSent();
+      assert.match(selectedCard.text, /🌐 Live:\n - https:\/\/payments\.example\.com/);
+      assert.doesNotMatch(selectedCard.text, /Staging URL:|Production URL:|🏁 Prod|should-not-run/);
+      await controller.handleUpdate(makeCallback('chat:new:payments'));
+
+      // Run a full turn -> commit -> single Jenkins deploy -> Is it okay (no prod deploy option!)
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(
+          path.join(coreRepo.cloneDir, 'single-override-check.js'),
+          'export const singleOnly = true;\n',
+          'utf8'
+        );
+        return { conversationId: 'conv-single-override', response: 'Updated single mode file.' };
+      };
+
+      await controller.handleUpdate(makeUserMsg('Deploy change in single mode'));
+      await controller.waitForBackgroundTasks();
+      await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+      assert.match(mockTg.lastSent().text, /Run Jenkins deploy\?/);
+      assert.doesNotMatch(mockTg.lastSent().text, /Run Staging Jenkins deploy\?/);
+
+      mockJenkins.triggeredBuilds.length = 0;
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(mockJenkins.triggeredBuilds.length, 1);
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
+
+      const okPrompt = mockTg.lastSent();
+      assert.match(okPrompt.text, /✅ <b>Jenkins Deploy Succeeded!<\/b>/);
+      assert.match(okPrompt.text, /🌐 Live:\n - https:\/\/payments\.example\.com/);
+      assert.doesNotMatch(okPrompt.text, /Staging Jenkins Deploy Succeeded|Prod deploy:|Staging URL/);
+
+      const buttons = okPrompt.reply_markup.inline_keyboard.flat();
+      assert.ok(buttons.some((b) => b.callback_data === 'ok:yes:payments' && /Yes \(Confirm\)/.test(b.text)));
+      assert.ok(!buttons.some((b) => b.callback_data.startsWith('ok:prod')));
+
+      // Even if a stale ok:prod callback arrives, single mode confirms without running prod jobs or prodCommand
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('ok:prod:payments'));
+      assert.equal(mockJenkins.triggeredBuilds.length, 1);
+      assert.equal(fs.existsSync(prodMarker), false);
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
+      assert.match(mockTg.lastSent().text, /Confirmed changes in <b>Payments Platform<\/b>\./);
+      assert.doesNotMatch(mockTg.lastSent().text, /skipped production deploy/);
+    } finally {
+      ws.environmentMode = prevEnvMode;
+      ws.autoApproveCommits = prevAutoApprove;
+      ws.prodJenkinsJobs = prevProdJobs;
+      ws.prodLiveUrl = prevProdLiveUrl;
+      gateRepo.prodJenkinsJob = prevRepoProdJob;
+      gateRepo.prodJenkinsJobs = prevRepoProdJobs;
+      gateRepo.prodLiveUrl = prevRepoProdUrl;
+      gateRepo.prodCommand = prevRepoProdCmd;
+      await configStore.saveConfig();
+      await fsp.rm(prodMarker, { force: true });
+      await fsp.rm(path.join(coreRepo.cloneDir, 'single-override-check.js'), { force: true });
     }
   });
 });

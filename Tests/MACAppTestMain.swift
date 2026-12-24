@@ -142,10 +142,11 @@ private func testConfigStoreRoundTrip() throws {
     expect(reloaded.workspaces[0].prodLiveUrl == "https://payment-book.com", "Prod Live URL preserved")
     expect(reloaded.workspaces[0].extraDirs == ["/Users/test/code/shared"], "Extra paths preserved")
 
-    // Switching to single mode clears prodJenkinsJobs on encode
+    // Switching to single mode keeps environmentMode == "single" and clears prodJenkinsJobs even when repo still has leftover prod settings
     cfg.workspaces[0].environmentMode = "single"
     try store.save(cfg)
     let singleReloaded = store.load()
+    expect(singleReloaded.workspaces[0].environmentMode == "single", "Explicit single environment mode must remain single even when repo prod fields exist")
     expect(singleReloaded.workspaces[0].prodJenkinsJobs.isEmpty, "Single mode clears prodJenkinsJobs")
     expect(
         MACPathUtils.defaultBrainDir().hasSuffix(".gemini/antigravity-cli/brain"),

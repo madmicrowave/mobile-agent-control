@@ -631,9 +631,15 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
             self.ciProvider = "none"
         }
 
-        let rawEnv = (try c.decodeIfPresent(String.self, forKey: .environmentMode) ?? "").lowercased()
-        let hasProd = !self.prodJenkinsJobs.isEmpty || !self.prodGithubWorkflow.isEmpty || !self.prodGcpTrigger.isEmpty || self.repos.contains(where: { !$0.prodJenkinsJob.isEmpty || !$0.prodGithubWorkflow.isEmpty || !$0.prodGcpTrigger.isEmpty })
-        self.environmentMode = (rawEnv == "multi" || hasProd) ? "multi" : "single"
+        let rawEnv = (try c.decodeIfPresent(String.self, forKey: .environmentMode) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasProd = !self.prodJenkinsJobs.isEmpty || !self.prodGithubWorkflow.isEmpty || !self.prodGcpTrigger.isEmpty || self.repos.contains(where: { !$0.prodJenkinsJob.isEmpty || !$0.prodJenkinsJobs.isEmpty || !$0.prodGithubWorkflow.isEmpty || !$0.prodGcpTrigger.isEmpty })
+        if rawEnv == "multi" {
+            self.environmentMode = "multi"
+        } else if rawEnv == "single" {
+            self.environmentMode = "single"
+        } else {
+            self.environmentMode = hasProd ? "multi" : "single"
+        }
         if self.environmentMode == "single" {
             self.prodJenkinsJobs = []
         }
