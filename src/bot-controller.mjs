@@ -199,14 +199,41 @@ export function formatWorkspaceHashtag(wsOrSlug) {
   return tag ? `#${tag}` : '';
 }
 
+function escapeRegexChars(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export function appendWorkspaceHashtag(text, wsOrSlug) {
   const body = String(text ?? '').replace(/\s+$/, '');
   const hashtag = formatWorkspaceHashtag(wsOrSlug);
   if (!hashtag) return body || String(text ?? '');
   if (!body) return hashtag;
-  if (body === hashtag || body.endsWith(`\n${hashtag}`)) {
+
+  const existingTagRegex = new RegExp(
+    `(?:^|[\\s>])${escapeRegexChars(hashtag)}(?=$|[\\s.,;:!?()\\[\\]<])`
+  );
+  if (existingTagRegex.test(body)) {
     return body;
   }
+
+  const labelCandidates = [];
+  if (wsOrSlug && typeof wsOrSlug === 'object') {
+    for (const candidate of [wsOrSlug.label, wsOrSlug.name]) {
+      const trimmed = String(candidate || '').trim();
+      if (trimmed) labelCandidates.push(trimmed);
+    }
+  }
+
+  for (const label of labelCandidates) {
+    const escapedLabel = escapeHtml(label);
+    const labelTokenRegex = new RegExp(
+      `<b>([^<\\n]*?(?<![A-Za-z0-9_])${escapeRegexChars(escapedLabel)}(?![A-Za-z0-9_])[^<\\n]*?)<\\/b>`
+    );
+    if (labelTokenRegex.test(body)) {
+      return body.replace(labelTokenRegex, `<b>$1</b> ${hashtag}`);
+    }
+  }
+
   return `${body}\n\n${hashtag}`;
 }
 
@@ -2090,7 +2117,7 @@ export class BotController {
             noticeMessageId: null
           };
         } catch (dlErr) {
-          await this.telegram.sendMessage({
+          await this.#sendWorkspaceMessage(ws, {
             chatId,
             text: `❌ Failed to download file from Telegram: ${escapeHtml(dlErr.message)}`
           });
@@ -2475,7 +2502,7 @@ export class BotController {
           incomingAttachment.preferredExt
         );
       } catch (dlErr) {
-        await this.telegram.sendMessage({
+        await this.#sendWorkspaceMessage(ws, {
           chatId,
           text: `❌ Failed to download file from Telegram: ${escapeHtml(dlErr.message)}`
         });
@@ -6008,17 +6035,18 @@ export class BotController {
       ]
     };
 
-    await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, null, ws);
   }
 
-  async editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId = null, userId = null) {
+  async editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId = null, userId = null, ws = null) {
+    const taggedText = ws ? appendWorkspaceHashtag(text, ws) : text;
     let result = null;
     if (editMessageId) {
       try {
         await this.telegram.editMessageText({
           chatId,
           messageId: editMessageId,
-          text,
+          text: taggedText,
           replyMarkup
         });
         result = { message_id: editMessageId };
@@ -6029,7 +6057,7 @@ export class BotController {
     if (!result) {
       result = await this.telegram.sendMessage({
         chatId,
-        text,
+        text: taggedText,
         replyMarkup
       });
     }
@@ -6080,7 +6108,7 @@ export class BotController {
       ]
     };
 
-    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, null, ws);
     if (sent?.message_id) {
       this.lastSettingsMenuByChat.set(chatId, {
         messageId: sent.message_id,
@@ -6135,7 +6163,7 @@ export class BotController {
       ]
     };
 
-    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, userId, ws);
     this.pendingSettingsInputByChat.set(String(chatId), {
       type: 'BRANCH',
       wsId: ws.id,
@@ -6174,7 +6202,7 @@ export class BotController {
     const branchName = String(rawBranchInput || '').trim();
     const isValid = await validateGitBranchName(branchName);
     if (!isValid) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `❌ Invalid git branch name: <code>${escapeHtml(branchName)}</code>.\n\nReply with a valid branch name (no spaces or <code>..</code>):`,
         replyMarkup: {
@@ -6247,7 +6275,7 @@ export class BotController {
       ]
     };
 
-    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, null, userId);
+    const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, null, userId, ws);
     this.pendingSettingsInputByChat.set(String(chatId), {
       type: 'BRANCH',
       wsId: ws.id,
@@ -6354,7 +6382,7 @@ export class BotController {
       ]
     };
 
-    await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId);
+    await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, null, ws);
   }
 
   async sendWorkspaceRepoInfo(chatId, wsId, editMessageId = null) {
@@ -6462,7 +6490,7 @@ export class BotController {
     );
 
     if (!matchedFam) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `⚠️ Choose one of the supported models below (${activeFamilies.map((f) => escapeHtml(f.label)).join(', ')}) and levels (<code>low</code> / <code>medium</code> / <code>high</code> / <code>xhigh</code>):`
       });
@@ -6482,7 +6510,7 @@ export class BotController {
     ws.modelLevel = resolved.effort;
     await this.configStore.saveConfig();
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `✅ <b>Updated AI model for ${escapeHtml(wsLabel)}</b>\n\n` +
@@ -6679,7 +6707,7 @@ export class BotController {
       }
     }
 
-    return await this.telegram.sendMessage({
+    return await this.#sendWorkspaceMessage(freshWs, {
       chatId,
       text: infoSections.join('\n\n'),
       replyMarkup: { inline_keyboard: keyboard }
@@ -6771,7 +6799,7 @@ export class BotController {
     }
 
     if (!desktopSession || !isDesktopSessionActive(desktopSession)) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `⚠️ <b>No Active Desktop Session Found</b>\n\nCould not find an active desktop session for <b>${escapeHtml(wsLabel)}</b> on this Mac.`
       });
@@ -6780,7 +6808,7 @@ export class BotController {
 
     const hasDiff = await this.hasWorkspaceUncommittedDiff(ws);
     if (!hasDiff) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `⚠️ <b>No Uncommitted Diff Found</b>\n\nThere is no uncommitted code diff in <b>${escapeHtml(wsLabel)}</b> to intercept.`
       });
@@ -6820,7 +6848,7 @@ export class BotController {
       `✨ <b>Ready to continue via Telegram!</b> Send your next instruction, code change request, or photo to proceed.`
     );
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text: cardLines.join('\n\n'),
       replyMarkup: {
@@ -6873,7 +6901,7 @@ export class BotController {
       ? `✅ <b>Same Chat</b> (<code>${escapeHtml(st.conversationId.slice(0, 8))}</code>)`
       : `✅ <b>Same Chat</b>`;
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `${sameChatHeader}\n\n` +
@@ -6917,7 +6945,7 @@ export class BotController {
     st.phase = 'IDLE';
     await this.configStore.saveState();
 
-    await this.telegram.sendMessage({
+    await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `🆕 <b>New Chat</b>\n\n` +
@@ -7036,7 +7064,7 @@ export class BotController {
 
     const { total, entries } = await this.#collectWorkspaceHistoryEntries(ws, st);
     if (entries.length === 0) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `📭 No messages found in <b>${escapeHtml(wsLabel)}</b> yet.`
       });
@@ -7046,7 +7074,7 @@ export class BotController {
     const chunks = buildWorkspaceHistoryChunks(wsLabel, total, entries);
     for (let i = 0; i < chunks.length; i++) {
       const isLast = i === chunks.length - 1;
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: chunks[i],
         ...(isLast
@@ -7070,7 +7098,7 @@ export class BotController {
 
     const { total, entries } = await this.#collectWorkspaceHistoryEntries(ws, st);
     if (entries.length === 0) {
-      await this.telegram.sendMessage({
+      await this.#sendWorkspaceMessage(ws, {
         chatId,
         text: `📭 No messages found in <b>${escapeHtml(wsLabel)}</b> yet.`
       });
@@ -7082,7 +7110,10 @@ export class BotController {
       chatId,
       filename: `${ws.id}-history-latest-${entries.length}.md`,
       content: markdown,
-      caption: `📄 <b>Full History &amp; Commits — ${escapeHtml(wsLabel)}</b> (Latest ${entries.length} of ${total})`
+      caption: appendWorkspaceHashtag(
+        `📄 <b>Full History &amp; Commits — ${escapeHtml(wsLabel)}</b> (Latest ${entries.length} of ${total})`,
+        ws
+      )
     });
   }
 

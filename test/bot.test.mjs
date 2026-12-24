@@ -1561,7 +1561,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(REPLY_BTN_SWITCH_IDE, '🔀 Workspace');
     assert.match(
       selectMsg.text,
-      /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b>\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
+      /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b> #payments\n<code>[^<]+<\/code>\n\n🧠 AI Model:[^\n]+\n\n🌐 Live:\n - https:\/\/payments\.example\.com\n🚀 Jenkins \(\d+\): <code>[^<]+<\/code>/
     );
     assert.doesNotMatch(selectMsg.text, /Staging URL:/);
     assert.doesNotMatch(selectMsg.text, /Production URL:/);
@@ -1627,7 +1627,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     );
     assert.match(
       mockTg.lastSent().text,
-      /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b>/
+      /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b> #payments/
     );
 
     // Without clicking ✅ Same Chat, typing a prompt immediately must auto-continue Same Chat!
@@ -1979,12 +1979,12 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     assert.ok(
       mockTg.sentMessages.some((m) =>
-        /🤖 Antigravity working…\n\n<b>Payments Platform<\/b>\n\n🧠/.test(m.text)
+        /🤖 Antigravity working…\n\n<b>Payments Platform<\/b> #payments\n\n🧠/.test(m.text)
       )
     );
     assert.ok(
       mockTg.editedMessages.some((e) =>
-        /🤖 Antigravity working…\n\n<b>Payments Platform<\/b>\n\n⚙️ <code>tool: read_file \(ACTIVE\)<\/code>/.test(
+        /🤖 Antigravity working…\n\n<b>Payments Platform<\/b> #payments\n\n⚙️ <code>tool: read_file \(ACTIVE\)<\/code>/.test(
           e.text
         )
       )
@@ -2040,7 +2040,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.doesNotMatch(mockTg.lastSent().text, /Last action:/);
     assert.match(
       mockTg.lastSent().text,
-      /^✅ Confirmed changes in <b>Payments Platform<\/b>\.\n\nReady for your next message!/
+      /^✅ Confirmed changes in <b>Payments Platform<\/b> #payments\.\n\nReady for your next message!/
     );
 
     await runGit(coreRepo.cloneDir, ['checkout', 'master']);
@@ -3356,6 +3356,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       deployEnabled: true,
       jenkinsJob: 'Prod/payments/payments.example.com-BACKOFFICE'
     });
+    await configStore.saveConfig();
 
     let turn1Resolver;
     const turn1Promise = new Promise((resolve) => {
@@ -7511,7 +7512,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     }
   });
 
-  it('appends #workspace_slug hashtag after a line break at the end of working, Jenkins, queued, and commit messages', async () => {
+  it('places #workspace_slug hashtag on same line after workspace name and falls back cleanly on all workspace messages', async () => {
     assert.equal(formatWorkspaceHashtag({ id: 'moniqs-ch' }), '#moniqs_ch');
     assert.equal(formatWorkspaceHashtag({ id: 'mac-os' }), '#mac_os');
     assert.equal(formatWorkspaceHashtag({ id: 'payments' }), '#payments');
@@ -7522,6 +7523,27 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(
       appendWorkspaceHashtag('Hello world\n\n#moniqs_ch', { id: 'moniqs-ch' }),
       'Hello world\n\n#moniqs_ch'
+    );
+    assert.equal(
+      appendWorkspaceHashtag(
+        '🤖 Antigravity working…\n\n<b>MAC OS</b>\n\n⚙️ <code>tool: edit_file</code>',
+        { id: 'mac-os', label: 'MAC OS' }
+      ),
+      '🤖 Antigravity working…\n\n<b>MAC OS</b> #mac_os\n\n⚙️ <code>tool: edit_file</code>'
+    );
+    assert.equal(
+      appendWorkspaceHashtag(
+        '🤖 Antigravity working…\n\n<b>MAC OS</b> #mac_os\n\n⚙️ <code>tool: edit_file</code>',
+        { id: 'mac-os', label: 'MAC OS' }
+      ),
+      '🤖 Antigravity working…\n\n<b>MAC OS</b> #mac_os\n\n⚙️ <code>tool: edit_file</code>'
+    );
+    assert.equal(
+      appendWorkspaceHashtag(
+        '🗂 <b>Workspace Selected</b>\n\n<b>moniqs.ch</b>\n<code>/Users/test</code>',
+        { id: 'moniqs-ch', label: 'moniqs.ch' }
+      ),
+      '🗂 <b>Workspace Selected</b>\n\n<b>moniqs.ch</b> #moniqs_ch\n<code>/Users/test</code>'
     );
 
     const paymentsWs = configStore.config.workspaces.find((w) => w.id === 'payments');
@@ -7554,6 +7576,30 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         )
       );
 
+      // Selecting workspace, New Chat, Same Chat, Settings, and History must include #moniqs_ch on the workspace name line
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('ide:sel:moniqs-ch'));
+      assert.match(
+        mockTg.lastSent().text,
+        /🗂 <b>Workspace Selected<\/b>\n\n<b>Payments Platform<\/b> #moniqs_ch\n/
+      );
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('chat:new:moniqs-ch'));
+      assert.match(
+        mockTg.lastSent().text,
+        /🆕 <b>New Chat<\/b>\n\n<b>Payments Platform<\/b> #moniqs_ch\n/
+      );
+
+      mockTg.clearSent();
+      mockTg.editedMessages.length = 0;
+      await controller.handleUpdate(makeCallback('cfg:ws:moniqs-ch'));
+      const projSettingsOut = mockTg.lastSent() || mockTg.editedMessages[mockTg.editedMessages.length - 1];
+      assert.match(
+        projSettingsOut.text,
+        /🛠️ <b>Payments Platform — Settings<\/b> #moniqs_ch\n/
+      );
+
       let releaseTurn;
       const turnStarted = new Promise((res) => {
         nextAgentBehavior = async (opts) => {
@@ -7578,47 +7624,55 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await turnStarted;
       await new Promise((r) => setTimeout(r, 30));
 
-      // Working status message & step edit end with \n\n#moniqs_ch
+      // Working status message places #moniqs_ch right after <b>Payments Platform</b> on the same line
       assert.ok(
         mockTg.sentMessages.some(
-          (m) => /🤖 Antigravity working…/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+          (m) =>
+            /🤖 Antigravity working…/.test(m.text) &&
+            /<b>Payments Platform<\/b> #moniqs_ch(?:\n|$)/.test(m.text) &&
+            !m.text.endsWith('\n\n#moniqs_ch')
         ),
-        'Expected working status message to end with \\n\\n#moniqs_ch'
+        'Expected working status message to place #moniqs_ch inline after workspace name'
       );
 
-      // Sending a message while working -> running notice + queue prompt + queued confirmation end with \n\n#moniqs_ch
+      // Sending a message while working -> running notice + queue prompt + queued confirmation put #moniqs_ch inline on workspace name line
       await controller.handleUpdate(makeUserMsg('Queued follow-up'));
       const queuePrompt = mockTg.lastSent();
-      assert.ok(
-        queuePrompt.text.endsWith('\n\n#moniqs_ch'),
-        `Expected queue prompt to end with \\n\\n#moniqs_ch, got: ${queuePrompt.text}`
+      assert.match(
+        queuePrompt.text,
+        /<b>Payments Platform<\/b> #moniqs_ch/,
+        `Expected queue prompt to place #moniqs_ch after workspace name, got: ${queuePrompt.text}`
       );
       await controller.handleUpdate(
         makeCallback(`agent:queue:moniqs-ch:${queuePrompt.reply_markup.inline_keyboard[0][0].callback_data.split(':').pop()}`, queuePrompt.message_id)
       );
       assert.ok(
         mockTg.editedMessages.some(
-          (e) => /Message queued/.test(e.text) && e.text.endsWith('\n\n#moniqs_ch')
+          (e) => /Message queued/.test(e.text) && /Payments Platform<\/b> #moniqs_ch/.test(e.text)
         ),
-        'Expected queued confirmation message edit to end with \\n\\n#moniqs_ch'
+        'Expected queued confirmation message edit to place #moniqs_ch after workspace name'
       );
 
-      // Finish first turn -> Agent response + Commit prompt end with \n\n#moniqs_ch
+      // Finish first turn -> Agent response + Commit prompt include #moniqs_ch on header line with workspace name
       releaseTurn();
       await firstRunPromise;
       await controller.waitForBackgroundTasks();
 
       assert.ok(
         mockTg.sentMessages.some(
-          (m) => /Agent Response/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+          (m) =>
+            /Agent Response/.test(m.text) &&
+            /<b>Payments Platform — Agent Response<\/b> #moniqs_ch/.test(m.text)
         ),
-        'Expected Agent Response to end with \\n\\n#moniqs_ch'
+        'Expected Agent Response to place #moniqs_ch on workspace title line'
       );
       assert.ok(
         mockTg.sentMessages.some(
-          (m) => /Changes made in/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+          (m) =>
+            /Changes made in/.test(m.text) &&
+            /<b>Changes made in Payments Platform<\/b> #moniqs_ch/.test(m.text)
         ),
-        'Expected commit prompt to end with \\n\\n#moniqs_ch'
+        'Expected commit prompt to place #moniqs_ch on workspace title line'
       );
 
       // Commit -> auto-runs queued turn #2 next -> finishes without changes -> Jenkins prompt -> Jenkins deploy -> Is it okay -> Confirmed
@@ -7651,9 +7705,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
       assert.ok(
         mockTg.sentMessages.some(
-          (m) => /Triggered .*Jenkins deploy/.test(m.text) && m.text.endsWith('\n\n#moniqs_ch')
+          (m) =>
+            /Triggered .*Jenkins deploy/.test(m.text) &&
+            /<b>Payments Platform<\/b> #moniqs_ch\n/.test(m.text)
         ),
-        'Expected Jenkins triggered message to end with \\n\\n#moniqs_ch'
+        'Expected Jenkins triggered message to place #moniqs_ch on workspace name line'
       );
       assert.ok(
         mockTg.sentMessages.some(
@@ -7664,9 +7720,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
       mockTg.clearSent();
       await controller.handleUpdate(makeCallback('ok:yes:moniqs-ch'));
-      assert.ok(
-        mockTg.lastSent().text.endsWith('\n\n#moniqs_ch'),
-        'Expected confirmed completion message to end with \\n\\n#moniqs_ch'
+      assert.match(
+        mockTg.lastSent().text,
+        /✅ Confirmed changes in <b>Payments Platform<\/b> #moniqs_ch\./,
+        'Expected confirmed completion message to place #moniqs_ch on workspace name line'
       );
     } finally {
       paymentsWs.id = prevId;
@@ -7763,7 +7820,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.equal(mockJenkins.triggeredBuilds.length, 1);
       assert.equal(fs.existsSync(prodMarker), false);
       assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
-      assert.match(mockTg.lastSent().text, /Confirmed changes in <b>Payments Platform<\/b>\./);
+      assert.match(mockTg.lastSent().text, /Confirmed changes in <b>Payments Platform<\/b> #payments\./);
       assert.doesNotMatch(mockTg.lastSent().text, /skipped production deploy/);
     } finally {
       ws.environmentMode = prevEnvMode;
