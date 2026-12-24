@@ -1852,7 +1852,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.doesNotMatch(mockTg.lastSent().text, /Last action:/);
     assert.match(
       mockTg.lastSent().text,
-      /Discarded uncommitted changes in <b>Payments Platform<\/b>.*Ready for your next message!/s
+      /Discarded uncommitted changes in <b>Payments Platform<\/b> \(did not commit\)\.\n\nReady for your next message!\n\n#payments$/
     );
     assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
 
@@ -5412,8 +5412,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         'Expected Auto-approved commit confirmation message'
       );
       assert.ok(
-        mockTg.sentMessages.some((m) => /Auto-approved &amp; completed/i.test(m.text)),
-        'Expected Auto-approved completion message after Jenkins success'
+        mockTg.sentMessages.some(
+          (m) => /Auto-approved &amp; completed/i.test(m.text) && m.text.endsWith('\n\n#payments')
+        ),
+        'Expected Auto-approved completion message after Jenkins success to end with hashtag after empty line'
       );
 
       // 3) Now verify "only if fail then stop for resolve": Jenkins FAILURE stops at AWAITING_OK_OR_REVERT

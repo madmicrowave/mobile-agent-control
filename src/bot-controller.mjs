@@ -879,6 +879,12 @@ export class BotController {
     return String(ws.label || ws.id || 'Workspace').trim();
   }
 
+  #withHashtagFooter(ws, text) {
+    const body = String(text ?? '').replace(/\s+$/, '');
+    const hashtag = formatWorkspaceHashtag(ws);
+    return hashtag ? `${body}\n\n${hashtag}` : body;
+  }
+
   async #sendWorkspaceMessage(ws, opts) {
     return this.telegram.sendMessage({
       ...opts,
@@ -2819,18 +2825,17 @@ export class BotController {
     const isAgentActive = Boolean(this.runtime.get(ws.id)?.abortAgent || st.phase === 'RUNNING_AGENT');
 
     const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
-    const hashtag = formatWorkspaceHashtag(ws);
-    const hashtagFooter = hashtag ? `\n\n${hashtag}` : '';
     const statusLine = isAgentActive
       ? 'It will be executed before Jenkins deployment once the current agent finishes.'
       : 'It will be executed once you complete or skip the current step.';
     return {
       preview,
-      text:
+      text: this.#withHashtagFooter(
+        ws,
         `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
-        `<i>"${escapeHtml(preview)}"</i>\n\n` +
-        `${statusLine}` +
-        hashtagFooter,
+          `<i>"${escapeHtml(preview)}"</i>\n\n` +
+          `${statusLine}`
+      ),
       replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, item.id, {
         includeRunAsFix: !isAgentActive && showRunAsFix
       })
@@ -5131,19 +5136,18 @@ export class BotController {
         }
 
         const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
-        const hashtag = formatWorkspaceHashtag(ws);
-        const hashtagFooter = hashtag ? `\n\n${hashtag}` : '';
         const statusLine = isAgentActive
           ? 'It will be executed before Jenkins deployment once the current agent finishes.'
           : 'It will be executed once you complete or skip the current step.';
         await this.#editWorkspaceMessage(ws, {
           chatId,
           messageId,
-          text:
+          text: this.#withHashtagFooter(
+            ws,
             `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
-            `<i>"${escapeHtml(preview)}"</i>\n\n` +
-            `${statusLine}` +
-            hashtagFooter,
+              `<i>"${escapeHtml(preview)}"</i>\n\n` +
+              `${statusLine}`
+          ),
           replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, candidateId, {
             includeRunAsFix: !isAgentActive && showRunAsFix
           })
@@ -8227,7 +8231,10 @@ export class BotController {
 
       await this.#sendWorkspaceMessage(ws, {
         chatId,
-        text: `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)}.</b>\n\nReady for your next message.`,
+        text: this.#withHashtagFooter(
+          ws,
+          `ℹ️ <b>No files were changed in ${escapeHtml(wsLabel)}.</b>\n\nReady for your next message.`
+        ),
         replyMarkup: MAIN_REPLY_KEYBOARD
       });
       return;
@@ -8507,9 +8514,11 @@ export class BotController {
 
     await this.#sendWorkspaceMessage(ws, {
       chatId,
-      text:
+      text: this.#withHashtagFooter(
+        ws,
         `🗑 Discarded uncommitted changes in <b>${escapeHtml(wsLabel)}</b> (did not commit).\n\n` +
-        `Ready for your next message!`,
+          `Ready for your next message!`
+      ),
       replyMarkup: MAIN_REPLY_KEYBOARD
     });
   }
@@ -8924,9 +8933,12 @@ export class BotController {
     const cleanSummary = String(summaryHtml || '').trim();
     await this.#sendWorkspaceMessage(ws, {
       chatId,
-      text: cleanSummary
-        ? `${cleanSummary}\n\n✅ <b>Auto-approved &amp; completed in ${escapeHtml(wsLabel)}.</b> Ready for your next message!`
-        : `✅ <b>Auto-approved &amp; completed in ${escapeHtml(wsLabel)}.</b>\n\nReady for your next message!`,
+      text: this.#withHashtagFooter(
+        ws,
+        cleanSummary
+          ? `${cleanSummary}\n\n✅ <b>Auto-approved &amp; completed in ${escapeHtml(wsLabel)}.</b> Ready for your next message!`
+          : `✅ <b>Auto-approved &amp; completed in ${escapeHtml(wsLabel)}.</b>\n\nReady for your next message!`
+      ),
       replyMarkup: MAIN_REPLY_KEYBOARD
     });
 
@@ -9123,10 +9135,12 @@ export class BotController {
 
         await this.#sendWorkspaceMessage(ws, {
           chatId,
-          text:
+          text: this.#withHashtagFooter(
+            ws,
             `⏭ Skipped Jenkins after revert.\n\n` +
-            `Bad commit remains reverted on <code>origin</code>.\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b> is ready for your next message!`,
+              `Bad commit remains reverted on <code>origin</code>.\n\n` +
+              `<b>${escapeHtml(wsLabel)}</b> is ready for your next message!`
+          ),
           replyMarkup: MAIN_REPLY_KEYBOARD
         });
         if (st.messageQueue && st.messageQueue.length > 0) {
@@ -10239,14 +10253,13 @@ export class BotController {
     st.lastError = null;
     await this.configStore.saveState();
 
-    const hashtag = formatWorkspaceHashtag(ws);
-    const hashtagFooter = hashtag ? `\n\n${hashtag}` : '';
     await this.#sendWorkspaceMessage(ws, {
       chatId,
-      text:
+      text: this.#withHashtagFooter(
+        ws,
         `✅ Confirmed changes in <b>${escapeHtml(wsLabel)}</b>${hasProd ? ' (skipped production deploy)' : ''}.\n\n` +
-        `Ready for your next message!` +
-        hashtagFooter,
+          `Ready for your next message!`
+      ),
       replyMarkup: MAIN_REPLY_KEYBOARD
     });
 
@@ -10737,9 +10750,11 @@ export class BotController {
         : '✅ <b>Production Jenkins Deploy Succeeded!</b>';
       await this.#sendWorkspaceMessage(liveWs, {
         chatId,
-        text:
+        text: this.#withHashtagFooter(
+          liveWs,
           `${heading}\n\n${buildSummary}${prodLiveLinkLine}\n\n` +
-          `Confirmed &amp; deployed to production in <b>${escapeHtml(wsLabel)}</b>.\n\nReady for your next message!`,
+            `Confirmed &amp; deployed to production in <b>${escapeHtml(wsLabel)}</b>.\n\nReady for your next message!`
+        ),
         replyMarkup: MAIN_REPLY_KEYBOARD
       });
 
@@ -10876,11 +10891,13 @@ export class BotController {
 
     await this.#sendWorkspaceMessage(liveWs, {
       chatId,
-      text:
+      text: this.#withHashtagFooter(
+        liveWs,
         `✅ <b>Production ${escapeHtml(localPhrase)} finished!</b>\n\n` +
-        `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-        `${cmdSummary}${prodLiveLinkLine}\n\n` +
-        `Ready for your next message!`,
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `${cmdSummary}${prodLiveLinkLine}\n\n` +
+          `Ready for your next message!`
+      ),
       replyMarkup: MAIN_REPLY_KEYBOARD
     });
 
@@ -10944,7 +10961,10 @@ export class BotController {
 
         await this.#sendWorkspaceMessage(ws, {
           chatId,
-          text: `✅ Revert complete (no Jenkins job mapped).\n\nReady for your next message in <b>${escapeHtml(wsLabel)}</b>!`,
+          text: this.#withHashtagFooter(
+            ws,
+            `✅ Revert complete (no Jenkins job mapped).\n\nReady for your next message in <b>${escapeHtml(wsLabel)}</b>!`
+          ),
           replyMarkup: MAIN_REPLY_KEYBOARD
         });
         if (st.messageQueue && st.messageQueue.length > 0) {
