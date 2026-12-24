@@ -4570,6 +4570,26 @@ export class BotController {
         return;
       }
 
+      if (data.startsWith('cfg:env:')) {
+        const wsId = data.slice('cfg:env:'.length);
+        this.pendingSettingsInputByChat.delete(String(chatId));
+        await this.configStore.reloadConfigIfChanged().catch(() => {});
+        const ws = this.getWorkspace(wsId);
+        if (ws) {
+          const isCurrentlyMulti =
+            String(ws.environmentMode || '').trim().toLowerCase() === 'multi';
+          ws.environmentMode = isCurrentlyMulti ? 'single' : 'multi';
+          await this.configStore.saveConfig();
+          this.log(
+            'config',
+            `Toggled deploy mode for workspace "${this.getWorkspaceLabel(ws)}" to ${ws.environmentMode}`,
+            this.getWorkspaceLabel(ws)
+          );
+          await this.sendProjectSettingsMenu(chatId, wsId, messageId);
+        }
+        return;
+      }
+
       if (data.startsWith('cfg:mdl:')) {
         const wsId = data.slice('cfg:mdl:'.length);
         this.pendingSettingsInputByChat.delete(String(chatId));
@@ -6094,13 +6114,21 @@ export class BotController {
     const engineLabel = this.getEngineLabel(ws.engine || 'agy');
     const modelInfo = this.resolveWorkspaceModel(ws);
     const branchLabel = this.getWorkspaceBranchLabel(ws);
+    const isMultiMode = String(ws.environmentMode || '').trim().toLowerCase() === 'multi';
+    const deployModeLabel = isMultiMode ? 'Multi' : 'Single';
 
     const text =
-      `🛠️ <b>${escapeHtml(wsLabel)} — Settings</b>\n\n` +
+      `⚙️ <b>Settings</b>\n\n` +
+      `<b>${escapeHtml(wsLabel)}</b>\n\n` +
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
       `• <b>AI Model:</b> <code>${escapeHtml(modelInfo.displayLabel)}</code>\n` +
       `• <b>Message History:</b> <code>${FIXED_HISTORY_COUNT} messages</code>\n` +
-      `• <b>Branch:</b> <code>${escapeHtml(branchLabel)}</code>`;
+      `• <b>Branch:</b> <code>${escapeHtml(branchLabel)}</code>\n` +
+      `• <b>Deploy Mode:</b> <code>${deployModeLabel}</code>`;
+
+    const envToggleText = isMultiMode
+      ? '🔀 Multi / Single: Multi'
+      : '🔀 Multi / Single: Single';
 
     const replyMarkup = {
       inline_keyboard: [
@@ -6112,6 +6140,7 @@ export class BotController {
           { text: '🌿 Branch', callback_data: `cfg:br:${ws.id}` },
           { text: '💬 Go to Chat', callback_data: `cfg:chat:${ws.id}` }
         ],
+        [{ text: envToggleText, callback_data: `cfg:env:${ws.id}` }],
         [{ text: '« Back', callback_data: 'cfg:menu' }]
       ]
     };

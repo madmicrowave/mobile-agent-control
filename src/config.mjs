@@ -651,9 +651,6 @@ export class ConfigStore {
             : hasAnyProdJob
               ? 'multi'
               : 'single';
-      if (ws.environmentMode === 'single') {
-        ws.prodJenkinsJobs = [];
-      }
     }
   }
 

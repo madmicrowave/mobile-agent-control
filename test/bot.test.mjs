@@ -2238,7 +2238,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     mockTg.clearSent();
     await controller.handleUpdate(makeCallback('cfg:ws:payments'));
     const projSettingsMsg = mockTg.lastSentOrEdited();
-    assert.match(projSettingsMsg.text, /Payments Platform — Settings/);
+    assert.match(projSettingsMsg.text, /⚙️ <b>Settings<\/b>\n\n<b>Payments Platform<\/b> #payments\n/);
     const projCbs = (projSettingsMsg.reply_markup?.inline_keyboard || [])
       .flat()
       .map((b) => b.callback_data);
@@ -2246,6 +2246,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.ok(projCbs.includes('cfg:hist:payments'));
     assert.ok(projCbs.includes('cfg:br:payments'));
     assert.ok(projCbs.includes('cfg:chat:payments'));
+    assert.ok(projCbs.includes('cfg:env:payments'));
     assert.ok(!projCbs.some((cb) => cb.startsWith('ide:del:')));
     assert.doesNotMatch(projSettingsMsg.text, /Jenkins/i);
 
@@ -6339,20 +6340,22 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.ok(multiBtn);
       assert.equal(multiBtn.text, '🛠️ Multi Repo App');
 
-      // 2. Enter Project Settings Hub -> shows AI Model, Message History, Branch, Go to Chat
+      // 2. Enter Project Settings Hub -> shows ⚙️ Settings + workspace hashtag + AI Model, Message History, Branch, Go to Chat, Multi/Single toggle
       mockTg.clearSent();
       await controller.handleUpdate(makeCallback('cfg:ws:multi-branch-ws', settingsMsg.message_id));
       const hubMsg = mockTg.lastSentOrEdited();
-      assert.match(hubMsg.text, /Multi Repo App — Settings/);
+      assert.match(hubMsg.text, /⚙️ <b>Settings<\/b>\n\n<b>Multi Repo App<\/b> #multi_branch_ws\n\n/);
       assert.match(hubMsg.text, /AI Model:/);
       assert.match(hubMsg.text, /Message History:/);
       assert.match(hubMsg.text, /Branch:.*master/);
+      assert.match(hubMsg.text, /Deploy Mode:/);
       const hubCbs = hubMsg.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
       assert.deepEqual(hubCbs, [
         'cfg:mdl:multi-branch-ws',
         'cfg:hist:multi-branch-ws',
         'cfg:br:multi-branch-ws',
         'cfg:chat:multi-branch-ws',
+        'cfg:env:multi-branch-ws',
         'cfg:menu'
       ]);
 
@@ -6401,7 +6404,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.match(histOutputMsg.text, /Added idempotency key check/);
       assert.match(histOutputMsg.text, /a1b2c3d/);
       assert.match(histOutputMsg.text, /svc_core/);
-      assert.match(mockTg.lastSent().text, /Multi Repo App — Settings/);
+      assert.match(mockTg.lastSent().text, /⚙️ <b>Settings<\/b>\n\n<b>Multi Repo App<\/b> #multi_branch_ws\n/);
 
       // Clicking Full History & Commits File sends downloadable .md document with complete commit data
       const fileBtn = histOutputMsg.reply_markup?.inline_keyboard
@@ -6415,7 +6418,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.match(mockTg.sentDocuments[0].document.content, /src\/webhook\.php/);
 
       const settingsAfterHist = mockTg.sentMessages.findLast((m) =>
-        /Multi Repo App — Settings/.test(m.text)
+        /⚙️ <b>Settings<\/b>\n\n<b>Multi Repo App<\/b>/.test(m.text)
       );
       assert.ok(settingsAfterHist);
 
@@ -7598,7 +7601,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       const projSettingsOut = mockTg.lastSent() || mockTg.editedMessages[mockTg.editedMessages.length - 1];
       assert.match(
         projSettingsOut.text,
-        /🛠️ <b>Payments Platform — Settings<\/b> #moniqs_ch\n/
+        /⚙️ <b>Settings<\/b>\n\n<b>Payments Platform<\/b> #moniqs_ch\n/
       );
 
       let releaseTurn;
@@ -7929,5 +7932,54 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
     await fsp.rm(path.join(coreRepo.cloneDir, 'queued-step-1.txt'), { force: true });
     await fsp.rm(path.join(coreRepo.cloneDir, 'queued-step-2.txt'), { force: true });
+  });
+
+  it('formats Project Settings header with Settings + workspace hashtag and toggles Multi/Single deploy mode via button', async () => {
+    const ws = configStore.config.workspaces.find((w) => w.id === 'payments');
+    assert.ok(ws);
+    const prevMode = ws.environmentMode;
+    const prevProdJobs = [...(ws.prodJenkinsJobs || [])];
+
+    try {
+      ws.environmentMode = 'multi';
+      ws.prodJenkinsJobs = ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE'];
+      await configStore.saveConfig();
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:ws:payments'));
+      const firstMsg = mockTg.lastSentOrEdited();
+      assert.match(
+        firstMsg.text,
+        /^⚙️ <b>Settings<\/b>\n\n<b>Payments Platform<\/b> #payments\n\n• <b>AI Engine:<\/b>/
+      );
+      assert.match(firstMsg.text, /• <b>Deploy Mode:<\/b> <code>Multi<\/code>/);
+      const firstEnvBtn = firstMsg.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'cfg:env:payments');
+      assert.equal(firstEnvBtn?.text, '🔀 Multi / Single: Multi');
+
+      // Click toggle -> switches workspace to single and updates button & card immediately
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:env:payments', firstMsg.message_id));
+      const singleMsg = mockTg.lastSentOrEdited();
+      assert.equal(ws.environmentMode, 'single');
+      assert.match(singleMsg.text, /• <b>Deploy Mode:<\/b> <code>Single<\/code>/);
+      const singleEnvBtn = singleMsg.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data === 'cfg:env:payments');
+      assert.equal(singleEnvBtn?.text, '🔀 Multi / Single: Single');
+
+      // Click toggle again -> switches back to multi and keeps configured prodJenkinsJobs intact
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:env:payments', singleMsg.message_id));
+      const backMultiMsg = mockTg.lastSentOrEdited();
+      assert.equal(ws.environmentMode, 'multi');
+      assert.deepEqual(ws.prodJenkinsJobs, ['HOSTEGATOR/PAYMENT-BOOK/payment-book.com-GATE']);
+      assert.match(backMultiMsg.text, /• <b>Deploy Mode:<\/b> <code>Multi<\/code>/);
+    } finally {
+      ws.environmentMode = prevMode;
+      ws.prodJenkinsJobs = prevProdJobs;
+      await configStore.saveConfig();
+    }
   });
 });
