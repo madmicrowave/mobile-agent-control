@@ -2398,6 +2398,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     await controller.handleUpdate(makeCallback('eng:payments:agy', step1Msg.message_id));
     const step2Msg = mockTg.lastSentOrEdited();
     assert.match(step2Msg.text, /Step 2 of 2/i);
+    assert.ok(!/Choose a model and effort level/i.test(step2Msg.text));
     assert.match(step2Msg.text, /AI Engine:/);
     assert.match(step2Msg.text, /AI Model:/);
     assert.match(step2Msg.text, /Model Level:/);

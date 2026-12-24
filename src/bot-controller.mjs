@@ -6352,8 +6352,7 @@ export class BotController {
       `• <b>AI Engine:</b> <code>${escapeHtml(engineLabel)}</code>\n` +
       `• <b>AI Model:</b> <code>${escapeHtml(updatedModelInfo.modelId || DEFAULT_AGY_MODEL_ID)}</code>\n` +
       `• <b>Model Level:</b> <code>${escapeHtml(updatedModelInfo.effort || DEFAULT_AGY_MODEL_LEVEL)}</code>\n\n` +
-      `<b>Step 2 of 2: Select Model & Level</b>\n\n` +
-      `Choose a model and effort level for <b>${escapeHtml(engineLabel)}</b>:`;
+      `<b>Step 2 of 2: Select Model & Level</b>`;
 
     const engineActionRow =
       currentEngine === 'agy'
