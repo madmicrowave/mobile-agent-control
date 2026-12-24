@@ -2660,6 +2660,14 @@ export class BotController {
   }
 
   #buildRunningAgentNotice(wsLabel, st) {
+    if (st.activeTurn?.isAutoCommitFix) {
+      const jobLine =
+        st.activeTurn?.failedJobLabel && st.activeTurn.failedJobLabel !== 'Jenkins build'
+          ? `\n\n🔨 <b>Jenkins Error Fix:</b> <code>${escapeHtml(st.activeTurn.failedJobLabel)}</code>`
+          : '';
+      const text = `🔧 Antigravity is currently fixing the Jenkins build error in <b>${escapeHtml(wsLabel)}</b>.${jobLine}`;
+      return { text, promptSnippet: jobLine, replyToMessageId: st.activeTurn?.statusMessageId || undefined };
+    }
     const activePrompt =
       st.activeTurn?.prompt ||
       st.activeTurn?.promptText ||
@@ -7287,6 +7295,8 @@ export class BotController {
 
     if (isAddFix && st.activeTurn) {
       st.activeTurn.fixPrompt = promptText;
+      st.activeTurn.isAddFix = true;
+      st.activeTurn.queueInfo = null;
       if (chatId) {
         st.activeTurn.chatId = chatId;
       }
@@ -7650,24 +7660,42 @@ export class BotController {
             const stepLabel = evt.toolName
               ? `${evt.stepType}: ${evt.toolName} (${evt.state})`
               : `${evt.stepType} (${evt.state})`;
-            const qInfo = st.activeTurn?.queueInfo;
-            const qTag = qInfo?.queueTag || (qInfo?.queueNumber ? `#${qInfo.queueNumber}` : '');
-            const noticeHeader = qInfo?.noticeHeader
-              ? `${qInfo.noticeHeader}\n\n`
-              : '';
-            const anchorSnippet = qInfo?.anchorLink ? `\n${qInfo.anchorLink}` : '';
-            const queueSnippet = qTag
-              ? `📥 <b>Queued Request (${qTag})</b>\n<i>"${escapeHtml(qInfo.promptText)}"</i>${anchorSnippet}\n\n`
-              : '';
-            this.#editWorkspaceMessage(ws, {
-              chatId,
-              messageId: statusMessageId,
-              text:
+            let progressText;
+            if (isAutoCommitFix) {
+              const jobLine =
+                st.activeTurn?.failedJobLabel && st.activeTurn.failedJobLabel !== 'Jenkins build'
+                  ? `🔨 <code>${escapeHtml(st.activeTurn.failedJobLabel)}</code>\n`
+                  : '';
+              progressText =
+                `🔧 <b>Fixing Jenkins build error with AI…</b>\n\n` +
+                `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+                jobLine +
+                `⚙️ <code>${escapeHtml(stepLabel)}</code>`;
+            } else if (isAddFix) {
+              progressText =
+                `🔧 <b>Applying fix in ${escapeHtml(wsLabel)}…</b>\n\n` +
+                `⚙️ <code>${escapeHtml(stepLabel)}</code>`;
+            } else {
+              const qInfo = st.activeTurn?.queueInfo;
+              const qTag = qInfo?.queueTag || (qInfo?.queueNumber ? `#${qInfo.queueNumber}` : '');
+              const noticeHeader = qInfo?.noticeHeader
+                ? `${qInfo.noticeHeader}\n\n`
+                : '';
+              const anchorSnippet = qInfo?.anchorLink ? `\n${qInfo.anchorLink}` : '';
+              const queueSnippet = qTag
+                ? `📥 <b>Queued Request (${qTag})</b>\n<i>"${escapeHtml(qInfo.promptText)}"</i>${anchorSnippet}\n\n`
+                : '';
+              progressText =
                 noticeHeader +
                 `🤖 Antigravity working…\n\n` +
                 `<b>${escapeHtml(wsLabel)}</b>\n\n` +
                 queueSnippet +
-                `⚙️ <code>${escapeHtml(stepLabel)}</code>`,
+                `⚙️ <code>${escapeHtml(stepLabel)}</code>`;
+            }
+            this.#editWorkspaceMessage(ws, {
+              chatId,
+              messageId: statusMessageId,
+              text: progressText,
               replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st)
             }).catch(() => {});
           }
@@ -10950,18 +10978,32 @@ export class BotController {
         id: `turn_${Date.now()}`,
         createdAt: this.nowProvider().toISOString(),
         prompt: fixPrompt,
-        commits: []
+        commits: [],
+        isAutoCommitFix: true,
+        failedJobLabel: failedJobStr
       };
     } else {
       st.activeTurn.fixPrompt = fixPrompt;
+      st.activeTurn.queueInfo = null;
+      st.activeTurn.userMessageId = null;
+      st.activeTurn.isAutoCommitFix = true;
+      st.activeTurn.isAddFix = false;
+      st.activeTurn.failedJobLabel = failedJobStr;
     }
     await this.configStore.saveState();
 
+    const modelInfo = this.resolveWorkspaceModel(ws);
+    const jobLine =
+      failedJobStr && failedJobStr !== 'Jenkins build'
+        ? `🔨 <code>${escapeHtml(failedJobStr)}</code>\n`
+        : '';
     const statusMsg = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         `🔧 <b>Fixing Jenkins build error with AI…</b>\n\n` +
         `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+        jobLine +
+        `🧠 <code>${escapeHtml(modelInfo.displayLabel)}</code>\n` +
         `<i>Analyzing failure log and applying fixes…</i>`,
       replyMarkup: this.#buildRunningAgentReplyMarkup(ws, st)
     });

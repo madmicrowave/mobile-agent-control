@@ -7837,4 +7837,97 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       await fsp.rm(path.join(coreRepo.cloneDir, 'single-override-check.js'), { force: true });
     }
   });
+
+  it('shows AI Jenkins autofix status and progress instead of stale queued skipping header after Fix Error on a queued turn', async () => {
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+
+    let resolveFirstRun = null;
+    nextAgentBehavior = async () =>
+      new Promise((resolve) => {
+        resolveFirstRun = resolve;
+      });
+
+    // 1) Start first message (blocks in agent)
+    await controller.handleUpdate(makeUserMsg('First slow task in payments'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 2) Queue second message while first is running
+    const queuedPrompt = '1. Pp download receipt dont work!';
+    await controller.handleUpdate(makeUserMsg(queuedPrompt));
+    const qGate = mockTg.lastSent();
+    const qBtn = qGate.reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith('agent:queue:payments:'));
+    assert.ok(qBtn, 'Expected queue button while first run is active');
+    await controller.handleUpdate(makeCallback(qBtn.callback_data, qGate.message_id));
+
+    // 3) Finish first run -> Commit -> Yes auto-skips Jenkins and executes queued turn (#1) with queueInfo
+    nextAgentBehavior = async () => {
+      await fsp.writeFile(path.join(coreRepo.cloneDir, 'queued-step-2.txt'), 'broken\n', 'utf8');
+      return { conversationId: 'conv-fix-queue-1', response: 'Queued task finished.' };
+    };
+    await fsp.writeFile(path.join(coreRepo.cloneDir, 'queued-step-1.txt'), 'v1\n', 'utf8');
+    resolveFirstRun({ conversationId: 'conv-fix-queue-1', response: 'First finished.' });
+    await controller.waitForBackgroundTasks();
+
+    // Commit first run's changes -> Yes -> executes queued message (#1)
+    await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+    await controller.waitForBackgroundTasks();
+
+    // Commit queued turn & trigger Jenkins which fails
+    await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+    mockJenkins.setNextOutcome('FAILURE', 'ERROR: ReceiptController compile error on line 42\nFinished: FAILURE');
+    await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+    await controller.waitForBackgroundTasks();
+
+    const failMsg = mockTg.lastSent();
+    assert.match(failMsg.text, /Jenkins Build Failed/);
+    assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
+
+    // 4) Click Fix Error -> must show Jenkins AI autofix status & tool progress, NEVER stale Skipping Jenkins / Queued Request
+    let releaseFixRun = null;
+    let resolveFixStarted = null;
+    const fixStartedPromise = new Promise((resolve) => {
+      resolveFixStarted = resolve;
+    });
+    nextAgentBehavior = async (opts) => {
+      opts.onStepEvent?.({ stepType: 'tool', toolName: 'read_file', state: 'ACTIVE' });
+      resolveFixStarted?.();
+      return new Promise((resolve) => {
+        releaseFixRun = resolve;
+      });
+    };
+
+    try {
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('fix:err:payments', failMsg.message_id));
+      await fixStartedPromise;
+      await new Promise((r) => setTimeout(r, 20));
+
+      const allFixTexts = [
+        ...mockTg.sentMessages.map((m) => m.text),
+        ...mockTg.editedMessages.map((m) => m.text)
+      ];
+      assert.ok(allFixTexts.length >= 2, 'Expected initial status and tool progress edit during Fix Error');
+      for (const msgText of allFixTexts) {
+        assert.match(msgText, /Fixing Jenkins build error with AI/);
+        assert.doesNotMatch(msgText, /Skipping Jenkins deploy/);
+        assert.doesNotMatch(msgText, /Queued Request/);
+        assert.doesNotMatch(msgText, /Pp download receipt/);
+      }
+      const editedFixMsg = mockTg.editedMessages.find((m) => /read_file/.test(m.text));
+      assert.ok(editedFixMsg, 'Expected tool progress edit to show Fixing Jenkins build error with AI');
+    } finally {
+      await fsp.writeFile(path.join(coreRepo.cloneDir, 'queued-step-2.txt'), 'fixed\n', 'utf8');
+      releaseFixRun?.({ conversationId: 'conv-fix-queue-1', response: 'Fixed build error.' });
+      await controller.waitForBackgroundTasks();
+    }
+
+    mockJenkins.setNextOutcome('SUCCESS', 'Build succeeded!\nFinished: SUCCESS');
+    await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+    await controller.waitForBackgroundTasks();
+    await controller.handleUpdate(makeCallback('ok:yes:payments'));
+
+    await fsp.rm(path.join(coreRepo.cloneDir, 'queued-step-1.txt'), { force: true });
+    await fsp.rm(path.join(coreRepo.cloneDir, 'queued-step-2.txt'), { force: true });
+  });
 });
