@@ -167,7 +167,7 @@ function phaseIcon(phase) {
     case 'RUNNING_JENKINS':
     case 'RUNNING_PROD_JENKINS':
     case 'RUNNING_REVERT_JENKINS':
-      return '⏳';
+      return '🟠';
     default:
       return '🟣';
   }
@@ -5624,7 +5624,7 @@ export class BotController {
         chatId,
         text:
           workspaces.length > 0
-            ? `${heading}\n\n🟢 <i>Ready</i>\n⏳ <i>Running</i>\n🟣 <i>Waiting for your Yes/No</i>${tagsSection}`
+            ? `${heading}\n\n🟢 <i>Ready</i>\n🟠 <i>Running</i>\n🟣 <i>Waiting for your Yes/No</i>${tagsSection}`
             : `No Workspaces configured yet.\n\nOpen <b>MAC → Settings</b> in your macOS menu bar to add a Workspace.`,
         replyMarkup: { inline_keyboard: rows }
       });

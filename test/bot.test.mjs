@@ -1512,7 +1512,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const ideMenuMsg = mockTg.lastSent();
     assert.match(
       ideMenuMsg.text,
-      /🗂 <b>Select a Workspace<\/b>\n\n🟢 <i>Ready<\/i>\n⏳ <i>Running<\/i>\n🟣 <i>Waiting for your Yes\/No<\/i>\n\n<b>TAGS<\/b>\n#payments #portal$/
+      /🗂 <b>Select a Workspace<\/b>\n\n🟢 <i>Ready<\/i>\n🟠 <i>Running<\/i>\n🟣 <i>Waiting for your Yes\/No<\/i>\n\n<b>TAGS<\/b>\n#payments #portal$/
     );
     // 2 workspaces (even) -> Row 1 has 2 workspaces, Row 2 has full-width ⚙️ Settings
     assert.equal(ideMenuMsg.reply_markup.inline_keyboard.length, 2);
@@ -4037,6 +4037,15 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     assert.equal(st.phase, 'RUNNING_AGENT');
     assert.equal(st.activeTurn.userMessageId, userMessageId);
     assert.ok(st.activeTurn.statusMessageId, 'Must store statusMessageId on activeTurn');
+    assert.ok(
+      controller
+        .buildWorkspaceMenuKeyboard(USER_ID)
+        .flat()
+        .some(
+          (b) => b.text.startsWith('🟠 Payments Platform') && b.callback_data === 'ide:sel:payments'
+        ),
+      'Expected running workspace button to display orange dot 🟠'
+    );
 
     // 1) Test sending gate prompt while agent is running (e.g. switching back or querying status)
     mockTg.clearSent();
