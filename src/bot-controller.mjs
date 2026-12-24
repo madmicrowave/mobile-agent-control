@@ -2818,25 +2818,22 @@ export class BotController {
     const editedBadge = item.editedAt ? ' <i>(edited)</i>' : '';
     const isAgentActive = Boolean(this.runtime.get(ws.id)?.abortAgent || st.phase === 'RUNNING_AGENT');
 
-    if (isAgentActive) {
-      return {
-        preview,
-        text:
-          `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
-          `<i>"${escapeHtml(preview)}"</i>\n\n` +
-          `It will be executed before Jenkins deployment once the current agent finishes.`,
-        replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, item.id, { includeRunAsFix: false })
-      };
-    }
-
     const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
+    const hashtag = formatWorkspaceHashtag(ws);
+    const hashtagFooter = hashtag ? `\n\n${hashtag}` : '';
+    const statusLine = isAgentActive
+      ? 'It will be executed before Jenkins deployment once the current agent finishes.'
+      : 'It will be executed once you complete or skip the current step.';
     return {
       preview,
       text:
         `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}${editedBadge}</b>\n` +
         `<i>"${escapeHtml(preview)}"</i>\n\n` +
-        `It will be executed once you complete or skip the current step.`,
-      replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, item.id, { includeRunAsFix: showRunAsFix })
+        `${statusLine}` +
+        hashtagFooter,
+      replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, item.id, {
+        includeRunAsFix: !isAgentActive && showRunAsFix
+      })
     };
   }
 
@@ -5133,32 +5130,22 @@ export class BotController {
           return;
         }
 
-        if (isAgentActive) {
-          await this.#editWorkspaceMessage(ws, {
-            chatId,
-            messageId,
-            text:
-              `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
-              `<i>"${escapeHtml(preview)}"</i>\n\n` +
-              `It will be executed before Jenkins deployment once the current agent finishes.`,
-            replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, candidateId, {
-              includeRunAsFix: false
-            })
-          });
-          this.log('agent', `Message queued for workspace "${wsLabel}" (#${queuePos}): ${preview}`, wsLabel);
-          return;
-        }
-
         const showRunAsFix = st.phase === 'AWAITING_COMMIT_CHOICE' || st.phase === 'AWAITING_FIX_PROMPT';
+        const hashtag = formatWorkspaceHashtag(ws);
+        const hashtagFooter = hashtag ? `\n\n${hashtag}` : '';
+        const statusLine = isAgentActive
+          ? 'It will be executed before Jenkins deployment once the current agent finishes.'
+          : 'It will be executed once you complete or skip the current step.';
         await this.#editWorkspaceMessage(ws, {
           chatId,
           messageId,
           text:
             `📥 <b>Message queued (#${queuePos}) for ${escapeHtml(wsLabel)}</b>\n` +
             `<i>"${escapeHtml(preview)}"</i>\n\n` +
-            `It will be executed once you complete or skip the current step.`,
+            `${statusLine}` +
+            hashtagFooter,
           replyMarkup: this.#buildQueuedMessageReplyMarkup(ws, st, candidateId, {
-            includeRunAsFix: showRunAsFix
+            includeRunAsFix: !isAgentActive && showRunAsFix
           })
         });
         this.log('agent', `Message queued for workspace "${wsLabel}" (#${queuePos}): ${preview}`, wsLabel);

@@ -7656,9 +7656,12 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       );
       assert.ok(
         mockTg.editedMessages.some(
-          (e) => /Message queued/.test(e.text) && /Payments Platform<\/b> #moniqs_ch/.test(e.text)
+          (e) =>
+            /Message queued/.test(e.text) &&
+            /for Payments Platform<\/b>\n/.test(e.text) &&
+            e.text.endsWith('\n\n#moniqs_ch')
         ),
-        'Expected queued confirmation message edit to place #moniqs_ch after workspace name'
+        'Expected queued confirmation message edit to place #moniqs_ch at end of message after an empty row'
       );
 
       // Finish first turn -> Agent response + Commit prompt include #moniqs_ch on header line with workspace name
