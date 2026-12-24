@@ -7976,7 +7976,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       const firstEnvBtn = firstMsg.reply_markup.inline_keyboard
         .flat()
         .find((b) => b.callback_data === 'cfg:env:payments');
-      assert.equal(firstEnvBtn?.text, '🔀 Multi / Single: Multi');
+      assert.equal(firstEnvBtn?.text, '🔀 Multi');
 
       // Click toggle -> switches workspace to single and updates button & card immediately
       mockTg.clearSent();
@@ -7987,7 +7987,7 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       const singleEnvBtn = singleMsg.reply_markup.inline_keyboard
         .flat()
         .find((b) => b.callback_data === 'cfg:env:payments');
-      assert.equal(singleEnvBtn?.text, '🔀 Multi / Single: Single');
+      assert.equal(singleEnvBtn?.text, '🔀 Single');
 
       // Click toggle again -> switches back to multi and keeps configured prodJenkinsJobs intact
       mockTg.clearSent();

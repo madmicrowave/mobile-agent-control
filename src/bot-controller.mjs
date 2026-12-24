@@ -6139,9 +6139,7 @@ export class BotController {
       `• <b>Branch:</b> <code>${escapeHtml(branchLabel)}</code>\n` +
       `• <b>Deploy Mode:</b> <code>${deployModeLabel}</code>`;
 
-    const envToggleText = isMultiMode
-      ? '🔀 Multi / Single: Multi'
-      : '🔀 Multi / Single: Single';
+    const envToggleText = isMultiMode ? '🔀 Multi' : '🔀 Single';
 
     const replyMarkup = {
       inline_keyboard: [
