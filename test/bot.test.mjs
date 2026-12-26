@@ -6343,7 +6343,14 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
       await controller.handleUpdate(makeUserMsg('/restart'));
       await controller.handleUpdate(makeUserMsg('update mac.app'));
+      const expectedVersion = JSON.parse(
+        fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+      ).version;
       assert.match(mockTg.lastSent().text, /Checking for AI MAC/);
+      assert.ok(
+        mockTg.lastSent().text.includes(`(<code>mac.app</code> v${expectedVersion})`),
+        `Expected checking message to include current version v${expectedVersion}, got: ${mockTg.lastSent().text}`
+      );
 
       await controller.handleUpdate(makeUserMsg('/update'));
       assert.deepEqual(

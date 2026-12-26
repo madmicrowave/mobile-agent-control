@@ -1998,9 +1998,10 @@ export class BotController {
           text: `🔄 <b>Restarting AI MAC (<code>mac.app</code>)...</b>\n\nThe bot will be back online in a few seconds.`
         });
       } else {
+        const currentVersion = readAppPackageVersion();
         await this.telegram.sendMessage({
           chatId,
-          text: `⬆️ <b>Checking for AI MAC (<code>mac.app</code>) updates...</b>`
+          text: `⬆️ <b>Checking for AI MAC (<code>mac.app</code> v${escapeHtml(currentVersion)}) updates...</b>`
         });
       }
 
