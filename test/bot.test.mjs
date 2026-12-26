@@ -412,7 +412,7 @@ async function startMockJenkinsServer() {
       const num = Number(buildJsonMatch[2]);
       const rec = builds.get(`${jobName}:${num}`);
       rec.polls += 1;
-      const stillBuilding = rec.polls < 2;
+      const stillBuilding = Boolean(rec.holdBuilding) || rec.polls < 2;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -8009,6 +8009,135 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       ws.environmentMode = prevMode;
       ws.prodJenkinsJobs = prevProdJobs;
       await configStore.saveConfig();
+    }
+  });
+
+  it('does not repeat Build failed twice when jobName is empty and focuses only on latest parallel Jenkins job when concurrent build supersedes earlier run', async () => {
+    const paymentsWs = configStore.config.workspaces.find((w) => w.id === 'payments');
+    assert.ok(paymentsWs);
+
+    // 1) sendJenkinsFailurePrompt without jobName must NOT repeat "Jenkins Build Failed Build failed"
+    mockTg.clearSent();
+    await controller.sendJenkinsFailurePrompt(CHAT_ID, paymentsWs, {
+      jobName: '',
+      result: 'ERROR',
+      errorLog: 'Agent retry failed'
+    });
+    const noJobFailMsg = mockTg.lastSent();
+    assert.match(noJobFailMsg.text, /^❌ <b>Jenkins Build Failed<\/b>\n\n<b>Error Log<\/b>/);
+    assert.doesNotMatch(noJobFailMsg.text, /Jenkins Build Failed<\/b>\s*Build failed/i);
+
+    // 2) Parallel same-job Jenkins runs (disableConcurrentBuilds): Build #1 is stopped with NOT_BUILT when Build #2 starts
+    const st = configStore.getWorkspaceState('payments');
+    st.phase = 'IDLE';
+    st.messageQueue = [];
+    st.activeTurn = null;
+    st.deployingTurn = null;
+    st.accumulatedCommits = [];
+    st.runningJenkins = null;
+    await configStore.saveState();
+
+    await controller.handleUpdate(makeCallback('ide:sel:payments'));
+    await controller.handleUpdate(makeCallback('chat:new:payments'));
+
+    nextAgentBehavior = async () => {
+      await fsp.writeFile(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-1.js'), 'export const a = 1;\n', 'utf8');
+      return { conversationId: 'conv-par-jnk-1', response: 'First change done.' };
+    };
+    await controller.handleUpdate(makeUserMsg('First change triggering Jenkins'));
+    await controller.waitForBackgroundTasks();
+    await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+    assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_JENKINS_CHOICE');
+
+    // Trigger Build #1 and hold it in BUILDING while parallel Turn #2 triggers Build #2 on the SAME job
+    let firstBuildRec = null;
+    let secondBuildStarted = null;
+    const secondBuildStartedPromise = new Promise((res) => {
+      secondBuildStarted = res;
+    });
+    let releaseFirstBuild = null;
+    const firstBuildTriggered = new Promise((res) => {
+      releaseFirstBuild = res;
+    });
+
+    mockJenkins.triggeredBuilds.length = 0;
+    mockJenkins.setOnBuildTriggered((rec) => {
+      if (!firstBuildRec) {
+        firstBuildRec = rec;
+        rec.holdBuilding = true;
+        releaseFirstBuild();
+      } else {
+        // Jenkins disableConcurrentBuilds aborts Build #1 as NOT_BUILT when Build #2 starts; Build #2 fails with REAL error
+        firstBuildRec.result = 'NOT_BUILT';
+        firstBuildRec.consoleText = `Superseded by #${rec.buildNumber}\nFinished: NOT_BUILT`;
+        firstBuildRec.holdBuilding = false;
+        rec.result = 'FAILURE';
+        rec.consoleText = `ERROR: Real compile failure in build #${rec.buildNumber}\nFinished: FAILURE`;
+        rec.holdBuilding = false;
+        secondBuildStarted();
+      }
+    });
+
+    try {
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+      await firstBuildTriggered;
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'RUNNING_JENKINS');
+
+      // While Build #1 is running, run a second turn in parallel, commit, and trigger Build #2 on the SAME job
+      nextAgentBehavior = async () => {
+        await fsp.writeFile(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-2.js'), 'export const b = ;\n', 'utf8');
+        return { conversationId: 'conv-par-jnk-1', response: 'Second change done.' };
+      };
+      await controller.handleUpdate(makeUserMsg('Second parallel change'));
+      const parallelPrompt = mockTg.lastSent();
+      const startParallelBtn = parallelPrompt.reply_markup.inline_keyboard
+        .flat()
+        .find((b) => b.callback_data.startsWith('agent:queue:payments:'));
+      assert.ok(startParallelBtn);
+      await controller.handleUpdate(makeCallback(startParallelBtn.callback_data, parallelPrompt.message_id));
+      await controller.waitForBackgroundTasks();
+
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_COMMIT_CHOICE');
+      await controller.handleUpdate(makeCallback('cmt:yes:payments'));
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+      await secondBuildStartedPromise;
+      await controller.waitForBackgroundTasks();
+
+      // Only ONE Jenkins failure prompt must be sent — for Build #2's REAL error, NOT Build #1's NOT_BUILT stop!
+      const failPrompts = mockTg.sentMessages.filter((m) => /Jenkins Build Failed/.test(m.text));
+      assert.equal(failPrompts.length, 1, 'Expected only the latest parallel build failure to be reported');
+      assert.match(failPrompts[0].text, new RegExp(`#${mockJenkins.triggeredBuilds[1].buildNumber}`));
+      assert.match(failPrompts[0].text, /ERROR: Real compile failure in build #/);
+      assert.doesNotMatch(failPrompts[0].text, /Superseded by #/);
+      assert.doesNotMatch(failPrompts[0].text, /NOT_BUILT/);
+
+      // Clicking Fix Error must receive Build #2's real error log (not Build #1's NOT_BUILT)
+      let fixPromptReceived = '';
+      nextAgentBehavior = async (opts) => {
+        fixPromptReceived = opts.prompt || '';
+        await fsp.writeFile(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-2.js'), 'export const b = 2;\n', 'utf8');
+        return { conversationId: 'conv-par-jnk-1', response: 'Fixed build #2 error.' };
+      };
+
+      mockJenkins.setOnBuildTriggered(null);
+      await controller.handleUpdate(makeCallback('fix:err:payments', failPrompts[0].message_id));
+      await controller.waitForBackgroundTasks();
+
+      assert.match(fixPromptReceived, /ERROR: Real compile failure in build #/);
+      assert.doesNotMatch(fixPromptReceived, /Superseded by #/);
+
+      mockJenkins.setNextOutcome('SUCCESS', 'Build succeeded cleanly!\nFinished: SUCCESS');
+      await controller.handleUpdate(makeCallback('jnk:yes:payments'));
+      await controller.waitForBackgroundTasks();
+      await controller.handleUpdate(makeCallback('ok:yes:payments'));
+      assert.equal(configStore.getWorkspaceState('payments').phase, 'IDLE');
+    } finally {
+      mockJenkins.setOnBuildTriggered(null);
+      await fsp.rm(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-1.js'), { force: true });
+      await fsp.rm(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-2.js'), { force: true });
     }
   });
 });

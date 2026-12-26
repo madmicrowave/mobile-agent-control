@@ -814,6 +814,9 @@ export class BotController {
     this.agyQuotaCache = { timestamp: 0, data: null };
     this.isShuttingDown = false;
     this.queueActionDrainPromise = Promise.resolve();
+    this.jenkinsJobSequence = 0;
+    /** @type {Map<string, number>} */
+    this.latestJenkinsJobTokenByJob = new Map();
   }
 
   prepareShutdown() {
@@ -9285,8 +9288,10 @@ export class BotController {
       mode: 'matched'
     }).filter((r) => Boolean(r.stagingCommand && String(r.stagingCommand).trim()));
 
+    const jenkinsRunId = `jnk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     st.phase = isAfterRevert ? 'RUNNING_REVERT_JENKINS' : 'RUNNING_JENKINS';
     st.runningJenkins = {
+      runId: jenkinsRunId,
       type: isAfterRevert ? 'revert' : 'staging',
       phase: st.phase,
       deployTargets,
@@ -9323,7 +9328,7 @@ export class BotController {
           `<code>${escapeHtml(jobNames)}</code>`
     );
 
-    if (st.runningJenkins) {
+    if (st.runningJenkins && st.runningJenkins.runId === jenkinsRunId) {
       st.runningJenkins.progressMsgId = progressMsg?.message_id || null;
     }
 
@@ -9334,8 +9339,12 @@ export class BotController {
         st,
         deployTargets,
         isAfterRevert,
-        progressMsg?.message_id
+        progressMsg?.message_id,
+        jenkinsRunId
       ).catch(async (err) => {
+        if (st.runningJenkins?.runId && st.runningJenkins.runId !== jenkinsRunId) {
+          return;
+        }
         st.runningJenkins = null;
         if (!this.#isParallelTurnActive(ws.id, st)) {
           st.phase = isAfterRevert ? 'AWAITING_REVERT_JENKINS_CHOICE' : 'AWAITING_OK_OR_REVERT';
@@ -9354,13 +9363,197 @@ export class BotController {
     }
   }
 
+  #claimLatestJenkinsJobToken(jobName) {
+    const key = String(jobName || '').trim();
+    const token = ++this.jenkinsJobSequence;
+    if (key) {
+      this.latestJenkinsJobTokenByJob.set(key, token);
+    }
+    return token;
+  }
+
+  #isLatestJenkinsJobToken(jobName, token) {
+    const key = String(jobName || '').trim();
+    if (!key) return true;
+    return this.latestJenkinsJobTokenByJob.get(key) === token;
+  }
+
+  #extractSupersededBuildNumber(res, error = null) {
+    const result = String(res?.result || '').toUpperCase();
+    const combined = [res?.consoleText, res?.consoleTail, error?.message].filter(Boolean).join('\n');
+    if (result === 'NOT_BUILT' || result === 'ABORTED' || /superseded|queue item.*cancelled/i.test(combined)) {
+      const match =
+        combined.match(/Superseded by(?: build)?\s*#?(\d+)/i) ||
+        combined.match(/because build\s*#?(\d+)\s+started/i);
+      if (match) {
+        return Number(match[1]);
+      }
+    }
+    return null;
+  }
+
+  #isSupersededStopResult(res, error = null, jobName = '', token = null) {
+    if (token !== null && !this.#isLatestJenkinsJobToken(jobName, token)) {
+      return true;
+    }
+    const result = String(res?.result || '').toUpperCase();
+    if (result !== 'NOT_BUILT' && result !== 'ABORTED') {
+      return false;
+    }
+    const combined = `${res?.consoleText || ''}\n${res?.consoleTail || ''}\n${error?.message || ''}`;
+    return /superseded by|because build\s*#?\d+\s+started|queue item.*cancelled/i.test(combined);
+  }
+
+  async #runSingleTargetJenkinsBuild({
+    jenkins,
+    ws,
+    st,
+    target,
+    jobStatusMap,
+    updateProgressMessage,
+    wsLabel,
+    logPrefix = 'Build',
+    jenkinsRunId = ''
+  }) {
+    const jobToken = this.#claimLatestJenkinsJobToken(target.jenkinsJob);
+    const isRunActive = () =>
+      (!jenkinsRunId || !st?.runningJenkins?.runId || st.runningJenkins.runId === jenkinsRunId) &&
+      this.#isLatestJenkinsJobToken(target.jenkinsJob, jobToken);
+
+    const handleUpdate = (upd) => {
+      const updText = upd.message || upd.status || 'running';
+      if (logPrefix === 'Build') {
+        this.log('jenkins', `Build update: ${target.jenkinsJob} (${updText})`, wsLabel);
+      }
+      this.#recordJenkinsTrackUpdate(st, target, upd, jenkinsRunId);
+      if (isRunActive()) {
+        jobStatusMap.set(target.jenkinsJob, updText);
+        updateProgressMessage();
+      }
+    };
+
+    try {
+      this.log(
+        'jenkins',
+        `${logPrefix} triggered for ${target.jenkinsJob} (branch: ${target.branch})`,
+        wsLabel
+      );
+      if (logPrefix === 'Build') {
+        this.log('stage', `Jenkins CI Deploying: ${target.jenkinsJob}`);
+      }
+
+      let res = await jenkins.triggerAndWaitForBuild({
+        jobName: target.jenkinsJob,
+        branch: target.branch,
+        onUpdate: handleUpdate
+      });
+
+      // If this build stopped because Jenkins triggered a newer external/webhook build (Superseded by #N),
+      // follow the latest build up to 3 hops instead of falsely reporting the aborted run as an error.
+      for (let hop = 0; hop < 3; hop++) {
+        if (!this.#isLatestJenkinsJobToken(target.jenkinsJob, jobToken)) {
+          break;
+        }
+        const supersededNum = this.#extractSupersededBuildNumber(res);
+        if (!supersededNum || typeof jenkins?.waitForTrackedBuild !== 'function') {
+          break;
+        }
+        this.log(
+          'jenkins',
+          `${logPrefix} ${target.jenkinsJob}${res.buildNumber ? ` #${res.buildNumber}` : ''} was superseded by #${supersededNum}; tracking latest build`,
+          wsLabel
+        );
+        if (isRunActive()) {
+          jobStatusMap.set(target.jenkinsJob, `tracking #${supersededNum}…`);
+          updateProgressMessage(true);
+        }
+        res = await jenkins.waitForTrackedBuild({
+          jobName: target.jenkinsJob,
+          branch: target.branch,
+          buildNumber: supersededNum,
+          onUpdate: handleUpdate
+        });
+      }
+
+      if (!this.#isLatestJenkinsJobToken(target.jenkinsJob, jobToken)) {
+        this.log(
+          'jenkins',
+          `Ignoring completed/stopped ${target.jenkinsJob}${res?.buildNumber ? ` #${res.buildNumber}` : ''} (${res?.result || 'SUPERSEDED'}) because a newer build is tracked`,
+          wsLabel
+        );
+        return { target, res: { ...res, superseded: true }, error: null, superseded: true };
+      }
+
+      if (logPrefix === 'Build') {
+        this.log('jenkins', `Build ${target.jenkinsJob} completed with status: ${res.result}`, wsLabel);
+        this.log('stage', res.result === 'SUCCESS' ? 'CI/CD Build Succeeded' : 'CI/CD Build Failed');
+      }
+      if (isRunActive()) {
+        jobStatusMap.set(target.jenkinsJob, res.result);
+        updateProgressMessage();
+      }
+
+      return { target, res, error: null, superseded: false };
+    } catch (err) {
+      if (
+        !this.#isLatestJenkinsJobToken(target.jenkinsJob, jobToken) ||
+        this.#isSupersededStopResult(null, err, target.jenkinsJob, jobToken)
+      ) {
+        this.log(
+          'jenkins',
+          `Ignoring error on superseded ${target.jenkinsJob}: ${err.message}`,
+          wsLabel
+        );
+        return {
+          target,
+          res: {
+            jobName: target.jenkinsJob,
+            branch: target.branch,
+            buildNumber: null,
+            buildUrl: '',
+            result: 'ABORTED',
+            superseded: true,
+            consoleTail: err.message
+          },
+          error: err,
+          superseded: true
+        };
+      }
+
+      this.log('jenkins', `${logPrefix} ${target.jenkinsJob} failed with error: ${err.message}`, wsLabel);
+      if (isRunActive()) {
+        jobStatusMap.set(target.jenkinsJob, 'ERROR');
+        updateProgressMessage();
+      }
+
+      return {
+        target,
+        res: {
+          jobName: target.jenkinsJob,
+          branch: target.branch,
+          buildNumber: null,
+          buildUrl: '',
+          result: 'ERROR',
+          consoleTail: err.message
+        },
+        error: err,
+        superseded: false
+      };
+    }
+  }
+
   #collectFailedBuildDetails(buildResults = []) {
     const results = [];
     const failedBuilds = [];
+    let supersededCount = 0;
 
-    for (const { target, res, error } of buildResults) {
+    for (const { target, res, error, superseded } of buildResults) {
+      const isSuperseded = Boolean(superseded || res?.superseded);
+      if (isSuperseded) {
+        supersededCount += 1;
+      }
       results.push(res);
-      if (res.result !== 'SUCCESS' && res.result !== 'TRIGGERED') {
+      if (!isSuperseded && res.result !== 'SUCCESS' && res.result !== 'TRIGGERED') {
         const fallbackMsg = error?.message || `Jenkins ended with status ${res.result}`;
         const shortLog = res.consoleTail || fallbackMsg;
         const fullLog = res.consoleText || res.consoleTail || fallbackMsg;
@@ -9394,10 +9587,22 @@ export class BotController {
       }
     }
 
-    return { results, failedBuild };
+    return {
+      results,
+      failedBuild,
+      allSuperseded: buildResults.length > 0 && supersededCount === buildResults.length
+    };
   }
 
-  async #executeJenkinsBuilds(chatId, ws, st, deployTargets, isAfterRevert, progressMsgId) {
+  async #executeJenkinsBuilds(
+    chatId,
+    ws,
+    st,
+    deployTargets,
+    isAfterRevert,
+    progressMsgId,
+    jenkinsRunId = ''
+  ) {
     const wsLabel = this.getWorkspaceLabel(ws);
 
     // ── STEP 1: Execute staging CLI commands BEFORE Jenkins builds ───────────
@@ -9531,48 +9736,19 @@ export class BotController {
       updateProgressMessage(true);
     }
 
-    const buildPromises = deployTargets.map(async (target) => {
-      try {
-        this.log('jenkins', `Build triggered for ${target.jenkinsJob} (branch: ${target.branch})`, wsLabel);
-        this.log('stage', `Jenkins CI Deploying: ${target.jenkinsJob}`);
-
-        const res = await jenkins.triggerAndWaitForBuild({
-          jobName: target.jenkinsJob,
-          branch: target.branch,
-          onUpdate: (upd) => {
-            const updText = upd.message || upd.status || 'running';
-            this.log('jenkins', `Build update: ${target.jenkinsJob} (${updText})`, wsLabel);
-            this.#recordJenkinsTrackUpdate(st, target, upd);
-            jobStatusMap.set(target.jenkinsJob, updText);
-            updateProgressMessage();
-          }
-        });
-
-        this.log('jenkins', `Build ${target.jenkinsJob} completed with status: ${res.result}`, wsLabel);
-        this.log('stage', res.result === 'SUCCESS' ? 'CI/CD Build Succeeded' : 'CI/CD Build Failed');
-        jobStatusMap.set(target.jenkinsJob, res.result);
-        updateProgressMessage();
-
-        return { target, res, error: null };
-      } catch (err) {
-        this.log('jenkins', `Build ${target.jenkinsJob} failed with error: ${err.message}`, wsLabel);
-        jobStatusMap.set(target.jenkinsJob, 'ERROR');
-        updateProgressMessage();
-
-        return {
-          target,
-          res: {
-            jobName: target.jenkinsJob,
-            branch: target.branch,
-            buildNumber: null,
-            buildUrl: '',
-            result: 'ERROR',
-            consoleTail: err.message
-          },
-          error: err
-        };
-      }
-    });
+    const buildPromises = deployTargets.map((target) =>
+      this.#runSingleTargetJenkinsBuild({
+        jenkins,
+        ws,
+        st,
+        target,
+        jobStatusMap,
+        updateProgressMessage,
+        wsLabel,
+        logPrefix: 'Build',
+        jenkinsRunId
+      })
+    );
 
     const buildResults = await Promise.all(buildPromises);
     await this.#finalizeStagingJenkinsOutcome({
@@ -9581,12 +9757,14 @@ export class BotController {
       st,
       buildResults,
       executedCmds,
-      isAfterRevert
+      isAfterRevert,
+      jenkinsRunId
     });
   }
 
-  #recordJenkinsTrackUpdate(st, target, upd) {
+  #recordJenkinsTrackUpdate(st, target, upd, jenkinsRunId = '') {
     if (!st?.runningJenkins || !target?.jenkinsJob || !upd || typeof upd !== 'object') return;
+    if (jenkinsRunId && st.runningJenkins.runId && st.runningJenkins.runId !== jenkinsRunId) return;
     if (!st.runningJenkins.trackedBuilds || typeof st.runningJenkins.trackedBuilds !== 'object') {
       st.runningJenkins.trackedBuilds = {};
     }
@@ -9621,12 +9799,29 @@ export class BotController {
     executedCmds = [],
     isAfterRevert = false,
     deferQueueExecution = false,
-    recoveryNoticeHtml = ''
+    recoveryNoticeHtml = '',
+    jenkinsRunId = ''
   }) {
     const wsLabel = this.getWorkspaceLabel(ws);
-    const { results, failedBuild } = this.#collectFailedBuildDetails(buildResults);
+    const { results, failedBuild, allSuperseded } = this.#collectFailedBuildDetails(buildResults);
 
-    const targetTurn = st.deployingTurn || st.activeTurn;
+    if (allSuperseded) {
+      if (jenkinsRunId && st.runningJenkins?.runId === jenkinsRunId) {
+        st.runningJenkins = null;
+        await this.configStore.saveState();
+      }
+      this.log(
+        'jenkins',
+        `Superseded staging Jenkins build(s) ignored cleanly in workspace "${wsLabel}"; focusing on latest run`,
+        wsLabel
+      );
+      return;
+    }
+
+    const isStaleRun = Boolean(
+      jenkinsRunId && st.runningJenkins?.runId && st.runningJenkins.runId !== jenkinsRunId
+    );
+    const targetTurn = isStaleRun ? st.deployingTurn || st.activeTurn : st.deployingTurn || st.activeTurn;
     if (targetTurn) {
       if (isAfterRevert) {
         targetTurn.rollbackBuilds = results;
@@ -9637,7 +9832,9 @@ export class BotController {
 
     // ── Jenkins FAILED -> Output Error Log! ──────────────────────────────────
     if (failedBuild) {
-      st.runningJenkins = null;
+      if (!jenkinsRunId || !st.runningJenkins?.runId || st.runningJenkins.runId === jenkinsRunId) {
+        st.runningJenkins = null;
+      }
       const logSnippet = truncateText(failedBuild.errorLog || 'No console output available.', 2600);
 
       if (targetTurn) {
@@ -10099,13 +10296,13 @@ export class BotController {
   async sendJenkinsFailurePrompt(chatId, ws, failedBuild) {
     const logSnippet = truncateText(failedBuild?.errorLog || 'No console output available.', 2600);
     const jobTitle = failedBuild?.jobName
-      ? `<code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result || 'FAILURE')})`
-      : 'Build failed';
+      ? ` <code>${escapeHtml(failedBuild.jobName)}${failedBuild.buildNumber ? ` #${failedBuild.buildNumber}` : ''}</code> (${escapeHtml(failedBuild.result || 'FAILURE')})`
+      : '';
 
     const sent = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
-        `❌ <b>Jenkins Build Failed</b> ${jobTitle}\n\n` +
+        `❌ <b>Jenkins Build Failed</b>${jobTitle}\n\n` +
         `<b>Error Log</b>\n<pre>${escapeHtml(logSnippet)}</pre>\n\n` +
         `<b>Revert commit or fix error with AI?</b>`,
       replyMarkup: {
@@ -10359,8 +10556,10 @@ export class BotController {
       st.activeTurn.lastFailedCliCommand = null;
     }
 
+    const jenkinsRunId = `pjnk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     st.phase = 'RUNNING_PROD_JENKINS';
     st.runningJenkins = {
+      runId: jenkinsRunId,
       type: 'prod',
       phase: 'RUNNING_PROD_JENKINS',
       deployTargets: prodTargets,
@@ -10394,7 +10593,7 @@ export class BotController {
             `<code>${escapeHtml(jobNames)}</code>`
     });
 
-    if (st.runningJenkins) {
+    if (st.runningJenkins && st.runningJenkins.runId === jenkinsRunId) {
       st.runningJenkins.progressMsgId = progressMsg?.message_id || null;
     }
 
@@ -10404,8 +10603,12 @@ export class BotController {
         ws,
         st,
         prodTargets,
-        progressMsg?.message_id
+        progressMsg?.message_id,
+        jenkinsRunId
       ).catch(async (err) => {
+        if (st.runningJenkins?.runId && st.runningJenkins.runId !== jenkinsRunId) {
+          return;
+        }
         st.runningJenkins = null;
         if (!this.#isParallelTurnActive(ws.id, st)) {
           st.phase = 'AWAITING_OK_OR_REVERT';
@@ -10424,7 +10627,7 @@ export class BotController {
     }
   }
 
-  async #executeProdJenkinsBuilds(chatId, ws, st, prodTargets, progressMsgId) {
+  async #executeProdJenkinsBuilds(chatId, ws, st, prodTargets, progressMsgId, jenkinsRunId = '') {
     const wsLabel = this.getWorkspaceLabel(ws);
 
     // ── STEP 1: Execute production CLI commands BEFORE Production Jenkins ────
@@ -10556,39 +10759,19 @@ export class BotController {
       updateProgressMessage(true);
     }
 
-    const buildPromises = prodTargets.map(async (target) => {
-      try {
-        this.log('jenkins', `Production build triggered for ${target.jenkinsJob} (branch: ${target.branch})`, wsLabel);
-        const res = await jenkins.triggerAndWaitForBuild({
-          jobName: target.jenkinsJob,
-          branch: target.branch,
-          onUpdate: (upd) => {
-            const updText = upd.message || upd.status || 'running';
-            this.#recordJenkinsTrackUpdate(st, target, upd);
-            jobStatusMap.set(target.jenkinsJob, updText);
-            updateProgressMessage();
-          }
-        });
-        jobStatusMap.set(target.jenkinsJob, res.result);
-        updateProgressMessage();
-        return { target, res, error: null };
-      } catch (err) {
-        jobStatusMap.set(target.jenkinsJob, 'ERROR');
-        updateProgressMessage();
-        return {
-          target,
-          res: {
-            jobName: target.jenkinsJob,
-            branch: target.branch,
-            buildNumber: null,
-            buildUrl: '',
-            result: 'ERROR',
-            consoleTail: err.message
-          },
-          error: err
-        };
-      }
-    });
+    const buildPromises = prodTargets.map((target) =>
+      this.#runSingleTargetJenkinsBuild({
+        jenkins,
+        ws,
+        st,
+        target,
+        jobStatusMap,
+        updateProgressMessage,
+        wsLabel,
+        logPrefix: 'Production build',
+        jenkinsRunId
+      })
+    );
 
     const buildResults = await Promise.all(buildPromises);
     await this.#finalizeProdJenkinsOutcome({
@@ -10596,7 +10779,8 @@ export class BotController {
       ws,
       st,
       buildResults,
-      executedCmds
+      executedCmds,
+      jenkinsRunId
     });
   }
 
@@ -10607,12 +10791,28 @@ export class BotController {
     buildResults,
     executedCmds = [],
     deferQueueExecution = false,
-    recoveryNoticeHtml = ''
+    recoveryNoticeHtml = '',
+    jenkinsRunId = ''
   }) {
     const wsLabel = this.getWorkspaceLabel(ws);
-    const { results, failedBuild } = this.#collectFailedBuildDetails(buildResults);
+    const { results, failedBuild, allSuperseded } = this.#collectFailedBuildDetails(buildResults);
 
-    st.runningJenkins = null;
+    if (allSuperseded) {
+      if (jenkinsRunId && st.runningJenkins?.runId === jenkinsRunId) {
+        st.runningJenkins = null;
+        await this.configStore.saveState();
+      }
+      this.log(
+        'jenkins',
+        `Superseded production Jenkins build(s) ignored cleanly in workspace "${wsLabel}"; focusing on latest run`,
+        wsLabel
+      );
+      return;
+    }
+
+    if (!jenkinsRunId || !st.runningJenkins?.runId || st.runningJenkins.runId === jenkinsRunId) {
+      st.runningJenkins = null;
+    }
     const targetTurn = st.deployingTurn || st.activeTurn;
     if (targetTurn) {
       targetTurn.prodBuilds = results;
