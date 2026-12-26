@@ -5549,33 +5549,61 @@ export class BotController {
     }
   }
 
+  #canFitTwoColumnPair(btnA, btnB, { maxBtnChars = 22, maxPairChars = 36 } = {}) {
+    if (!btnA || !btnB) return false;
+    const lenA = Array.from(String(btnA.text || '').trim()).length;
+    const lenB = Array.from(String(btnB.text || '').trim()).length;
+    return lenA <= maxBtnChars && lenB <= maxBtnChars && lenA + lenB <= maxPairChars;
+  }
+
+  #packInlineButtons(buttons = [], { maxBtnChars = 22, maxPairChars = 36 } = {}) {
+    const valid = (Array.isArray(buttons) ? buttons : []).filter(Boolean);
+    const rows = [];
+    let pending = null;
+
+    for (const btn of valid) {
+      const btnLen = Array.from(String(btn.text || '').trim()).length;
+      if (btnLen > maxBtnChars) {
+        if (pending) {
+          rows.push([pending]);
+          pending = null;
+        }
+        rows.push([btn]);
+        continue;
+      }
+
+      if (!pending) {
+        pending = btn;
+      } else if (this.#canFitTwoColumnPair(pending, btn, { maxBtnChars, maxPairChars })) {
+        rows.push([pending, btn]);
+        pending = null;
+      } else {
+        rows.push([pending]);
+        pending = btn;
+      }
+    }
+
+    if (pending) {
+      rows.push([pending]);
+    }
+    return rows;
+  }
+
   buildWorkspaceMenuKeyboard(userId) {
     const sess = this.configStore.getUserSession(userId);
-    const rows = [];
     const workspaces = this.configStore.config.workspaces || [];
+    const buttons = workspaces.map((ws) => {
+      const st = this.configStore.getWorkspaceState(ws.id);
+      const activeMark = sess.selectedWorkspaceId === ws.id ? ' •' : '';
+      const wsLabel = this.getWorkspaceLabel(ws);
+      return {
+        text: `${phaseIcon(st.phase)} ${wsLabel}${activeMark}`,
+        callback_data: `ide:sel:${ws.id}`
+      };
+    });
+    buttons.push({ text: '⚙️ Settings', callback_data: 'cfg:menu' });
 
-    for (let i = 0; i < workspaces.length; i += 2) {
-      const row = [];
-      for (const ws of workspaces.slice(i, i + 2)) {
-        const st = this.configStore.getWorkspaceState(ws.id);
-        const activeMark = sess.selectedWorkspaceId === ws.id ? ' •' : '';
-        const wsLabel = this.getWorkspaceLabel(ws);
-        row.push({
-          text: `${phaseIcon(st.phase)} ${wsLabel}${activeMark}`,
-          callback_data: `ide:sel:${ws.id}`
-        });
-      }
-      rows.push(row);
-    }
-
-    const settingsBtn = { text: '⚙️ Settings', callback_data: 'cfg:menu' };
-    if (rows.length > 0 && rows[rows.length - 1].length === 1) {
-      rows[rows.length - 1].push(settingsBtn);
-    } else {
-      rows.push([settingsBtn]);
-    }
-
-    return rows;
+    return this.#packInlineButtons(buttons);
   }
 
   // ── Menus: Select / Switch Workspaces & Per-Workspace AI Model Settings ────
@@ -5682,18 +5710,14 @@ export class BotController {
 
       const allWorkspaces = this.configStore.config.workspaces || [];
 
-      const rows = [];
-
-      // Dedicated 2-column project settings buttons for each configured Workspace
-      for (let i = 0; i < allWorkspaces.length; i += 2) {
-        rows.push(
-          allWorkspaces.slice(i, i + 2).map((item) => ({
-            text: `🛠️ ${this.getWorkspaceLabel(item)}`,
-            callback_data: `cfg:ws:${item.id}`
-          }))
-        );
-      }
-      rows.push([{ text: '« Back', callback_data: 'ide:menu' }]);
+      const workspaceButtons = allWorkspaces.map((item) => ({
+        text: `🛠️ ${this.getWorkspaceLabel(item)}`,
+        callback_data: `cfg:ws:${item.id}`
+      }));
+      const rows = this.#packInlineButtons([
+        ...workspaceButtons,
+        { text: '« Back', callback_data: 'ide:menu' }
+      ]);
 
       const appVersion = readAppPackageVersion();
       const settingsHeader =
@@ -6046,12 +6070,10 @@ export class BotController {
     const engineButtons = configuredEngines.map((eng) => {
       const isSelected = currentEngine === eng.id;
       const usageStr = eng.id === 'agy' && agyUsageSuffix ? ` ${agyUsageSuffix}` : '';
-      return [
-        {
-          text: `${isSelected ? '✅ ' : '⚡ '}${eng.label}${usageStr}`,
-          callback_data: `eng:${ws.id}:${eng.id}`
-        }
-      ];
+      return {
+        text: `${isSelected ? '✅ ' : '⚡ '}${eng.label}${usageStr}`,
+        callback_data: `eng:${ws.id}:${eng.id}`
+      };
     });
 
     const text =
@@ -6064,19 +6086,19 @@ export class BotController {
 
     const backCallback = this.settingsBackTargetByChatWs.get(`${chatId}:${ws.id}`) || 'cfg:menu';
     const isFromProjectSettings = backCallback.startsWith('cfg:ws:');
+    const backBtn = { text: '« Back', callback_data: backCallback };
+    const engineKeyboardRows = isFromProjectSettings
+      ? this.#packInlineButtons([...engineButtons, backBtn])
+      : [
+          ...this.#packInlineButtons(engineButtons),
+          [
+            { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
+            { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
+          ],
+          [backBtn]
+        ];
     const replyMarkup = {
-      inline_keyboard: [
-        ...engineButtons,
-        ...(isFromProjectSettings
-          ? []
-          : [
-              [
-                { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
-                { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
-              ]
-            ]),
-        [{ text: '« Back', callback_data: backCallback }]
-      ]
+      inline_keyboard: engineKeyboardRows
     };
 
     await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, null, ws);
@@ -6145,18 +6167,14 @@ export class BotController {
     const envToggleText = isMultiMode ? '🔀 Multi' : '🔀 Single';
 
     const replyMarkup = {
-      inline_keyboard: [
-        [
-          { text: '🧠 AI Model', callback_data: `cfg:mdl:${ws.id}` },
-          { text: '📜 Message History', callback_data: `cfg:hist:${ws.id}` }
-        ],
-        [
-          { text: '🌿 Branch', callback_data: `cfg:br:${ws.id}` },
-          { text: '💬 Go to Chat', callback_data: `cfg:chat:${ws.id}` }
-        ],
-        [{ text: envToggleText, callback_data: `cfg:env:${ws.id}` }],
-        [{ text: '« Back', callback_data: 'cfg:menu' }]
-      ]
+      inline_keyboard: this.#packInlineButtons([
+        { text: '🧠 AI Model', callback_data: `cfg:mdl:${ws.id}` },
+        { text: '📜 Message History', callback_data: `cfg:hist:${ws.id}` },
+        { text: '🌿 Branch', callback_data: `cfg:br:${ws.id}` },
+        { text: '💬 Go to Chat', callback_data: `cfg:chat:${ws.id}` },
+        { text: envToggleText, callback_data: `cfg:env:${ws.id}` },
+        { text: '« Back', callback_data: 'cfg:menu' }
+      ])
     };
 
     const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, null, ws);
@@ -6183,15 +6201,10 @@ export class BotController {
       checkResult: check
     });
 
-    const quickRows = [];
-    for (let i = 0; i < quickBranches.length; i += 2) {
-      quickRows.push(
-        quickBranches.slice(i, i + 2).map((b, offset) => ({
-          text: `🌿 ${b}`,
-          callback_data: `cfg:brpick:${ws.id}:${i + offset}`
-        }))
-      );
-    }
+    const quickButtons = quickBranches.map((b, offset) => ({
+      text: `🌿 ${b}`,
+      callback_data: `cfg:brpick:${ws.id}:${offset}`
+    }));
 
     const repoSummary =
       ws.repos && ws.repos.length > 0
@@ -6208,10 +6221,10 @@ export class BotController {
         : `:`);
 
     const replyMarkup = {
-      inline_keyboard: [
-        ...quickRows,
-        [{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]
-      ]
+      inline_keyboard: this.#packInlineButtons([
+        ...quickButtons,
+        { text: '« Back', callback_data: `cfg:ws:${ws.id}` }
+      ])
     };
 
     const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, editMessageId, userId, ws);
@@ -6296,15 +6309,10 @@ export class BotController {
         ? `⚠️ <b>Missing in (${check.missingRepos.length}/${check.totalRepos}):</b> ${check.missingRepos.map((n) => `<code>${escapeHtml(n)}</code>`).join(', ')}\n`
         : '';
 
-    const suggestionRows = [];
-    for (let i = 0; i < suggestions.length; i += 2) {
-      suggestionRows.push(
-        suggestions.slice(i, i + 2).map((s, offset) => ({
-          text: `🌿 ${s}`,
-          callback_data: `cfg:brfix:${ws.id}:${i + offset}`
-        }))
-      );
-    }
+    const suggestionButtons = suggestions.map((s, offset) => ({
+      text: `🌿 ${s}`,
+      callback_data: `cfg:brfix:${ws.id}:${offset}`
+    }));
 
     const suggestIntro =
       suggestions.length > 0
@@ -6319,11 +6327,11 @@ export class BotController {
       suggestIntro;
 
     const replyMarkup = {
-      inline_keyboard: [
-        ...suggestionRows,
-        [{ text: `✅ Use "${branchName}" (master fallback)`, callback_data: `cfg:brforce:${ws.id}` }],
-        [{ text: '« Back', callback_data: `cfg:ws:${ws.id}` }]
-      ]
+      inline_keyboard: this.#packInlineButtons([
+        ...suggestionButtons,
+        { text: `✅ Use "${branchName}" (master fallback)`, callback_data: `cfg:brforce:${ws.id}` },
+        { text: '« Back', callback_data: `cfg:ws:${ws.id}` }
+      ])
     };
 
     const sent = await this.editOrSendSettingsMessage(chatId, text, replyMarkup, null, userId, ws);
@@ -6379,10 +6387,7 @@ export class BotController {
       };
     });
 
-    const familyRows = [];
-    for (let i = 0; i < familyButtons.length; i += 2) {
-      familyRows.push(familyButtons.slice(i, i + 2));
-    }
+    const familyRows = this.#packInlineButtons(familyButtons);
 
     const selectedFamily = availableFamilies.find((f) => f.family === updatedModelInfo.family);
     const supportedLevels =
@@ -6405,7 +6410,7 @@ export class BotController {
       `• <b>Model Level:</b> <code>${escapeHtml(updatedModelInfo.effort || DEFAULT_AGY_MODEL_LEVEL)}</code>\n\n` +
       `<b>Step 2 of 2: Select Model & Level</b>`;
 
-    const engineActionRow =
+    const engineActionButtons =
       currentEngine === 'agy'
         ? [
             { text: '🔄 Refresh Models', callback_data: `mdl:refresh:${ws.id}` },
@@ -6415,20 +6420,22 @@ export class BotController {
 
     const backCallback = this.settingsBackTargetByChatWs.get(`${chatId}:${ws.id}`) || 'cfg:menu';
     const isFromProjectSettings = backCallback.startsWith('cfg:ws:');
+    const backBtn = { text: '« Back', callback_data: backCallback };
+    const tailRows = isFromProjectSettings
+      ? this.#packInlineButtons([...engineActionButtons, backBtn])
+      : [
+          ...this.#packInlineButtons(engineActionButtons),
+          [
+            { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
+            { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
+          ],
+          [backBtn]
+        ];
     const replyMarkup = {
       inline_keyboard: [
         ...familyRows,
         levelButtons,
-        engineActionRow,
-        ...(isFromProjectSettings
-          ? []
-          : [
-              [
-                { text: '📜 Last Messages', callback_data: `chat:hist:${ws.id}` },
-                { text: `💬 Open "${wsLabel}"`, callback_data: `ide:sel:${ws.id}` }
-              ]
-            ]),
-        [{ text: '« Back', callback_data: backCallback }]
+        ...tailRows
       ]
     };
 
@@ -8814,20 +8821,16 @@ export class BotController {
           ? `⏳ <b>Previous ${escapeHtml(localPhrase)} is still running in background.</b>\n\nYour new commits are ready. You can run when ready:`
           : `⏳ <b>Previous Jenkins deployment is still running in background.</b>\n\nYour new commits were pushed. You can deploy when ready:`,
         replyMarkup: {
-          inline_keyboard: [
-            [
-              {
-                text: isLocalCmd ? '🚀 Run Command' : '🚀 Run Jenkins Deploy',
-                callback_data: `jnk:yes:${ws.id}`
-              }
-            ],
-            [
-              {
-                text: isLocalCmd ? '⏹ Skip Command' : '⏹ Skip Jenkins',
-                callback_data: `jnk:no:${ws.id}`
-              }
-            ]
-          ]
+          inline_keyboard: this.#packInlineButtons([
+            {
+              text: isLocalCmd ? '🚀 Run Command' : '🚀 Run Jenkins Deploy',
+              callback_data: `jnk:yes:${ws.id}`
+            },
+            {
+              text: isLocalCmd ? '⏹ Skip Command' : '⏹ Skip Jenkins',
+              callback_data: `jnk:no:${ws.id}`
+            }
+          ])
         }
       });
       if (sentPendingJnk?.message_id) {
@@ -9052,21 +9055,14 @@ export class BotController {
           }
         ]);
         if (allWsTargets.length > 1) {
-          for (let i = 0; i < allWsTargets.length; i += 2) {
-            const row = [
-              {
-                text: `🚀 Cmd + ${shortJenkinsJobLabel(allWsTargets[i].jenkinsJob)}`,
+          keyboard.push(
+            ...this.#packInlineButtons(
+              allWsTargets.map((t, i) => ({
+                text: `🚀 Cmd + ${shortJenkinsJobLabel(t.jenkinsJob)}`,
                 callback_data: `${prefix}:one:${ws.id}:${i}`
-              }
-            ];
-            if (i + 1 < allWsTargets.length) {
-              row.push({
-                text: `🚀 Cmd + ${shortJenkinsJobLabel(allWsTargets[i + 1].jenkinsJob)}`,
-                callback_data: `${prefix}:one:${ws.id}:${i + 1}`
-              });
-            }
-            keyboard.push(row);
-          }
+              }))
+            )
+          );
         }
       }
     } else {

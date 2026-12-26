@@ -2542,7 +2542,10 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
     const backSettingsMsg = mockTg.lastEdited();
     assert.match(backSettingsMsg.text, /⚙️ <b>Settings<\/b>/);
     const settingsRows = backSettingsMsg.reply_markup.inline_keyboard;
-    assert.deepEqual(settingsRows[settingsRows.length - 1], [{ text: '« Back', callback_data: 'ide:menu' }]);
+    assert.deepEqual(settingsRows[settingsRows.length - 1], [
+      { text: '🛠️ Extra Service', callback_data: 'cfg:ws:extra' },
+      { text: '« Back', callback_data: 'ide:menu' }
+    ]);
 
     // Verify dynamic engine configuration & filtering: configure OpenAI API Key
     configStore.config.openaiApiKey = 'sk-test-key-123';
@@ -6373,6 +6376,15 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         'cfg:env:multi-branch-ws',
         'cfg:menu'
       ]);
+      assert.deepEqual(
+        hubMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [
+          ['cfg:mdl:multi-branch-ws', 'cfg:hist:multi-branch-ws'],
+          ['cfg:br:multi-branch-ws', 'cfg:chat:multi-branch-ws'],
+          ['cfg:env:multi-branch-ws', 'cfg:menu']
+        ],
+        'Project settings must keep Single/Multi and Back on the same 2-column row'
+      );
 
       // 3. Enter AI Model from Project Settings -> Back returns cleanly to Project Settings
       await controller.handleUpdate(makeCallback('cfg:mdl:multi-branch-ws', hubMsg.message_id));
@@ -8138,6 +8150,130 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       mockJenkins.setOnBuildTriggered(null);
       await fsp.rm(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-1.js'), { force: true });
       await fsp.rm(path.join(coreRepo.cloneDir, 'src', 'parallel-jnk-2.js'), { force: true });
+    }
+  });
+
+  it('packs inline keyboards into 2 columns everywhere buttons fit (including Single/Multi + Back) and isolates long buttons onto full-width rows', async () => {
+    const ws = configStore.config.workspaces.find((w) => w.id === 'payments');
+    const prevEngine = ws.engine;
+    const prevModel = ws.model;
+    const prevLevel = ws.modelLevel;
+    const prevEnvMode = ws.environmentMode;
+    const prevOpenAiKey = configStore.config.openaiApiKey;
+    const prevGetConfiguredEngines = controller.getConfiguredEngines;
+    const prevAgyUsageProvider = controller.agyUsageSummaryProvider;
+    const prevWorkspaces = [...configStore.config.workspaces];
+
+    try {
+      ws.environmentMode = 'single';
+      ws.engine = 'direct-api';
+      configStore.config.openaiApiKey = 'sk-test-key-pack';
+      await configStore.saveConfig();
+
+      // 1. Project Settings places Single/Multi and Back on the same 2-column row
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:ws:payments'));
+      const projMsg = mockTg.lastSentOrEdited();
+      assert.deepEqual(
+        projMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.text)),
+        [
+          ['🧠 AI Model', '📜 Message History'],
+          ['🌿 Branch', '💬 Go to Chat'],
+          ['🔀 Single', '« Back']
+        ]
+      );
+
+      // 2. Non-AGY Model Select (entered from Project Settings -> Engine -> Model Select) pairs Change Engine + Back on 1 row
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('cfg:mdl:payments', projMsg.message_id));
+      const engFromProjMsg = mockTg.lastSentOrEdited();
+      await controller.handleUpdate(makeCallback('eng:payments:direct-api', engFromProjMsg.message_id));
+      const directModelMsg = mockTg.lastSentOrEdited();
+      const modelLastRow = directModelMsg.reply_markup.inline_keyboard.at(-1);
+      assert.deepEqual(
+        modelLastRow.map((b) => b.callback_data),
+        ['eng:menu:payments', 'cfg:ws:payments']
+      );
+
+      // 3. Engine Select (entered from Project Settings) puts long AGY usage label full-width and packs short engines + Back into 2-column rows
+      controller.agyUsageSummaryProvider = () => '(5h: 63%/2H|W: 34%/4d)';
+      controller.getConfiguredEngines = () => [
+        { id: 'agy', label: 'AGY CLI' },
+        { id: 'aider', label: 'Aider CLI' },
+        { id: 'codex', label: 'OpenAI Codex' },
+        { id: 'cloudcode', label: 'Google Cloud Code' },
+        { id: 'direct-api', label: 'Direct API' }
+      ];
+
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('eng:menu:payments', directModelMsg.message_id));
+      const engMsg = mockTg.lastSentOrEdited();
+      assert.deepEqual(
+        engMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [
+          ['eng:payments:agy'],
+          ['eng:payments:aider', 'eng:payments:codex'],
+          ['eng:payments:cloudcode', 'eng:payments:direct-api'],
+          ['cfg:ws:payments']
+        ]
+      );
+
+      // When only 3 short engines follow AGY, the 3rd pairs cleanly with Back on the same 2-column row
+      controller.getConfiguredEngines = () => [
+        { id: 'agy', label: 'AGY CLI' },
+        { id: 'aider', label: 'Aider CLI' },
+        { id: 'codex', label: 'OpenAI Codex' },
+        { id: 'direct-api', label: 'Direct API' }
+      ];
+      mockTg.clearSent();
+      await controller.handleUpdate(makeCallback('eng:menu:payments', directModelMsg.message_id));
+      const oddEngMsg = mockTg.lastSentOrEdited();
+      assert.deepEqual(
+        oddEngMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [
+          ['eng:payments:agy'],
+          ['eng:payments:aider', 'eng:payments:codex'],
+          ['eng:payments:direct-api', 'cfg:ws:payments']
+        ]
+      );
+
+      // 4. Settings workspace list puts an overly long label on its own full-width row and pairs an odd short workspace with Back
+      configStore.config.workspaces = [
+        ...prevWorkspaces.filter((w) => w.id === 'payments' || w.id === 'portal'),
+        {
+          id: 'verylong',
+          label: 'Enterprise Mega Long Project',
+          path: ws.path,
+          repos: []
+        },
+        {
+          id: 'mini',
+          label: 'Mini App',
+          path: ws.path,
+          repos: []
+        }
+      ];
+      mockTg.clearSent();
+      await controller.handleUpdate(makeUserMsg('/settings'));
+      const cfgListMsg = mockTg.lastSent();
+      assert.deepEqual(
+        cfgListMsg.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)),
+        [
+          ['cfg:ws:payments', 'cfg:ws:portal'],
+          ['cfg:ws:verylong'],
+          ['cfg:ws:mini', 'ide:menu']
+        ]
+      );
+    } finally {
+      configStore.config.workspaces = prevWorkspaces;
+      ws.engine = prevEngine;
+      ws.model = prevModel;
+      ws.modelLevel = prevLevel;
+      ws.environmentMode = prevEnvMode;
+      configStore.config.openaiApiKey = prevOpenAiKey;
+      controller.getConfiguredEngines = prevGetConfiguredEngines;
+      controller.agyUsageSummaryProvider = prevAgyUsageProvider;
+      await configStore.saveConfig();
     }
   });
 });
