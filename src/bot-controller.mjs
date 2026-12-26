@@ -1209,6 +1209,131 @@ export class BotController {
     return `⚙️ <b>CLI Commands</b>\n${blocks.join('\n\n')}`;
   }
 
+  #formatCliCommandsProgressHtml(wsLabel, entries = []) {
+    const blocks = (Array.isArray(entries) ? entries : []).map((entry) => {
+      const repoHtml = escapeHtml(entry.repoName || 'repo');
+      const cmdHtml = escapeHtml(entry.command || '');
+      let statusLine = '⏳ Pending…';
+      if (entry.status === 'running') {
+        statusLine = '⏳ Executing…';
+      } else if (entry.status === 'success') {
+        statusLine = '✅ Done';
+      } else if (entry.status === 'failed') {
+        statusLine = '❌ Failed';
+      }
+
+      const header = `• <b>${repoHtml}</b>: <code>${cmdHtml}</code>\n${statusLine}`;
+      const rawOutput = String(entry.output ?? '').trim();
+      if (!rawOutput) {
+        return header;
+      }
+      const snippet = truncateText(rawOutput, 2400);
+      return `${header}\n<pre><code>${escapeHtml(snippet)}</code></pre>`;
+    });
+
+    return (
+      `⚙️ <b>CLI Commands</b>\n\n` +
+      `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+      blocks.join('\n\n')
+    );
+  }
+
+  #formatCliCommandsInitialHtml(wsLabel, cmdRepos = [], cmdField = 'stagingCommand') {
+    const entries = (Array.isArray(cmdRepos) ? cmdRepos : []).map((r, idx) => ({
+      repoName: r.name,
+      command: String(r?.[cmdField] || '').trim(),
+      status: idx === 0 ? 'running' : 'pending',
+      output: ''
+    }));
+    return this.#formatCliCommandsProgressHtml(wsLabel, entries);
+  }
+
+  async #runCliCommandsStage({
+    chatId,
+    ws,
+    st,
+    cmdRepos = [],
+    env = 'staging',
+    cmdField = 'stagingCommand',
+    cliMsgId = null,
+    wsLabel = ''
+  }) {
+    const executedCmds = [];
+    let failedCmd = null;
+    if (!Array.isArray(cmdRepos) || cmdRepos.length === 0) {
+      return { executedCmds, failedCmd, cliMsgId };
+    }
+
+    if (st.runningJenkins) {
+      st.runningJenkins.currentStep = 'local_command';
+      st.runningJenkins.commandRepoNames = cmdRepos.map((r) => r.name);
+    }
+
+    const entries = cmdRepos.map((r, idx) => ({
+      repo: r,
+      repoName: r.name,
+      command: String(r?.[cmdField] || '').trim(),
+      status: idx === 0 ? 'running' : 'pending',
+      output: ''
+    }));
+
+    let activeCliMsgId = cliMsgId;
+    if (!activeCliMsgId && chatId) {
+      const sentCli = await this.#sendWorkspaceMessage(ws, {
+        chatId,
+        text: this.#formatCliCommandsProgressHtml(wsLabel, entries)
+      }).catch(() => null);
+      activeCliMsgId = sentCli?.message_id || null;
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry.command) continue;
+
+      if (i > 0) {
+        entry.status = 'running';
+        if (activeCliMsgId && chatId) {
+          await this.#editWorkspaceMessage(ws, {
+            chatId,
+            messageId: activeCliMsgId,
+            text: this.#formatCliCommandsProgressHtml(wsLabel, entries)
+          }).catch(() => {});
+        }
+      }
+
+      const cmdRes = await this.executeRepoCliCommand(entry.repo, entry.command, {
+        env,
+        wsLabel,
+        ws
+      });
+      executedCmds.push(cmdRes);
+      entry.output = String(cmdRes.output || cmdRes.error || '').trim();
+      entry.status = cmdRes.success ? 'success' : 'failed';
+
+      if (!cmdRes.success && !failedCmd) {
+        failedCmd = cmdRes;
+        if (activeCliMsgId && chatId) {
+          await this.#editWorkspaceMessage(ws, {
+            chatId,
+            messageId: activeCliMsgId,
+            text: this.#formatCliCommandsProgressHtml(wsLabel, entries)
+          }).catch(() => {});
+        }
+        break;
+      }
+
+      if ((i === entries.length - 1 || !cmdRes.success) && activeCliMsgId && chatId) {
+        await this.#editWorkspaceMessage(ws, {
+          chatId,
+          messageId: activeCliMsgId,
+          text: this.#formatCliCommandsProgressHtml(wsLabel, entries)
+        }).catch(() => {});
+      }
+    }
+
+    return { executedCmds, failedCmd, cliMsgId: activeCliMsgId };
+  }
+
   buildAllWorkspaceProdTargets(ws, sourceCommits = []) {
     const prodJobs = this.getWorkspaceProdJenkinsJobs(ws);
     return prodJobs.map((prodJob) => {
@@ -9219,13 +9344,8 @@ export class BotController {
         }
         await this.configStore.saveState();
 
-        const cmdNames = stagingCmdRepos
-          .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
-          .join(', ');
         const progressMsg = await sendOrUpdateJenkinsProgress(
-          `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(cmdNames)}</code>`
+          this.#formatCliCommandsInitialHtml(wsLabel, stagingCmdRepos, 'stagingCommand')
         );
 
         if (st.runningJenkins) {
@@ -9307,18 +9427,9 @@ export class BotController {
 
     const isMulti = deployTargets.length > 1;
     const jobNames = deployTargets.map((d) => `${d.jenkinsJob} (${d.branch})`).join(', ');
-    const preCmdPhrase =
-      preJenkinsCmdRepos.length > 0
-        ? this.formatLocalRepoCommandPhrase(preJenkinsCmdRepos.map((r) => r.name))
-        : '';
-    const preCmdLines = preJenkinsCmdRepos
-      .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
-      .join('\n');
     const progressMsg = await sendOrUpdateJenkinsProgress(
       preJenkinsCmdRepos.length > 0
-        ? `⚙️ <b>Running ${escapeHtml(preCmdPhrase)}…</b>\n\n` +
-          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-          `<code>${escapeHtml(preCmdLines)}</code>`
+        ? this.#formatCliCommandsInitialHtml(wsLabel, preJenkinsCmdRepos, 'stagingCommand')
         : `🚀 <b>Triggered ${isMulti ? `${deployTargets.length} ` : ''}Jenkins deploy${isMulti ? 's in parallel' : ''}…</b>\n\n` +
           `<b>${escapeHtml(wsLabel)}</b>\n\n` +
           `<code>${escapeHtml(jobNames)}</code>`
@@ -9603,46 +9714,21 @@ export class BotController {
 
     // ── STEP 1: Execute staging CLI commands BEFORE Jenkins builds ───────────
     // Repository CLI commands (e.g. syncing .env / config files from a local no-origin repo)
-    // must finish before Jenkins jobs start so Jenkins picks up the updated files.
+    // must finish before Jenkins jobs start and report in a separate CLI Commands message.
     const deployedRepos = this.resolveDeployedRepos(ws, st, { isAfterRevert, mode: 'matched' });
     const stagingCmdRepos = deployedRepos.filter((r) =>
       Boolean(r.stagingCommand && String(r.stagingCommand).trim())
     );
-    const executedCmds = [];
-    let failedCmd = null;
-
-    if (stagingCmdRepos.length > 0) {
-      if (st.runningJenkins) {
-        st.runningJenkins.currentStep = 'local_command';
-        st.runningJenkins.commandRepoNames = stagingCmdRepos.map((r) => r.name);
-      }
-      if (progressMsgId) {
-        const localPhrase = this.formatLocalRepoCommandPhrase(stagingCmdRepos.map((r) => r.name));
-        const cmdLines = stagingCmdRepos
-          .map((r) => `${r.name}: ${r.stagingCommand.trim()}`)
-          .join('\n');
-        await this.#editWorkspaceMessage(ws, {
-          chatId,
-          messageId: progressMsgId,
-          text:
-            `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(cmdLines)}</code>`
-        }).catch(() => {});
-      }
-    }
-
-    for (const r of stagingCmdRepos) {
-      const cmd = r.stagingCommand?.trim();
-      if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'staging', wsLabel, ws });
-        executedCmds.push(cmdRes);
-        if (!cmdRes.success && !failedCmd) {
-          failedCmd = cmdRes;
-          break;
-        }
-      }
-    }
+    const { executedCmds, failedCmd } = await this.#runCliCommandsStage({
+      chatId,
+      ws,
+      st,
+      cmdRepos: stagingCmdRepos,
+      env: 'staging',
+      cmdField: 'stagingCommand',
+      cliMsgId: stagingCmdRepos.length > 0 ? progressMsgId : null,
+      wsLabel
+    });
 
     if (failedCmd) {
       st.runningJenkins = null;
@@ -9697,6 +9783,23 @@ export class BotController {
     if (st.runningJenkins) {
       st.runningJenkins.currentStep = 'jenkins';
     }
+    let activeJenkinsMsgId = progressMsgId;
+    if (stagingCmdRepos.length > 0 && chatId) {
+      const isMulti = deployTargets.length > 1;
+      const jobNames = deployTargets.map((d) => `${d.jenkinsJob} (${d.branch})`).join(', ');
+      const jenkinsProgressMsg = await this.#sendWorkspaceMessage(ws, {
+        chatId,
+        text:
+          `🚀 <b>Triggered ${isMulti ? `${deployTargets.length} ` : ''}Jenkins deploy${isMulti ? 's in parallel' : ''}…</b>\n\n` +
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `<code>${escapeHtml(jobNames)}</code>`
+      }).catch(() => null);
+      activeJenkinsMsgId = jenkinsProgressMsg?.message_id || null;
+      if (st.runningJenkins && (!jenkinsRunId || st.runningJenkins.runId === jenkinsRunId)) {
+        st.runningJenkins.progressMsgId = activeJenkinsMsgId;
+        await this.configStore.saveState().catch(() => {});
+      }
+    }
     const jenkins = this.jenkinsFactory(this.configStore.config.jenkins);
 
     const jobStatusMap = new Map();
@@ -9707,7 +9810,7 @@ export class BotController {
     let lastEditMs = 0;
     const updateProgressMessage = (force = false) => {
       const nowMs = Date.now();
-      if (!progressMsgId || (!force && nowMs - lastEditMs <= 3000)) return;
+      if (!activeJenkinsMsgId || (!force && nowMs - lastEditMs <= 3000)) return;
       lastEditMs = nowMs;
       const statusLines = deployTargets.map((t) => {
         const status = jobStatusMap.get(t.jenkinsJob) || 'running…';
@@ -9715,22 +9818,15 @@ export class BotController {
           ? `• ${shortJenkinsJobLabel(t.jenkinsJob)}: ${status}`
           : status;
       });
-      const cmdDoneBlock =
-        executedCmds.length > 0
-          ? `⚙️ CLI Commands (${executedCmds.length}): ✅\n\n`
-          : '';
       this.#editWorkspaceMessage(ws, {
         chatId,
-        messageId: progressMsgId,
+        messageId: activeJenkinsMsgId,
         text:
           `🚀 <b>Jenkins running…</b>\n\n` +
           `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-          `${cmdDoneBlock}<code>${escapeHtml(statusLines.join('\n'))}</code>`
+          `<code>${escapeHtml(statusLines.join('\n'))}</code>`
       }).catch(() => {});
     };
-    if (executedCmds.length > 0) {
-      updateProgressMessage(true);
-    }
 
     const buildPromises = deployTargets.map((target) =>
       this.#runSingleTargetJenkinsBuild({
@@ -10080,23 +10176,19 @@ export class BotController {
 
   async #executeStagingCliOnly(chatId, ws, st, stagingCmdRepos, isAfterRevert, progressMsgId) {
     const wsLabel = this.getWorkspaceLabel(ws);
-    const executedCmds = [];
-    let failedCmd = null;
     const repoNames = stagingCmdRepos.map((r) => r.name);
     const localPhrase = this.formatLocalRepoCommandPhrase(repoNames);
     const capLocalPhrase = localPhrase.charAt(0).toUpperCase() + localPhrase.slice(1);
-
-    for (const r of stagingCmdRepos) {
-      const cmd = r.stagingCommand?.trim();
-      if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'staging', wsLabel, ws });
-        executedCmds.push(cmdRes);
-        if (!cmdRes.success && !failedCmd) {
-          failedCmd = cmdRes;
-          break;
-        }
-      }
-    }
+    const { executedCmds, failedCmd } = await this.#runCliCommandsStage({
+      chatId,
+      ws,
+      st,
+      cmdRepos: stagingCmdRepos,
+      env: 'staging',
+      cmdField: 'stagingCommand',
+      cliMsgId: progressMsgId,
+      wsLabel
+    });
 
     st.runningJenkins = null;
 
@@ -10514,13 +10606,9 @@ export class BotController {
       }
       await this.configStore.saveState();
 
-      const cmdNames = prodCmdRepos.map((r) => `${r.name}: ${r.prodCommand.trim()}`).join(', ');
       const progressMsg = await this.#sendWorkspaceMessage(ws, {
         chatId,
-        text:
-          `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
-          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-          `<code>${escapeHtml(cmdNames)}</code>`
+        text: this.#formatCliCommandsInitialHtml(wsLabel, prodCmdRepos, 'prodCommand')
       });
 
       if (st.runningJenkins) {
@@ -10572,18 +10660,11 @@ export class BotController {
 
     const isMultiProd = prodTargets.length > 1;
     const jobNames = prodTargets.map((d) => `${d.jenkinsJob} (${d.branch})`).join(', ');
-    const preProdPhrase =
-      prodCmdRepos.length > 0
-        ? this.formatLocalRepoCommandPhrase(prodCmdRepos.map((r) => r.name))
-        : '';
-    const preProdLines = prodCmdRepos.map((r) => `${r.name}: ${r.prodCommand.trim()}`).join('\n');
     const progressMsg = await this.#sendWorkspaceMessage(ws, {
       chatId,
       text:
         prodCmdRepos.length > 0
-          ? `⚙️ <b>Running ${escapeHtml(preProdPhrase)}…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(preProdLines)}</code>`
+          ? this.#formatCliCommandsInitialHtml(wsLabel, prodCmdRepos, 'prodCommand')
           : `🚀 <b>Triggered ${isMultiProd ? `${prodTargets.length} ` : ''}Production Jenkins deploy${isMultiProd ? 's in parallel' : ''}…</b>\n\n` +
             `<b>${escapeHtml(wsLabel)}</b>\n\n` +
             `<code>${escapeHtml(jobNames)}</code>`
@@ -10631,41 +10712,16 @@ export class BotController {
     const prodCmdRepos = deployedRepos.filter((r) =>
       Boolean(r.prodCommand && String(r.prodCommand).trim())
     );
-    const executedCmds = [];
-    let failedCmd = null;
-
-    if (prodCmdRepos.length > 0) {
-      if (st.runningJenkins) {
-        st.runningJenkins.currentStep = 'local_command';
-        st.runningJenkins.commandRepoNames = prodCmdRepos.map((r) => r.name);
-      }
-      if (progressMsgId) {
-        const localPhrase = this.formatLocalRepoCommandPhrase(prodCmdRepos.map((r) => r.name));
-        const cmdLines = prodCmdRepos
-          .map((r) => `${r.name}: ${r.prodCommand.trim()}`)
-          .join('\n');
-        await this.#editWorkspaceMessage(ws, {
-          chatId,
-          messageId: progressMsgId,
-          text:
-            `⚙️ <b>Running ${escapeHtml(localPhrase)}…</b>\n\n` +
-            `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-            `<code>${escapeHtml(cmdLines)}</code>`
-        }).catch(() => {});
-      }
-    }
-
-    for (const r of prodCmdRepos) {
-      const cmd = r.prodCommand?.trim();
-      if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'prod', wsLabel, ws });
-        executedCmds.push(cmdRes);
-        if (!cmdRes.success && !failedCmd) {
-          failedCmd = cmdRes;
-          break;
-        }
-      }
-    }
+    const { executedCmds, failedCmd } = await this.#runCliCommandsStage({
+      chatId,
+      ws,
+      st,
+      cmdRepos: prodCmdRepos,
+      env: 'prod',
+      cmdField: 'prodCommand',
+      cliMsgId: prodCmdRepos.length > 0 ? progressMsgId : null,
+      wsLabel
+    });
 
     if (failedCmd) {
       st.runningJenkins = null;
@@ -10720,6 +10776,23 @@ export class BotController {
     if (st.runningJenkins) {
       st.runningJenkins.currentStep = 'jenkins';
     }
+    let activeProdJenkinsMsgId = progressMsgId;
+    if (prodCmdRepos.length > 0 && chatId) {
+      const isMultiProd = prodTargets.length > 1;
+      const jobNames = prodTargets.map((d) => `${d.jenkinsJob} (${d.branch})`).join(', ');
+      const jenkinsProgressMsg = await this.#sendWorkspaceMessage(ws, {
+        chatId,
+        text:
+          `🚀 <b>Triggered ${isMultiProd ? `${prodTargets.length} ` : ''}Production Jenkins deploy${isMultiProd ? 's in parallel' : ''}…</b>\n\n` +
+          `<b>${escapeHtml(wsLabel)}</b>\n\n` +
+          `<code>${escapeHtml(jobNames)}</code>`
+      }).catch(() => null);
+      activeProdJenkinsMsgId = jenkinsProgressMsg?.message_id || null;
+      if (st.runningJenkins && (!jenkinsRunId || st.runningJenkins.runId === jenkinsRunId)) {
+        st.runningJenkins.progressMsgId = activeProdJenkinsMsgId;
+        await this.configStore.saveState().catch(() => {});
+      }
+    }
     const jenkins = this.jenkinsFactory(this.configStore.config.jenkins);
 
     const jobStatusMap = new Map();
@@ -10730,7 +10803,7 @@ export class BotController {
     let lastEditMs = 0;
     const updateProgressMessage = (force = false) => {
       const nowMs = Date.now();
-      if (!progressMsgId || (!force && nowMs - lastEditMs <= 3000)) return;
+      if (!activeProdJenkinsMsgId || (!force && nowMs - lastEditMs <= 3000)) return;
       lastEditMs = nowMs;
       const statusLines = prodTargets.map((t) => {
         const status = jobStatusMap.get(t.jenkinsJob) || 'running…';
@@ -10738,22 +10811,15 @@ export class BotController {
           ? `• ${shortJenkinsJobLabel(t.jenkinsJob)}: ${status}`
           : status;
       });
-      const cmdDoneBlock =
-        executedCmds.length > 0
-          ? `⚙️ CLI Commands (${executedCmds.length}): ✅\n\n`
-          : '';
       this.#editWorkspaceMessage(ws, {
         chatId,
-        messageId: progressMsgId,
+        messageId: activeProdJenkinsMsgId,
         text:
           `🚀 <b>Production Jenkins running…</b>\n\n` +
           `<b>${escapeHtml(wsLabel)}</b>\n\n` +
-          `${cmdDoneBlock}<code>${escapeHtml(statusLines.join('\n'))}</code>`
+          `<code>${escapeHtml(statusLines.join('\n'))}</code>`
       }).catch(() => {});
     };
-    if (executedCmds.length > 0) {
-      updateProgressMessage(true);
-    }
 
     const buildPromises = prodTargets.map((target) =>
       this.#runSingleTargetJenkinsBuild({
@@ -10960,22 +11026,18 @@ export class BotController {
 
   async #executeProdCliOnly(chatId, ws, st, prodCmdRepos, progressMsgId) {
     const wsLabel = this.getWorkspaceLabel(ws);
-    const executedCmds = [];
-    let failedCmd = null;
     const repoNames = prodCmdRepos.map((r) => r.name);
     const localPhrase = this.formatLocalRepoCommandPhrase(repoNames);
-
-    for (const r of prodCmdRepos) {
-      const cmd = r.prodCommand?.trim();
-      if (cmd) {
-        const cmdRes = await this.executeRepoCliCommand(r, cmd, { env: 'prod', wsLabel, ws });
-        executedCmds.push(cmdRes);
-        if (!cmdRes.success && !failedCmd) {
-          failedCmd = cmdRes;
-          break;
-        }
-      }
-    }
+    const { executedCmds, failedCmd } = await this.#runCliCommandsStage({
+      chatId,
+      ws,
+      st,
+      cmdRepos: prodCmdRepos,
+      env: 'prod',
+      cmdField: 'prodCommand',
+      cliMsgId: progressMsgId,
+      wsLabel
+    });
 
     st.runningJenkins = null;
 

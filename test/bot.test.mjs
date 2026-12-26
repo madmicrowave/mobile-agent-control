@@ -4396,10 +4396,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       assert.ok(jnkCbs.includes('jnk:yes:payments'));
       assert.ok(jnkCbs.includes('jnk:all:payments'), 'Expected option to run CLI command + all workspace Jenkins jobs');
 
-      // Click `jnk:all:payments` -> must execute stagingCommand FIRST, BEFORE Jenkins build triggers!
+      // Click `jnk:all:payments` -> must show separate CLI Commands message (executing -> result) BEFORE separate Jenkins message triggers!
       mockJenkins.triggeredBuilds.length = 0;
       markerStateWhenJenkinsTriggered.length = 0;
       mockTg.clearSent();
+      mockTg.editedMessages.length = 0;
       await controller.handleUpdate(makeCallback('jnk:all:payments'));
       await controller.waitForBackgroundTasks();
 
@@ -4409,6 +4410,33 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         true,
         'Staging CLI command must finish BEFORE Staging Jenkins job is triggered'
       );
+      const stgCliStartMsg = [...mockTg.sentMessages, ...mockTg.editedMessages].find(
+        (m) => /⚙️ <b>CLI Commands<\/b>/.test(m.text) && /payments_backoffice/.test(m.text) && /⏳ Executing…/.test(m.text)
+      );
+      assert.ok(stgCliStartMsg, 'Staging CLI commands must start in a dedicated CLI Commands message');
+      const stgCliResultEdit = mockTg.editedMessages.find(
+        (m) =>
+          m.message_id === stgCliStartMsg.message_id &&
+          /⚙️ <b>CLI Commands<\/b>/.test(m.text) &&
+          /✅ Done/.test(m.text) &&
+          /SYNC_STG_LINE_1\nSYNC_STG_LINE_2 &lt;ok&gt;/.test(m.text)
+      );
+      assert.ok(stgCliResultEdit, 'CLI Commands message must update in-place with ✅ Done and execution result');
+      const stgJenkinsMsg = mockTg.sentMessages.find(
+        (m) => /🚀 <b>Triggered Jenkins deploy…<\/b>/.test(m.text)
+      );
+      assert.ok(stgJenkinsMsg, 'Jenkins deploy must be sent as a separate message after CLI Commands');
+      assert.notEqual(
+        stgJenkinsMsg.message_id,
+        stgCliStartMsg.message_id,
+        'CLI Commands and Jenkins progress must use separate message IDs'
+      );
+      assert.ok(
+        [...mockTg.sentMessages, ...mockTg.editedMessages].every(
+          (m) => !/🚀 <b>Jenkins running…<\/b>[\s\S]*CLI Commands \(\d+\): ✅/.test(m.text)
+        ),
+        'Jenkins running message must NOT embed inline CLI Commands summary line'
+      );
       assert.match(
         mockTg.lastSent().text,
         /<pre><code>SYNC_STG_LINE_1\nSYNC_STG_LINE_2 &lt;ok&gt;<\/code><\/pre>/,
@@ -4416,10 +4444,11 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       );
       assert.equal(configStore.getWorkspaceState('payments').phase, 'AWAITING_OK_OR_REVERT');
 
-      // Click `ok:prod:payments` -> must execute prodCommand FIRST, BEFORE Production Jenkins build triggers!
+      // Click `ok:prod:payments` -> separate CLI Commands message must complete BEFORE separate Production Jenkins message triggers!
       mockJenkins.triggeredBuilds.length = 0;
       markerStateWhenJenkinsTriggered.length = 0;
       mockTg.clearSent();
+      mockTg.editedMessages.length = 0;
       await controller.handleUpdate(makeCallback('ok:prod:payments'));
       await controller.waitForBackgroundTasks();
 
@@ -4433,6 +4462,22 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
         true,
         'Production CLI command must finish BEFORE Production Jenkins job is triggered'
       );
+      const prodCliStartMsg = mockTg.sentMessages.find(
+        (m) => /⚙️ <b>CLI Commands<\/b>/.test(m.text) && /payments_backoffice/.test(m.text) && /⏳ Executing…/.test(m.text)
+      );
+      assert.ok(prodCliStartMsg, 'Prod CLI commands must start in a dedicated CLI Commands message');
+      const prodCliResultEdit = mockTg.editedMessages.find(
+        (m) =>
+          m.message_id === prodCliStartMsg.message_id &&
+          /✅ Done/.test(m.text) &&
+          /SYNC_PROD_LINE_1\nSYNC_PROD_LINE_2 &lt;done&gt;/.test(m.text)
+      );
+      assert.ok(prodCliResultEdit, 'Prod CLI Commands message must update in-place with ✅ Done and execution result');
+      const prodJenkinsMsg = mockTg.sentMessages.find(
+        (m) => /🚀 <b>Triggered Production Jenkins deploy…<\/b>/.test(m.text)
+      );
+      assert.ok(prodJenkinsMsg, 'Production Jenkins deploy must be sent as a separate message after CLI Commands');
+      assert.notEqual(prodJenkinsMsg.message_id, prodCliStartMsg.message_id);
       assert.match(
         mockTg.lastSent().text,
         /<pre><code>SYNC_PROD_LINE_1\nSYNC_PROD_LINE_2 &lt;done&gt;<\/code><\/pre>/,
@@ -4537,12 +4582,18 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
 
       try {
         mockTg.clearSent();
+        mockTg.editedMessages.length = 0;
         await controller.handleUpdate(makeCallback('jnk:yes:payments'));
 
-        // Progress message must edit the prompt in place to say "Running CLI command…" (not "local jenkins command")
+        // Progress message must edit the prompt in place to show dedicated "CLI Commands" with repo, command, and "Executing…" (not "local jenkins command")
         assert.ok(
-          mockTg.editedMessages.some((m) => /⚙️ <b>Running CLI command…<\/b>/.test(m.text)),
-          'Start message must say Running CLI command…'
+          mockTg.editedMessages.some(
+            (m) =>
+              /⚙️ <b>CLI Commands<\/b>/.test(m.text) &&
+              /<b>jenkins<\/b>: <code>bash deploy\.sh<\/code>/.test(m.text) &&
+              /⏳ Executing…/.test(m.text)
+          ),
+          'Start message must show CLI Commands with repo name, command, and Executing status'
         );
         assert.ok(
           [...mockTg.sentMessages, ...mockTg.editedMessages].every(
@@ -4563,6 +4614,17 @@ describe('Telegram Bot End-to-End Controller & Workflow', () => {
       }
 
       await controller.waitForBackgroundTasks();
+
+      assert.ok(
+        mockTg.editedMessages.some(
+          (m) =>
+            /⚙️ <b>CLI Commands<\/b>/.test(m.text) &&
+            /<b>jenkins<\/b>: <code>bash deploy\.sh<\/code>/.test(m.text) &&
+            /✅ Done/.test(m.text) &&
+            m.text.includes(`<pre><code>${realJenkinsRoot}</code></pre>`)
+        ),
+        'CLI Commands message must update in-place with ✅ Done and execution result'
+      );
 
       // Command must have executed in realJenkinsRoot (`bash deploy.sh` works and outputs realJenkinsRoot)
       const doneTexts = mockTg.sentMessages.map((m) => m.text).join('\n');
