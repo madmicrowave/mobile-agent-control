@@ -143,12 +143,24 @@ private func testConfigStoreRoundTrip() throws {
     expect(reloaded.workspaces[0].prodLiveUrl == "https://payment-book.com", "Prod Live URL preserved")
     expect(reloaded.workspaces[0].extraDirs == ["/Users/test/code/shared"], "Extra paths preserved")
 
-    // Switching to single mode keeps environmentMode == "single" and clears prodJenkinsJobs even when repo still has leftover prod settings
+    // Switching to single mode keeps environmentMode == "single" while preserving production links & jobs for switching back to multi
+    cfg.workspaces[0].repos[0].prodLiveUrl = "https://gate.payment-book.com"
     cfg.workspaces[0].environmentMode = "single"
     try store.save(cfg)
-    let singleReloaded = store.load()
+    var singleReloaded = store.load()
     expect(singleReloaded.workspaces[0].environmentMode == "single", "Explicit single environment mode must remain single even when repo prod fields exist")
-    expect(singleReloaded.workspaces[0].prodJenkinsJobs.isEmpty, "Single mode clears prodJenkinsJobs")
+    expect(singleReloaded.workspaces[0].prodJenkinsJobs == ["PROD/pb/gate"], "Single mode must preserve prodJenkinsJobs")
+    expect(singleReloaded.workspaces[0].prodLiveUrl == "https://payment-book.com", "Single mode must preserve workspace prodLiveUrl")
+    expect(singleReloaded.workspaces[0].repos[0].prodLiveUrl == "https://gate.payment-book.com", "Single mode must preserve repo prodLiveUrl")
+    expect(singleReloaded.workspaces[0].repos[0].prodJenkinsJob == "PROD/pb/gate", "Single mode must preserve repo prodJenkinsJob")
+
+    singleReloaded.workspaces[0].environmentMode = "multi"
+    try store.save(singleReloaded)
+    let multiRestored = store.load()
+    expect(multiRestored.workspaces[0].environmentMode == "multi", "Switching back to multi preserves environmentMode")
+    expect(multiRestored.workspaces[0].prodJenkinsJobs == ["PROD/pb/gate"], "Prod Jenkins jobs remain intact after switching back to multi")
+    expect(multiRestored.workspaces[0].prodLiveUrl == "https://payment-book.com", "Workspace prodLiveUrl remains intact after switching back to multi")
+    expect(multiRestored.workspaces[0].repos[0].prodLiveUrl == "https://gate.payment-book.com", "Repo prodLiveUrl remains intact after switching back to multi")
     expect(
         MACPathUtils.defaultBrainDir().hasSuffix(".gemini/antigravity-cli/brain"),
         "Expected defaultBrainDir to point to .gemini/antigravity-cli/brain, got \(MACPathUtils.defaultBrainDir())"

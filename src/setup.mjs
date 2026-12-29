@@ -1304,7 +1304,7 @@ export async function runWorkspacesWizard({
         name: cand.name,
         path: finalRepoPath,
         jenkinsJob: finalJenkinsJob,
-        prodJenkinsJob: wsEnvironmentMode === 'multi' ? finalProdJenkinsJob : '',
+        prodJenkinsJob: wsEnvironmentMode === 'multi' ? finalProdJenkinsJob : (prev?.prodJenkinsJob || ''),
         branch: finalBranch,
         deployEnabled: finalDeployEnabled,
         stagingCommand: prev?.stagingCommand || '',
@@ -1402,10 +1402,13 @@ export async function runWorkspacesWizard({
       path: targetPath,
       extraDirs: wsExtraDirs,
       liveUrl: wsLiveUrl,
-      prodLiveUrl: wsEnvironmentMode === 'multi' ? wsProdLiveUrl : '',
+      prodLiveUrl: wsEnvironmentMode === 'multi' ? wsProdLiveUrl : (existingWs?.prodLiveUrl || ''),
       environmentMode: wsEnvironmentMode,
       jenkinsJobs: combinedJenkinsJobs,
-      prodJenkinsJobs: wsEnvironmentMode === 'multi' ? combinedProdJenkinsJobs : [],
+      prodJenkinsJobs:
+        wsEnvironmentMode === 'multi'
+          ? combinedProdJenkinsJobs
+          : [...(existingWs?.prodJenkinsJobs || [])],
       model: wsModel,
       modelLevel: wsModelLevel,
       repos: configuredRepos

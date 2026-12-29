@@ -640,9 +640,6 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         } else {
             self.environmentMode = hasProd ? "multi" : "single"
         }
-        if self.environmentMode == "single" {
-            self.prodJenkinsJobs = []
-        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -667,7 +664,7 @@ public struct MACWorkspace: Identifiable, Codable, Equatable {
         try c.encode(gcpTrigger, forKey: .gcpTrigger)
         try c.encode(prodGcpTrigger, forKey: .prodGcpTrigger)
         try c.encode(jenkinsJobs, forKey: .jenkinsJobs)
-        try c.encode(environmentMode == "multi" ? prodJenkinsJobs : [], forKey: .prodJenkinsJobs)
+        try c.encode(prodJenkinsJobs, forKey: .prodJenkinsJobs)
         try c.encode(repos, forKey: .repos)
         if !buildRules.isEmpty {
             try c.encode(buildRules, forKey: .buildRules)
